@@ -1,0 +1,688 @@
+//! Persistent configuration.
+//!
+//! ORIGIN: `src/config/defaults.ts` + `src/config/store.ts` of the original
+//! app (bundled into `dist/main/config-*.js`). The original uses the
+//! `electron-store` package, which keeps one JSON file and exposes
+//! dot-path getters like `get("options.tray")`.
+//!
+//! Here we use a plain `serde` struct instead. The JSON *shape* and *key
+//! names* are kept identical to the original (`window-size`,
+//! `options.trayClickPlayPause`, `plugins.<name>.enabled`, ...) so the file
+//! is familiar if you have ever opened the original app's `config.json`.
+//!
+//! DESIGN CHOICE: we deliberately do **not** read/write the original app's
+//! file (`%APPDATA%\YouTube Music\config.json`). That file contains settings
+//! for ~45 plugins we do not implement, and writing it back from Rust could
+//! corrupt it for the real app. Our file lives at
+//! `%APPDATA%\perry\config.json` instead. Unknown keys are still
+//! preserved (see the `extra` fields) so hand-edited values survive a save.
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Folder name used under the OS config / data directories.
+pub const APP_DIR_NAME: &str = "perry";
+
+/// Folder name used before the project was renamed to "perry". Folders with
+/// this name are moved to [`APP_DIR_NAME`] once, by [`migrate_legacy_dirs`].
+const LEGACY_APP_DIR_NAME: &str = "ai_youtube_music";
+
+/// The default page — `url` in the original defaults object (`zn`).
+pub const DEFAULT_URL: &str = "https://music.youtube.com";
+
+/// Zoom levels WebView2 accepts: 25% to 500%, the same limits as Edge.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.25..=5.0;
+
+// -----------------------------------------------------------------------------
+// Top-level config. Field-for-field port of the `zn` defaults object found in
+// dist/main/config-CessDFjh.js:
+//
+//   {
+//     "window-size": { width: 1100, height: 550 },
+//     "window-maximized": false,
+//     "window-position": { x: -1, y: -1 },
+//     url: "https://music.youtube.com",
+//     options: { ... },
+//     plugins: {}
+//   }
+// -----------------------------------------------------------------------------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Last non-maximized window size, in logical pixels (Electron "DIPs").
+    #[serde(rename = "window-size")]
+    pub window_size: WindowSize,
+
+    /// Whether the window was maximized when last closed.
+    #[serde(rename = "window-maximized")]
+    pub window_maximized: bool,
+
+    /// Last window position, in logical pixels. `(-1, -1)` is the original
+    /// default; it is still run through the off-screen check on startup.
+    #[serde(rename = "window-position")]
+    pub window_position: WindowPosition,
+
+    /// The page to load on start when `options.resumeOnStart` is true.
+    /// Updated to the canonical URL of each song that starts playing
+    /// (see `song-info.ts`: `t("url", o.urlCanonical)`).
+    pub url: String,
+
+    pub options: Options,
+
+    /// Per-plugin settings, keyed by plugin id (e.g. `"api-server"`).
+    /// Kept as raw JSON because each plugin has its own schema; use
+    /// [`Config::plugin`] to read one as a typed struct.
+    pub plugins: Map<String, Value>,
+
+    /// Any other top-level keys (preserved on save, otherwise ignored).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            window_size: WindowSize::default(),
+            window_maximized: false,
+            window_position: WindowPosition::default(),
+            url: DEFAULT_URL.to_owned(),
+            options: Options::default(),
+            plugins: Map::new(),
+            extra: Map::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct WindowSize {
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Default for WindowSize {
+    fn default() -> Self {
+        Self {
+            width: 1100.0,
+            height: 550.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct WindowPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for WindowPosition {
+    fn default() -> Self {
+        Self { x: -1.0, y: -1.0 }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// `options.*` — general app settings.
+//
+// Only the options this port actually honours are typed fields. Every other
+// original option (autoUpdates, startAtLogin, themes, likeButtons, ...) is
+// kept in `extra` untouched. Each typed field notes where the original reads it.
+// -----------------------------------------------------------------------------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Options {
+    /// Show a tray icon; closing the window then hides it instead of quitting.
+    /// (tray.ts `n("options.tray")`, index.ts close handler)
+    pub tray: bool,
+
+    /// Show the window at startup. When false the app starts hidden
+    /// (only useful together with `tray`). (index.ts `ready-to-show`)
+    pub app_visible: bool,
+
+    /// Keep the window above all others. (index.ts `setAlwaysOnTop`)
+    pub always_on_top: bool,
+
+    /// Pass `--disable-gpu` to the browser engine.
+    /// (index.ts reads it before `app.disableHardwareAcceleration()`)
+    pub disable_hardware_acceleration: bool,
+
+    /// Left-clicking the tray icon toggles play/pause instead of showing or
+    /// hiding the window. (tray.ts click handler)
+    pub tray_click_play_pause: bool,
+
+    /// Re-open the last song's URL on start instead of the home page.
+    /// (index.ts `m("options.resumeOnStart") ? m("url") : g.url`)
+    pub resume_on_start: bool,
+
+    /// Proxy server, e.g. `socks5://127.0.0.1:1080`. Empty = no proxy.
+    /// (index.ts `appendSwitch("proxy-server", ...)`)
+    pub proxy: String,
+
+    /// Send a fixed desktop-Chrome User-Agent. The original added this to
+    /// get past Google's "this browser may not be secure" sign-in block.
+    pub override_user_agent: bool,
+
+    /// For podcasts / "other" videos, keep the uploader as the artist instead
+    /// of replacing it with the channel name. (song-info.ts)
+    pub use_podcast_participant_as_artist: bool,
+
+    /// If set, the window title is fixed to this string instead of tracking
+    /// the page title. (index.ts `page-title-updated` handler)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_window_title: Option<String>,
+
+    /// Page zoom (1.0 = 100%), changed with Ctrl+scroll, Ctrl+= / Ctrl+- and
+    /// reset with Ctrl+0.
+    ///
+    /// NEW IN THIS PORT: the original has no such option. Electron's
+    /// Chromium remembers zoom per site on its own, but WebView2 forgets it
+    /// on restart, so we store it here. Clamped to [`ZOOM_RANGE`] on load.
+    pub zoom_factor: f64,
+
+    /// Every other original option, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        // Values copied from the original defaults object.
+        Self {
+            tray: false,
+            app_visible: true,
+            always_on_top: false,
+            disable_hardware_acceleration: false,
+            tray_click_play_pause: false,
+            resume_on_start: true,
+            proxy: String::new(),
+            override_user_agent: false,
+            use_podcast_participant_as_artist: false,
+            custom_window_title: None,
+            zoom_factor: 1.0,
+            extra: Map::new(),
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Typed views of the two plugins this port implements.
+// -----------------------------------------------------------------------------
+
+/// `plugins.api-server` — see src/api_server.rs.
+///
+/// ORIGINAL DEFAULTS (dist/main/api-server-*.js):
+/// `{ enabled: false, hostname: "0.0.0.0", port: 26538, authStrategy: "AUTH_AT_FIRST" }`
+///
+/// DIFFERENCE: this port does not implement the original's token
+/// authentication, so it defaults to listening on `127.0.0.1` (this PC only)
+/// rather than `0.0.0.0` (the whole network).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiServerConfig {
+    pub enabled: bool,
+    pub hostname: String,
+    pub port: u16,
+}
+
+impl Default for ApiServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hostname: "127.0.0.1".into(),
+            port: 26538,
+        }
+    }
+}
+
+/// `plugins.shortcuts` — see src/media_keys.rs.
+///
+/// ORIGINAL DEFAULTS (dist/main/shortcuts-*.js):
+/// `{ enabled: false, overrideMediaKeys: false, global: {...}, local: {...} }`
+///
+/// DIFFERENCE: in Electron the hardware media keys work out of the box
+/// through Chromium's Media Session support, and `overrideMediaKeys` only
+/// replaced that. A WebView2 window does not reliably get the keys, so here
+/// media keys are registered by default (`media_keys: true`). Set it to
+/// `false` if another player should own the keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ShortcutsConfig {
+    pub media_keys: bool,
+}
+
+impl Default for ShortcutsConfig {
+    fn default() -> Self {
+        Self { media_keys: true }
+    }
+}
+
+/// `plugins.do-not-track` — the ad blocker (see src/adblock.js).
+///
+/// ORIGINAL DEFAULTS (dist/main/do-not-track-*.js):
+/// `{ enabled: false, cache: true, blocker: "In player", additionalBlockLists: [], disableDefaultLists: false }`
+///
+/// Only `blocker: "In player"` is implemented. `"With blocklists"` (network
+/// filtering with the Ghostery engine) is not; asking for it logs a warning
+/// and falls back to "In player". `cache`, `additionalBlockLists` and
+/// `disableDefaultLists` only applied to that mode, so they are ignored (but
+/// kept in the file).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AdblockConfig {
+    pub enabled: bool,
+    pub blocker: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The value of `blocker` for the implemented mode (string from the original).
+pub const BLOCKER_IN_PLAYER: &str = "In player";
+
+impl Default for AdblockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            blocker: BLOCKER_IN_PLAYER.into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.precise-volume` — mouse-wheel volume (see src/scroll_volume.js).
+///
+/// ORIGINAL DEFAULTS (dist/main/precise-volume-*.js):
+/// `{ enabled: false, steps: 1, arrowsShortcut: true, globalShortcuts: {...}, savedVolume: undefined }`
+///
+/// DIFFERENCE: enabled by default here (it was asked for as standard
+/// behaviour of this port). Only the wheel part is implemented; the other
+/// original keys are kept in `extra` but unused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PreciseVolumeConfig {
+    pub enabled: bool,
+    /// Volume change per wheel notch, in percent.
+    pub steps: u32,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for PreciseVolumeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            steps: 1,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl PreciseVolumeConfig {
+    /// `steps` limited to a sensible 1–100.
+    pub fn steps(&self) -> u32 {
+        self.steps.clamp(1, 100)
+    }
+}
+
+/// `plugins.synced-lyrics` — see src/lyrics.rs and src/synced_lyrics.js.
+///
+/// ORIGINAL DEFAULTS (dist/main/synced-lyrics-*.js):
+/// `{ enabled: false, preciseTiming: true, showLyricsEvenIfInexact: true,
+///    showTimeCodes: false, defaultTextString: "♪", lineEffect: "fancy", romanization: true }`
+///
+/// DIFFERENCE: enabled by default here. `preciseTiming`, `romanization`,
+/// `preferredProvider` and `convertChineseCharacter` are kept in `extra`
+/// but unused (timing is always precise; the rest are not ported).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SyncedLyricsConfig {
+    pub enabled: bool,
+    /// Also accept lyrics from a looser free-text search when the exact
+    /// artist + title search finds nothing.
+    pub show_lyrics_even_if_inexact: bool,
+    /// Show `[01:23.45]` before each line.
+    pub show_time_codes: bool,
+    /// Placeholder for instrumental gaps: a string (`"♪"`), or a list
+    /// (`[".", "..", "..."]`) that is animated frame by frame.
+    pub default_text_string: Value,
+    /// `"fancy"` (big, glowing), `"scale"`, `"offset"` or `"focus"`.
+    pub line_effect: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for SyncedLyricsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_lyrics_even_if_inexact: true,
+            show_time_codes: false,
+            default_text_string: Value::String("♪".into()),
+            line_effect: "fancy".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.video-toggle` — see src/video_toggle.js.
+///
+/// ORIGINAL DEFAULTS (dist/main/video-toggle-*.js):
+/// `{ enabled: false, hideVideo: false, mode: "custom", forceHide: false, align: "left" }`
+///
+/// DIFFERENCE: enabled by default here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoToggleConfig {
+    pub enabled: bool,
+    /// Remembered switch position: `true` = show album art instead of video.
+    /// Updated by the page when you flip the switch.
+    pub hide_video: bool,
+    /// `"custom"` (our Song/Video switch), `"native"` (YouTube Music's own
+    /// toggle, forced on) or `"disabled"` (YouTube Music's toggle forced off).
+    pub mode: String,
+    /// Remove the video/art panel completely; the queue/lyrics panel takes
+    /// the full width. Overrides `mode`.
+    pub force_hide: bool,
+    /// Position of the custom switch: `"left"`, `"middle"` or `"right"`.
+    pub align: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for VideoToggleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hide_video: false,
+            mode: "custom".into(),
+            force_hide: false,
+            align: "left".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Loading / saving
+// -----------------------------------------------------------------------------
+
+impl Config {
+    /// `%APPDATA%\perry\config.json` on Windows
+    /// (`~/.config/perry/config.json` on Linux).
+    pub fn path() -> PathBuf {
+        dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(APP_DIR_NAME)
+            .join("config.json")
+    }
+
+    /// Load the config, falling back to defaults when the file is missing.
+    ///
+    /// Like the original (`clearInvalidConfig: false`), a corrupt file is
+    /// **not** overwritten: we log the error and run with defaults, and the
+    /// broken file is renamed to `config.json.bak` so it is not lost.
+    pub fn load() -> Self {
+        let path = Self::path();
+        match fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    eprintln!(
+                        "[config] {} is invalid ({err}); using defaults",
+                        path.display()
+                    );
+                    let _ = fs::rename(&path, path.with_extension("json.bak"));
+                    Self::default()
+                }
+            },
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(err) => {
+                eprintln!(
+                    "[config] cannot read {}: {err}; using defaults",
+                    path.display()
+                );
+                Self::default()
+            }
+        }
+    }
+
+    /// Write the config to disk. Written to a temp file and then renamed so
+    /// a crash mid-write can never leave a half-written config.json.
+    pub fn save(&self) -> io::Result<()> {
+        let path = Self::path();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(&tmp, json)?;
+        fs::rename(&tmp, &path)
+    }
+
+    /// Read `plugins.<name>` as a typed struct, using the struct's defaults
+    /// for anything missing — equivalent to the original's
+    /// `deepmerge(plugin.config, store.get("plugins.<name>"))`.
+    pub fn plugin<T: DeserializeOwned + Default>(&self, name: &str) -> T {
+        self.plugins
+            .get(name)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    /// Write a typed plugin config back into `plugins.<name>` (the
+    /// counterpart of [`Config::plugin`]). Unknown keys survive because each
+    /// plugin struct keeps them in its `extra` field.
+    pub fn set_plugin<T: Serialize>(&mut self, name: &str, value: &T) {
+        match serde_json::to_value(value) {
+            Ok(v) => {
+                self.plugins.insert(name.to_owned(), v);
+            }
+            Err(e) => eprintln!("[config] could not store plugins.{name}: {e}"),
+        }
+    }
+
+    /// The saved zoom, made safe to apply: hand-edited nonsense (NaN, 0,
+    /// 50, ...) is clamped into [`ZOOM_RANGE`] or reset to 100%.
+    pub fn zoom(&self) -> f64 {
+        let z = self.options.zoom_factor;
+        if z.is_finite() {
+            z.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end())
+        } else {
+            1.0
+        }
+    }
+
+    /// The URL to open at startup (index.ts, inside `hc()`).
+    pub fn start_url(&self) -> &str {
+        if self.options.resume_on_start && !self.url.is_empty() {
+            &self.url
+        } else {
+            DEFAULT_URL
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// One-time migration from the old project name
+// -----------------------------------------------------------------------------
+
+/// Move the folders of the old name (`ai_youtube_music`) to the new one
+/// (`perry`), so settings and the Google login survive the rename.
+///
+/// Both the config folder (`%APPDATA%`, `~/.config`) and the WebView2 data
+/// folder (`%LOCALAPPDATA%`, `~/.local/share`) are checked. Must run before
+/// anything creates the new folders, i.e. before [`Config::load`] and the
+/// web view. Failures are logged, not fatal: the app then starts with fresh
+/// settings, and the old folder is left untouched.
+pub fn migrate_legacy_dirs() {
+    // `into_iter().flatten()` skips the `None`s, much like
+    // `[d for d in dirs if d is not None]` in Python.
+    for base in [dirs::config_dir(), dirs::data_local_dir()]
+        .into_iter()
+        .flatten()
+    {
+        match migrate_dir(&base) {
+            Ok(true) => eprintln!(
+                "[config] moved old data folder into {}",
+                base.join(APP_DIR_NAME).display()
+            ),
+            Ok(false) => {}
+            Err(err) => eprintln!(
+                "[config] could not move {} (close any old copy of the app and delete {} to retry): {err}",
+                base.join(LEGACY_APP_DIR_NAME).display(),
+                base.join(APP_DIR_NAME).display(),
+            ),
+        }
+    }
+}
+
+/// Rename `base/ai_youtube_music` to `base/perry` when the old folder exists
+/// and the new one does not.
+///
+/// # Returns
+///
+/// `Ok(true)` if a folder was moved, `Ok(false)` if there was nothing to do
+/// (no old folder, or the new one already exists and is never overwritten).
+///
+/// # Errors
+///
+/// Returns the I/O error from the rename, for example when a running copy of
+/// the old build still holds files in the folder open.
+fn migrate_dir(base: &Path) -> io::Result<bool> {
+    let legacy = base.join(LEGACY_APP_DIR_NAME);
+    let current = base.join(APP_DIR_NAME);
+    if !legacy.is_dir() || current.exists() {
+        return Ok(false);
+    }
+    // A rename within one parent folder is a single, atomic metadata update:
+    // nothing is copied, so even a large WebView2 cache moves instantly.
+    fs::rename(&legacy, &current)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh, empty folder under the OS temp dir for one test.
+    fn scratch_dir(test_name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("perry-test-{test_name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch dir");
+        dir
+    }
+
+    #[test]
+    fn migrate_moves_legacy_folder() {
+        let base = scratch_dir("migrate-moves");
+        fs::create_dir_all(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        fs::write(base.join(LEGACY_APP_DIR_NAME).join("config.json"), "{}").unwrap();
+
+        assert!(migrate_dir(&base).unwrap());
+
+        assert!(!base.join(LEGACY_APP_DIR_NAME).exists());
+        assert_eq!(
+            fs::read_to_string(base.join(APP_DIR_NAME).join("config.json")).unwrap(),
+            "{}"
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn migrate_never_overwrites_new_folder() {
+        let base = scratch_dir("migrate-keeps");
+        fs::create_dir_all(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        fs::create_dir_all(base.join(APP_DIR_NAME)).unwrap();
+
+        assert!(!migrate_dir(&base).unwrap());
+
+        assert!(base.join(LEGACY_APP_DIR_NAME).exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn migrate_without_legacy_folder_is_a_no_op() {
+        let base = scratch_dir("migrate-none");
+
+        assert!(!migrate_dir(&base).unwrap());
+
+        assert!(!base.join(APP_DIR_NAME).exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn defaults_match_original_shape() {
+        let json = serde_json::to_value(Config::default()).unwrap();
+        assert_eq!(json["window-size"]["width"], 1100.0);
+        assert_eq!(json["window-position"]["x"], -1.0);
+        assert_eq!(json["url"], DEFAULT_URL);
+        assert_eq!(json["options"]["resumeOnStart"], true);
+        assert_eq!(json["options"]["trayClickPlayPause"], false);
+    }
+
+    #[test]
+    fn unknown_keys_survive_round_trip() {
+        let src = r#"{ "options": { "tray": true, "themes": ["a.css"] }, "somethingElse": 1 }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        assert!(cfg.options.tray);
+        let back = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(back["options"]["themes"][0], "a.css");
+        assert_eq!(back["somethingElse"], 1);
+    }
+
+    #[test]
+    fn zoom_is_sanitised() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.zoom(), 1.0);
+        cfg.options.zoom_factor = 1.25;
+        assert_eq!(cfg.zoom(), 1.25);
+        cfg.options.zoom_factor = 50.0;
+        assert_eq!(cfg.zoom(), 5.0);
+        cfg.options.zoom_factor = 0.0;
+        assert_eq!(cfg.zoom(), 0.25);
+        cfg.options.zoom_factor = f64::NAN;
+        assert_eq!(cfg.zoom(), 1.0);
+    }
+
+    #[test]
+    fn precise_volume_defaults_and_clamping() {
+        let cfg = Config::default();
+        let pv: PreciseVolumeConfig = cfg.plugin("precise-volume");
+        assert!(pv.enabled);
+        assert_eq!(pv.steps(), 1);
+
+        let src =
+            r#"{ "plugins": { "precise-volume": { "steps": 500, "arrowsShortcut": false } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let pv: PreciseVolumeConfig = cfg.plugin("precise-volume");
+        assert!(pv.enabled); // missing key -> default
+        assert_eq!(pv.steps(), 100);
+        assert_eq!(pv.extra["arrowsShortcut"], false); // unknown keys kept
+    }
+
+    #[test]
+    fn set_plugin_round_trips_and_keeps_unknown_keys() {
+        let src = r#"{ "plugins": { "video-toggle": { "mode": "native", "custom": 7 } } }"#;
+        let mut cfg: Config = serde_json::from_str(src).unwrap();
+        let mut vt: VideoToggleConfig = cfg.plugin("video-toggle");
+        assert_eq!(vt.mode, "native");
+        vt.hide_video = true;
+        cfg.set_plugin("video-toggle", &vt);
+        let back = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(back["plugins"]["video-toggle"]["hideVideo"], true);
+        assert_eq!(back["plugins"]["video-toggle"]["mode"], "native");
+        assert_eq!(back["plugins"]["video-toggle"]["custom"], 7);
+    }
+
+    #[test]
+    fn plugin_config_falls_back_to_defaults() {
+        let src = r#"{ "plugins": { "api-server": { "enabled": true } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let api: ApiServerConfig = cfg.plugin("api-server");
+        assert!(api.enabled);
+        assert_eq!(api.port, 26538);
+    }
+}

@@ -1,0 +1,36 @@
+[package]
+name = "perry"
+version = "0.1.0"
+edition = "2024"
+description = "A Rust re-implementation of the core of pear-desktop (\"YouTube Music\" Electron app v3.12.0)"
+
+[dependencies]
+# Window + event loop (replaces Electron's BrowserWindow / app lifecycle).
+tao = "0.37.1"
+# Native web view (WebView2 on Windows) that hosts music.youtube.com.
+wry = "0.57.0"
+# System tray icon + its context menu (replaces Electron's Tray / Menu).
+tray-icon = "0.26.1" # re-exports `muda` as `tray_icon::menu`
+# System-wide hotkeys for the media keys (replaces Electron's globalShortcut).
+global-hotkey = "0.9.0"
+# Config file (replaces electron-store / conf).
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+dirs = "7.0.0"
+# Title clean-up regexes from song-info.ts.
+regex = "1.13.1"
+# Tiny blocking HTTP server for the "api-server" plugin port.
+tiny_http = "0.12.0"
+url = "2.5.8"
+# Only used to decode the tray icon PNG.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+ureq = { version = "3.4.2", features = ["json"] }
+strsim = "0.11.1"
+
+# Smaller, optimised release binary.
+[profile.release]
+strip = true
+lto = "thin"
+
+[build-dependencies]
+winresource = "0.1.34"

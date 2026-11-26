@@ -1,0 +1,331 @@
+# perry
+
+*Perry* is cider made from pears: this is a Rust port of pear-desktop.
+
+A Rust re-implementation of the **core** of the "YouTube Music" desktop app,
+reverse-engineered from `YouTube-Music.exe`.
+
+```
+cargo run            # debug build, logs to the console, devtools enabled
+cargo run --release  # release build, no console window
+cargo test           # 14 unit tests (config, song info, commands, protocol, ...)
+```
+
+Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
+The finished program is `target\release\perry.exe` (about 4 MB). Copy it anywhere you like.
+
+**Exe icon:** [build.rs](build.rs) embeds `assets/icon.ico` (the original app's
+artwork at 16 to 256 px) plus version info into the `.exe`, so Explorer, the
+taskbar and shortcuts show it. To use a different icon, replace
+`assets/icon.ico` and rebuild. Include several sizes, or small views will look
+blurry. Windows caches icons, so an old icon may linger in Explorer until you
+rename or move the exe.
+
+---
+
+## 1. What the original `.exe` turned out to be
+
+| Layer | Finding | How it was established |
+|---|---|---|
+| `YouTube-Music.exe` (287 MB) | **NSIS installer**, 32-bit stub | `file` → "Nullsoft Installer self-extracting archive" |
+| `$PLUGINSDIR/app-64.7z` | The 64-bit app, packed with 7-Zip | extracted with 7-Zip (nothing executed) |
+| `YouTube Music.exe` (232 MB) | **Stock Electron/Chromium runtime**, no app logic | Electron fuse sentinel present (REA `inspect_electron_fuses`) |
+| `resources/app.asar` (42 MB) | **All the app logic, in JavaScript** | REA `analyze_javascript_application` |
+| `resources/app-update.yml` | Auto-updates from GitHub `pear-devs/pear-desktop` | plain text |
+
+`package.json` inside the asar identifies it as **pear-desktop v3.12.0**
+(formerly *th-ch/youtube-music*), an MIT-licensed open-source project.
+
+**Why there is no Ghidra step:** Ghidra decompiles *native machine code*. The
+only native binary here is Electron itself (Chromium + Node.js), which is
+generic and contains none of this app's behaviour. The behaviour lives in the
+asar's JavaScript, which REA's JavaScript analyzer reads directly, so
+decompiling the 232 MB Chromium binary would have told us nothing about the app.
+
+### REA analysis summary (app.asar)
+
+- 219 relevant files, 211 JavaScript files parsed, 120 modules, 0 parse failures
+- 3 `BrowserWindow`s, 46 IPC operations (35 main-process handlers, 27 literal channels)
+- Bundled with *rolldown*. Names are minified (`hc`, `$9`, ...), but code structure
+  and `//#region src/...` markers survive, so original file names are known.
+- Electron fuses: `RunAsNode` **on**, `EnableNodeCliInspectArguments` **on**,
+  `EnableEmbeddedAsarIntegrityValidation` **off**, `OnlyLoadAppFromAsar` **off**.
+  In other words, the shipped app is not hardened against local tampering.
+- Evidence IDs (from this REA session): asar analysis
+  `ev_792f58379bd8f8a41f58b1f7b256ca0b7fba1db8685181388a57b48b02b1cb90`,
+  fuses `ev_4ccf3f82140824cc3d6047542d856aef6b32c0d32e8f05dd543a4f5791602e31`.
+
+### Key original files that were studied
+
+| Bundled file | Original source | What it does |
+|---|---|---|
+| `dist/main/index.js` (end) | `src/index.ts` | startup, window creation, lifecycle |
+| `dist/main/config-*.js` | `src/config/*` | defaults + electron-store + migrations |
+| `dist/main/song-controls-*.js` | `src/providers/song-controls.ts` | every player command → `peard:*` IPC |
+| `dist/main/song-info-*.js` | `src/providers/song-info.ts` | builds `SongInfo` from YouTube's player response |
+| `dist/main/tray-*.js` | `src/tray.ts`, `protocol-handler.ts` | tray icon/menu, `youtubemusic://` |
+| `dist/main/api-server-*.js` | `src/plugins/api-server/*` | REST API on port 26538 |
+| `dist/main/shortcuts-*.js` | `src/plugins/shortcuts/*` | media keys |
+| `dist/renderer/youtube-music.iife.js` | `src/renderer.ts` + plugins | code injected into the page |
+
+---
+
+## 2. How the original works (and how this port mirrors it)
+
+```
+ ┌──────────── Electron main process ────────────┐        ┌──── music.youtube.com page ────┐
+ │ tray / media keys / API / youtubemusic://     │        │                                │
+ │            │                                  │ IPC    │ renderer bundle                │
+ │            ▼                                  │ peard:*│  • finds #movie_player         │
+ │   song-controls.ts ── send("peard:next") ─────┼───────▶│  • clicks buttons / calls API  │
+ │   song-info.ts     ◀─ "peard:video-src-changed"┼────────│  • reports track/progress      │
+ └───────────────────────────────────────────────┘        └────────────────────────────────┘
+
+ ┌──────────── this Rust port (one thread) ──────┐        ┌──── WebView2 page ─────────────┐
+ │ tray.rs / media_keys.rs / api_server.rs /     │        │                                │
+ │ instance.rs+protocol.rs  ──► UserEvent ──►    │ eval   │ bridge.js                      │
+ │   main.rs event loop ── PlayerCommand::to_js ─┼───────▶│  window.__ytmBridge.run(...)   │
+ │   main.rs ◀── BridgeMessage (JSON) ───────────┼────────│  window.ipc.postMessage(...)   │
+ └───────────────────────────────────────────────┘        └────────────────────────────────┘
+```
+
+The key insight: the original never talks to YouTube's servers directly for
+playback. It **remote-controls the real YouTube Music website**, using the
+site's own `#movie_player` object (`playVideo()`, `seekTo()`,
+`getPlayerResponse()`, ...) and its custom elements (`ytmusic-player-bar`,
+`#like-button-renderer`). The port does exactly the same.
+
+### Module map
+
+| File | Ports | Read this to learn… |
+|---|---|---|
+| [src/main.rs](src/main.rs) | `src/index.ts` | how everything is wired; the event loop |
+| [src/bridge.js](src/bridge.js) | renderer bundle | how the page is driven and observed |
+| [src/adblock.js](src/adblock.js) | do-not-track plugin | removing ads from the player data |
+| [src/scroll_volume.js](src/scroll_volume.js) | precise-volume plugin | mouse-wheel volume + "NN%" overlay |
+| [src/lyrics.rs](src/lyrics.rs) | synced-lyrics (search) | LRCLib search, artist matching, LRC parsing |
+| [src/synced_lyrics.js](src/synced_lyrics.js) | synced-lyrics (display) | lyrics tab, current-line highlight, click-to-seek |
+| [src/video_toggle.js](src/video_toggle.js) | video-toggle plugin | Song/Video switch over the player |
+| [src/bridge.rs](src/bridge.rs) | `peard:*` channels | the JS → Rust message types |
+| [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
+| [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
+| [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
+| [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
+| [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
+| [src/media_keys.rs](src/media_keys.rs) | shortcuts plugin | global media keys |
+| [src/api_server.rs](src/api_server.rs) | api-server plugin | REST API (route table in the file header) |
+| [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
+| [src/protocol.rs](src/protocol.rs) | `protocol-handler.ts` | `youtubemusic://` parsing |
+
+A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `player.rs` → `song_info.rs`,
+then the rest as needed.
+
+---
+
+## 3. Configuration
+
+File: `%APPDATA%\perry\config.json`, created on first exit.
+It uses the same key names as the original. Example:
+
+```json
+{
+  "window-size": { "width": 1100, "height": 550 },
+  "window-maximized": false,
+  "window-position": { "x": -1, "y": -1 },
+  "url": "https://music.youtube.com",
+  "options": {
+    "tray": true,
+    "trayClickPlayPause": false,
+    "appVisible": true,
+    "alwaysOnTop": false,
+    "resumeOnStart": true,
+    "disableHardwareAcceleration": false,
+    "proxy": "",
+    "overrideUserAgent": false,
+    "usePodcastParticipantAsArtist": false,
+    "customWindowTitle": "My Music",
+    "zoomFactor": 1.0
+  },
+  "plugins": {
+    "api-server":   { "enabled": true, "hostname": "127.0.0.1", "port": 26538 },
+    "shortcuts":    { "mediaKeys": true },
+    "do-not-track": { "enabled": true, "blocker": "In player" },
+    "precise-volume": { "enabled": true, "steps": 1 },
+    "synced-lyrics": { "enabled": true, "lineEffect": "fancy", "showTimeCodes": false,
+                       "defaultTextString": "♪", "showLyricsEvenIfInexact": true },
+    "video-toggle":  { "enabled": true, "mode": "custom", "hideVideo": false,
+                       "forceHide": false, "align": "left" }
+  }
+}
+```
+
+Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\perry\webview`.
+Folders from before the rename (`ai_youtube_music`) are moved to `perry` automatically on the first start, unless a `perry` folder already exists.
+The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
+
+### Zoom
+
+**Ctrl + mouse wheel**, **Ctrl+=** / **Ctrl+-** and **Ctrl+0** (reset) zoom
+the page, the same keys as the original's View menu. Pinch-to-zoom works on
+touchpads too. The level is saved as `options.zoomFactor` (1.0 = 100%, allowed
+range 0.25 to 5.0) when you quit, and restored on the next start. The saving
+is new in this port: Electron's Chromium remembered zoom by itself, but
+WebView2 does not.
+
+### Synced lyrics (`plugins.synced-lyrics`)
+
+Open the **Lyrics** tab on the now-playing page. The app looks up
+time-synced lyrics on [LRCLib](https://lrclib.net) for each new song.
+The current line is highlighted and kept centred (unless you scrolled in the
+last 3 s), and **clicking a line seeks to it**. A small line at the top says
+which entry was matched. If LRCLib has nothing, YouTube Music's own lyrics
+are shown as usual.
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `lineEffect` | `"fancy"` (default), `"scale"`, `"offset"`, `"focus"` | how the current line stands out |
+| `showTimeCodes` | `true` / `false` | prefix lines with `[01:23.45]` |
+| `defaultTextString` | `"♪"`, `" "`, `[".", "..", "..."]`, ... | shown in instrumental gaps; a list is animated |
+| `showLyricsEvenIfInexact` | `true` / `false` | try a looser search if the exact one finds nothing |
+
+How it works: [src/lyrics.rs](src/lyrics.rs) runs the search in Rust on a
+background thread. It is a port of the original's LRCLib provider: similar
+artist name (Jaro-Winkler > 0.9, or a matching YouTube tag), closest length,
+and nothing more than 15 s off. [src/synced_lyrics.js](src/synced_lyrics.js)
+draws the result. Results are cached per song; failed searches are retried
+once and not cached.
+
+Only the LRCLib provider is ported. The original's "YTMusic" provider routes
+requests through a third-party proxy server, so it was left out. MusixMatch
+(unofficial tokens), Genius (scraping), romanization and Chinese conversion
+are not ported either.
+
+To check that LRCLib's API still works: `cargo test -- --ignored`.
+
+### Video toggle (`plugins.video-toggle`)
+
+For songs that have a music video, a **Song | Video** switch appears at the
+top of the player. "Song" shows the art (the video's thumbnail) instead of the
+video, and your choice is remembered (`hideVideo`). For audio-only tracks the
+switch hides itself.
+
+| Setting | Values | Meaning |
+|---|---|---|
+| `mode` | `"custom"` (default) | our switch |
+| | `"native"` / `"disabled"` | force YouTube Music's own toggle on / off |
+| `forceHide` | `true` / `false` | remove the video/art panel entirely; queue/lyrics use the full width |
+| `align` | `"left"`, `"middle"`, `"right"` | where the switch sits |
+
+Fixed compared to the original: playing an audio-only track no longer silently
+switches your saved choice to "Song".
+
+### Mouse-wheel volume (`plugins.precise-volume`)
+
+Scroll over the **video / album art** or the **player bar** at the bottom to
+change the volume. A large "NN%" appears for 2 seconds. Each notch changes the
+volume by `steps` percent (default 1, range 1–100):
+
+```json
+{
+  "plugins": {
+    "precise-volume": { "enabled": true, "steps": 5 }
+  }
+}
+```
+
+It must be **inside `"plugins"`**. A `precise-volume` block at the top level of
+the file is ignored.
+
+Ported from the original's "precise-volume" plugin
+([src/scroll_volume.js](src/scroll_volume.js)). Differences: it is **on by
+default**, and **Ctrl + wheel still zooms** instead of being swallowed. The
+plugin's Arrow-key and global volume shortcuts are not ported.
+
+### Ad blocking (`plugins.do-not-track`)
+
+Off by default, as in the original. To turn it on, set
+`"do-not-track": { "enabled": true }` and restart. The plugin was called
+`adblocker` before v3.12.0.
+
+The original has two modes. This port implements the default one, **"In player"**
+([src/adblock.js](src/adblock.js), ported from `dist/preload/preload.cjs`).
+YouTube describes ads *inside* the player's JSON data (`playerAds`,
+`adPlacements`, `adSlots`). The script runs before YouTube's own code and
+removes those fields wherever that JSON enters the page (`JSON.parse`,
+`Response.json()`, `window.ytInitialPlayerResponse`), so the player never
+schedules the ads.
+
+The other mode, **"With blocklists"** (Ghostery's engine filtering network
+requests against EasyList-style lists), is not ported. Selecting it logs a
+warning and falls back to "In player". A Rust version is possible using
+WebView2's `WebResourceRequested` event (via the `webview2-com` crate)
+together with Brave's `adblock` crate.
+
+### Trying the API
+
+```powershell
+# after enabling "api-server" in config.json and restarting:
+curl.exe -X POST http://127.0.0.1:26538/api/v1/toggle-play
+curl.exe -X POST -H "Content-Type: application/json" -d '{\"seconds\":30}' http://127.0.0.1:26538/api/v1/seek-to
+curl.exe http://127.0.0.1:26538/api/v1/song
+```
+
+### `youtubemusic://` links (optional)
+
+Not registered automatically, because that requires writing to the registry. To
+enable it, save this as `youtubemusic.reg` (fix the path) and double-click it:
+
+```reg
+Windows Registry Editor Version 5.00
+
+[HKEY_CURRENT_USER\Software\Classes\youtubemusic]
+@="URL:youtubemusic"
+"URL Protocol"=""
+
+[HKEY_CURRENT_USER\Software\Classes\youtubemusic\shell\open\command]
+@="\"C:\\path\\to\\perry.exe\" \"%1\""
+```
+
+Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` controls the running app.
+
+---
+
+## 4. Differences from the original
+
+**Ported:** window + size/position memory, resume-last-song, single instance,
+tray (icon, tooltip with song, menu, click behaviour), media keys, song info
+extraction, the player-control REST API, `youtubemusic://` commands, Premium-page
+redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
+the ad blocker's "In player" mode, zoom shortcuts (now also remembered across restarts),
+mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
+
+**Deliberately different** (each one is explained in a comment at the relevant code):
+
+- WebView2 instead of a bundled Chromium, so the binary is a few MB instead of 230 MB.
+- YouTube's security headers (CSP) are **not** stripped. wry's init scripts run
+  regardless of CSP, but YouTube's *Trusted Types* rule still applies to them:
+  `element.innerHTML = "..."` throws. So our scripts build HTML with
+  `createElement` (see the note in src/video_toggle.js).
+- Synced lyrics are searched in Rust instead of in the page, so no fetch proxy is needed.
+- The API has **no auth**, so it binds `127.0.0.1` by default (original: `0.0.0.0` + tokens).
+- Media keys are on by default, since WebView2 does not reliably receive them.
+- Player state (volume/shuffle/repeat/like) is polled once a second and cached,
+  rather than fetched with request/response IPC round-trips.
+- Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
+- Separate config file (see §3).
+
+**Not ported:** the ad blocker's "With blocklists" mode, the other optional plugins (Discord Rich Presence,
+downloader, SponsorBlock, Last.fm scrobbler, equalizer,
+visualizer, in-app menu, themes, ...), API queue/search/WebSocket/auth routes
+(they reply `501`), translations (English only), auto-update, start-at-login,
+the "unresponsive" dialog, and the offline error page.
+
+### Known quirks
+
+- **API volume:** `POST /volume` sets the slider, `GET /volume` returns the
+  actual level. YouTube Music maps one to the other with a curve
+  (50 → 20), and the original API behaves the same way.
+- **Hard-killing the app** (Task Manager "End task" on a hung process) can
+  leave the WebView2 profile folder in a state where the next start fails with
+  `0x800700AA` ("resource in use"). Startup retries for 10 s. If it still fails,
+  delete `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).

@@ -1,0 +1,6 @@
+/target
+.env
+
+# The original 287 MB installer that was reverse-engineered. Too big for
+# GitHub (100 MB limit) and not ours to redistribute.
+/Original Source/
