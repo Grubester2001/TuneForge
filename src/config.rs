@@ -222,14 +222,19 @@ impl Default for Options {
 
 /// `plugins.api-server` — see src/api_server.rs.
 ///
-/// ORIGINAL DEFAULTS (dist/main/api-server-*.js):
-/// `{ enabled: false, hostname: "0.0.0.0", port: 26538, authStrategy: "AUTH_AT_FIRST" }`
+/// ORIGINAL DEFAULTS (src/plugins/api-server/config.ts):
+/// `{ enabled: false, hostname: "0.0.0.0", port: 26538, authStrategy: "AUTH_AT_FIRST",
+///    secret: Date.now().toString(36), authorizedClients: [], useHttps: false, ... }`
 ///
-/// DIFFERENCE: this port does not implement the original's token
-/// authentication, so it defaults to listening on `127.0.0.1` (this PC only)
-/// rather than `0.0.0.0` (the whole network).
+/// DIFFERENCES:
+/// * Listens on `127.0.0.1` (this PC only) by default instead of `0.0.0.0`.
+/// * With `AUTH_AT_FIRST`, programs on this PC need no token (see
+///   `api_server::auth`); only network clients must be approved.
+/// * `secret` is 32 random bytes instead of the current time in base 36,
+///   which anyone could guess.
+/// * `useHttps`, `certPath` and `keyPath` are kept in `extra` but unused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ApiServerConfig {
     /// Start the server.
     pub enabled: bool,
@@ -237,6 +242,29 @@ pub struct ApiServerConfig {
     pub hostname: String,
     /// Port to listen on.
     pub port: u16,
+    /// Who must present a token.
+    pub auth_strategy: AuthStrategy,
+    /// Key that signs access tokens. Generated on first start (see
+    /// [`ApiServerConfig::ensure_secret`]); changing it revokes every token.
+    pub secret: String,
+    /// Client ids the user has approved. Removing one revokes its token.
+    pub authorized_clients: Vec<String>,
+    /// Other original keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `plugins.api-server.authStrategy`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthStrategy {
+    /// A client must be approved once (a dialog asks), then use its token.
+    /// Programs on this PC are exempt in this port.
+    #[default]
+    #[serde(rename = "AUTH_AT_FIRST")]
+    AuthAtFirst,
+    /// No tokens at all: anyone who can reach the port has full control.
+    #[serde(rename = "NONE")]
+    Disabled,
 }
 
 impl Default for ApiServerConfig {
@@ -245,7 +273,33 @@ impl Default for ApiServerConfig {
             enabled: false,
             hostname: "127.0.0.1".into(),
             port: 26538,
+            auth_strategy: AuthStrategy::default(),
+            secret: String::new(),
+            authorized_clients: Vec::new(),
+            extra: Map::new(),
         }
+    }
+}
+
+impl ApiServerConfig {
+    /// Fill in a random `secret` if there is none yet.
+    ///
+    /// # Returns
+    ///
+    /// `true` if a secret was created, so the config should be saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error if no random bytes are available.
+    pub fn ensure_secret(&mut self) -> Result<bool, getrandom::Error> {
+        if !self.secret.is_empty() {
+            return Ok(false);
+        }
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes)?;
+        // Hex: `{:02x}` prints each byte as two lowercase hex digits.
+        self.secret = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(true)
     }
 }
 
@@ -711,5 +765,30 @@ mod tests {
         let api: ApiServerConfig = cfg.plugin("api-server");
         assert!(api.enabled);
         assert_eq!(api.port, 26538);
+        assert_eq!(api.auth_strategy, AuthStrategy::AuthAtFirst);
+    }
+
+    #[test]
+    fn api_server_auth_keys_use_the_original_names() {
+        let src = r#"{ "plugins": { "api-server": { "authStrategy": "NONE",
+            "authorizedClients": ["deck"], "secret": "s", "useHttps": false } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let api: ApiServerConfig = cfg.plugin("api-server");
+        assert_eq!(api.auth_strategy, AuthStrategy::Disabled);
+        assert_eq!(api.authorized_clients, ["deck"]);
+        let back = serde_json::to_value(&api).unwrap();
+        assert_eq!(back["authStrategy"], "NONE");
+        assert_eq!(back["useHttps"], false);
+    }
+
+    #[test]
+    fn secret_is_generated_once() {
+        let mut api = ApiServerConfig::default();
+        assert!(api.ensure_secret().unwrap());
+        assert_eq!(api.secret.len(), 64);
+        assert!(api.secret.chars().all(|c| c.is_ascii_hexdigit()));
+        let first = api.secret.clone();
+        assert!(!api.ensure_secret().unwrap());
+        assert_eq!(api.secret, first);
     }
 }

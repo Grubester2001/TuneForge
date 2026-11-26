@@ -14,23 +14,41 @@
   deep inside the code.
 - The shared now-playing cache is an `RwLock` instead of a `Mutex`, and a poisoned lock no
   longer panics.
-- The API server builds its `Content-Type` header once instead of on every request, and reads
-  request bodies without an intermediate `String`.
-- `GET`/`POST` to `/api/v1/search` and `/api/v1/ws` now always reply `501` (some verbs used to
-  reply `404`).
+- The API server runs on `axum` + `tokio` instead of `tiny_http`, so slow page requests (queue,
+  search) no longer hold up other clients, and WebSocket clients are served alongside HTTP.
+- API: programs on this PC still need no token, but requests from the network, or from web
+  pages of other sites, now need one (see "API tokens" below).
+- API: CORS headers (any origin, plus `Access-Control-Allow-Private-Network`) like the original,
+  so browser-based remotes can call it.
 
 ### Added
 
+- API queue routes, as in the original: `GET /api/v1/queue` (and `/queue-info`),
+  `GET /queue/next`, `POST /queue` (add, at the end or after the playing song), `PATCH /queue`
+  (play an index), `DELETE /queue` (clear), `PATCH /queue/{index}` (move) and
+  `DELETE /queue/{index}` (remove). The matching `youtubemusic://` commands (`addSongToQueue`,
+  `moveSongInQueue`, `removeSongFromQueue`, `setQueueIndex`, `clearQueue`) work too.
+- API search: `POST /api/v1/search` with `query`, `params` and `continuation`, answered with
+  YouTube Music's own search results.
+- API WebSocket feed at `/api/v1/ws`: `PLAYER_INFO` on connect, then `VIDEO_CHANGED`,
+  `PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED` and
+  `SHUFFLE_CHANGED` as they happen.
+- API tokens: `POST /auth/{id}` asks you (a dialog on Windows) whether to allow a client, then
+  returns an HS256 `accessToken`, sent as `Authorization: Bearer` or `?token=`. Approved ids are
+  kept in `authorizedClients`; `authStrategy: "NONE"` turns tokens off. The signing `secret` is
+  generated randomly on first start.
 - On first start, the old `ai_youtube_music` config and WebView2 folders are moved to the new
   `perry` folders, so settings and the Google sign-in carry over. An existing `perry` folder is
   never overwritten.
 - Unit tests for the API routes, window geometry and save debouncing, tray menu and tooltip,
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
-  browser switches: 79 tests in total, up from 32.
+  browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
+  real socket): 108 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 54 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 61 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
-  highlighting, auto-scroll and seeking, wheel volume and its overlay, and every video-toggle
-  mode. They run in jsdom with a fake clock; jsdom is a dev-only dependency.
+  highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
+  mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is
+  a dev-only dependency.

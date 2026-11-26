@@ -6,10 +6,11 @@
 //! half of the synced-lyrics plugin.
 //!
 //! This code used to live in main.rs. It touches no window or web view:
-//! it updates the config and the [`SharedNowPlaying`] cache and returns a
+//! it updates the config and the [`SharedNowPlaying`] cache, publishes the
+//! matching WebSocket events (see `api_server`), and returns a
 //! [`BridgeOutcome`] telling main.rs what else to do. That keeps it testable.
 
-use crate::api_server::SharedNowPlaying;
+use crate::api_server::{ApiEvent, SharedNowPlaying};
 use crate::bridge::BridgeMessage;
 use crate::config::{Config, VideoToggleConfig};
 use crate::lyrics::{Lyrics, LyricsError, LyricsQuery};
@@ -31,6 +32,13 @@ pub enum BridgeOutcome {
     /// The page (re)loaded and bridge.js is ready: send it the lyrics we
     /// already have, because a reload wipes the page's copy.
     PageReady,
+    /// The page answered request `id` (see `api_server::PageRequests`).
+    PageResponse {
+        /// The request's id.
+        id: u64,
+        /// The answer.
+        data: Value,
+    },
 }
 
 /// Handle one message from bridge.js.
@@ -80,6 +88,10 @@ pub fn on_bridge_message(
                 saver.request_save();
             }
             now_playing.write().song = Some(song.clone());
+            now_playing.publish(&ApiEvent::VideoChanged {
+                song: &song,
+                position: 0.0,
+            });
             BridgeOutcome::NewSong(Box::new(song))
         }
 
@@ -91,6 +103,10 @@ pub fn on_bridge_message(
                 song.is_paused = Some(is_paused);
                 song.elapsed_seconds = elapsed_seconds;
             }
+            now_playing.publish(&ApiEvent::PlayerStateChanged {
+                is_playing: !is_paused,
+                position: elapsed_seconds,
+            });
             BridgeOutcome::TrayChanged
         }
 
@@ -99,13 +115,32 @@ pub fn on_bridge_message(
             if let Some(song) = now_playing.write().song.as_mut() {
                 song.elapsed_seconds = seconds;
             }
+            now_playing.publish(&ApiEvent::PositionChanged { position: seconds });
             BridgeOutcome::Nothing
         }
 
+        // A snapshot: tell WebSocket clients about the parts that changed.
         BridgeMessage::State { state } => {
-            now_playing.write().player = state;
+            let old = std::mem::replace(&mut now_playing.write().player, state.clone());
+            if old.volume != state.volume || old.is_muted != state.is_muted {
+                now_playing.publish(&ApiEvent::VolumeChanged {
+                    volume: state.volume,
+                    muted: state.is_muted,
+                });
+            }
+            if old.repeat_mode != state.repeat_mode {
+                let repeat = state.repeat_mode.as_deref().unwrap_or("NONE");
+                now_playing.publish(&ApiEvent::RepeatChanged { repeat });
+            }
+            if old.shuffle != state.shuffle {
+                now_playing.publish(&ApiEvent::ShuffleChanged {
+                    shuffle: state.shuffle,
+                });
+            }
             BridgeOutcome::Nothing
         }
+
+        BridgeMessage::Response { id, data } => BridgeOutcome::PageResponse { id, data },
 
         // The video-toggle switch was flipped: remember it in config.json.
         BridgeMessage::VideoToggleHideVideo { hide_video } => {
@@ -313,6 +348,81 @@ mod tests {
                 shuffle: true,
                 repeat_mode: Some("ONE".into()),
                 ..PlayerState::default()
+            }
+        );
+    }
+
+    /// Every event published since the last call, as JSON.
+    fn drain(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>) -> Vec<Value> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|json| serde_json::from_str(&json).expect("event JSON"))
+            .collect()
+    }
+
+    #[test]
+    fn page_messages_become_websocket_events() {
+        let mut s = Setup::new();
+        let mut rx = s.now.subscribe();
+
+        s.send(&video_src_changed("abc", ""));
+        s.send(r#"{"type":"play-or-paused","isPaused":true,"elapsedSeconds":12}"#);
+        s.send(r#"{"type":"time-changed","seconds":13}"#);
+
+        let events = drain(&mut rx);
+        assert_eq!(events[0]["type"], "VIDEO_CHANGED");
+        assert_eq!(events[0]["song"]["videoId"], "abc");
+        assert_eq!(events[0]["position"], 0.0);
+        assert_eq!(
+            events[1],
+            json!({ "type": "PLAYER_STATE_CHANGED", "isPlaying": false, "position": 12.0 })
+        );
+        assert_eq!(
+            events[2],
+            json!({ "type": "POSITION_CHANGED", "position": 13.0 })
+        );
+    }
+
+    #[test]
+    fn state_snapshots_publish_only_what_changed() {
+        let mut s = Setup::new();
+        let mut rx = s.now.subscribe();
+        let snapshot = |volume: u32, shuffle: bool, repeat: &str| {
+            format!(
+                r#"{{"type":"state","state":{{"volume":{volume},"isMuted":false,
+                "shuffle":{shuffle},"repeatMode":{repeat},"likeStatus":null,"fullscreen":false}}}}"#
+            )
+        };
+
+        s.send(&snapshot(50, false, "\"ALL\""));
+        assert_eq!(
+            drain(&mut rx),
+            [
+                json!({ "type": "VOLUME_CHANGED", "volume": 50.0, "muted": false }),
+                json!({ "type": "REPEAT_CHANGED", "repeat": "ALL" }),
+            ]
+        );
+
+        s.send(&snapshot(50, true, "null"));
+        assert_eq!(
+            drain(&mut rx),
+            [
+                json!({ "type": "REPEAT_CHANGED", "repeat": "NONE" }),
+                json!({ "type": "SHUFFLE_CHANGED", "shuffle": true }),
+            ]
+        );
+
+        s.send(&snapshot(50, true, "null"));
+        assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn page_responses_are_handed_back() {
+        let mut s = Setup::new();
+        assert_eq!(
+            s.send(r#"{"type":"response","id":4,"data":[1]}"#),
+            BridgeOutcome::PageResponse {
+                id: 4,
+                data: json!([1])
             }
         );
     }

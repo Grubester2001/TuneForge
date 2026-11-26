@@ -19,8 +19,6 @@ serde_json = "1.0.154"
 dirs = "7.0.0"
 # Title clean-up regexes from song-info.ts.
 regex = "1.13.1"
-# Tiny blocking HTTP server for the "api-server" plugin port.
-tiny_http = "0.12.0"
 url = "2.5.8"
 # Only used to decode the tray icon PNG.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
@@ -32,6 +30,25 @@ strsim = "0.11.1"
 thiserror = "2.0.21"
 # Error reporting with context in the binary (main.rs).
 anyhow = "1.0.105"
+# HTTP + WebSocket server for the "api-server" plugin (replaces Hono).
+axum = { version = "0.8.9", features = ["ws"] }
+# Async runtime for the API server thread; `sync` also carries the
+# WebSocket broadcast and page-request replies.
+tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"] }
+# CORS headers, same as Hono's `cors()` middleware in the original.
+tower-http = { version = "0.7.1", features = ["cors"] }
+# HS256 access tokens (JWT) for API auth: HMAC-SHA256 + base64url.
+hmac = "0.13.0"
+sha2 = "0.11.2"
+base64 = "0.23.1"
+# Random token-signing secret.
+getrandom = "0.4.3"
+
+[target.'cfg(windows)'.dependencies]
+# The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).
+# Windows only for now: rfd's GTK backend needs a newer GTK than tao uses.
+# On other systems, approve a client by adding it to `authorizedClients`.
+rfd = { version = "0.18.0", default-features = false }
 
 # Smaller, optimised release binary.
 [profile.release]
@@ -44,6 +61,12 @@ winresource = "0.1.34"
 [dev-dependencies]
 # Statistical micro-benchmarks (`cargo bench`).
 criterion = "0.8.2"
+# API server tests: call the router in-process and read response bodies...
+tower = { version = "0.5.3", features = ["util"] }
+http-body-util = "0.1.5"
+# ...and connect a real WebSocket client to a running server.
+tokio-tungstenite = "0.30.0"
+futures-util = "0.3.34"
 
 # The testable, documented logic lives in a library (src/lib.rs); the
 # event loop and web view wiring live in the binary (src/main.rs).

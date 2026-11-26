@@ -10,11 +10,12 @@
 // In release builds, do not open a console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api_backend;
 mod webview;
 
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
-use perry::api_server::{self, SharedNowPlaying};
+use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
 use perry::config::{self, ApiServerConfig, Config, ShortcutsConfig, SyncedLyricsConfig};
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::MediaKeys;
@@ -25,9 +26,11 @@ use perry::tray::{Tray, TrayAction};
 use perry::window::{self, GeometrySaver};
 use perry::{instance, protocol};
 use serde_json::Value;
+use std::sync::Arc;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Fullscreen, Window};
+use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use wry::{WebContext, WebView};
@@ -61,6 +64,15 @@ pub enum UserEvent {
         /// What the search found.
         result: Result<Option<lyrics::Lyrics>, LyricsError>,
     },
+    /// The API server needs the page to answer something (queue, search).
+    PageRequest {
+        /// What to ask.
+        request: PageRequest,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
+    /// The user approved an API client: save it in `authorizedClients`.
+    ApiClientAuthorized(String),
 }
 
 fn main() {
@@ -91,7 +103,7 @@ fn run() -> anyhow::Result<()> {
     // Before anything creates the new folders: carry over settings and the
     // login from the old "ai_youtube_music" folders, once.
     config::migrate_legacy_dirs();
-    let cfg = Config::load();
+    let mut cfg = Config::load();
 
     // ---- 2. Event loop + routing of OS callbacks into it ---------------------
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -133,16 +145,7 @@ fn run() -> anyhow::Result<()> {
 
     // Shared with the HTTP API thread.
     let now_playing = SharedNowPlaying::default();
-    let api_cfg: ApiServerConfig = cfg.plugin("api-server");
-    if api_cfg.enabled {
-        let p = proxy.clone();
-        let started = api_server::start(&api_cfg, now_playing.clone(), move |cmd| {
-            let _ = p.send_event(UserEvent::Player(cmd));
-        });
-        if let Err(e) = started {
-            eprintln!("[api-server] {e}");
-        }
-    }
+    start_api_server(&mut cfg, &now_playing, &proxy);
 
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
@@ -157,10 +160,38 @@ fn run() -> anyhow::Result<()> {
         saver: GeometrySaver::default(),
         quitting: false,
         lyrics_cache: LyricsCache::default(),
+        page_requests: PageRequests::default(),
         proxy,
     };
     // `move` hands `app` to the closure, which the loop calls once per event.
     event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
+}
+
+/// Start the API server if it is enabled. Creates (and saves) the token
+/// secret on first use.
+fn start_api_server(
+    cfg: &mut Config,
+    now_playing: &SharedNowPlaying,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let mut api_cfg: ApiServerConfig = cfg.plugin("api-server");
+    if !api_cfg.enabled {
+        return;
+    }
+    match api_cfg.ensure_secret() {
+        Ok(true) => {
+            cfg.set_plugin("api-server", &api_cfg);
+            if let Err(e) = cfg.save() {
+                eprintln!("[config] failed to save the new API secret: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => return eprintln!("[api-server] cannot create a token secret: {e}"),
+    }
+    let backend = Arc::new(api_backend::EventLoopBackend::new(proxy.clone()));
+    if let Err(e) = api_server::start(&api_cfg, now_playing.clone(), backend) {
+        eprintln!("[api-server] {e}");
+    }
 }
 
 /// tray-icon, muda, global-hotkey and the single-instance listener report
@@ -205,6 +236,8 @@ struct App {
     quitting: bool,
     lyrics_cfg: SyncedLyricsConfig,
     lyrics_cache: LyricsCache,
+    /// API requests waiting for the page to answer.
+    page_requests: PageRequests,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -241,6 +274,7 @@ impl App {
                 if self.tray.is_some() && !self.quitting {
                     self.window.set_visible(false);
                 } else {
+                    self.announce_stop();
                     self.save_now();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -260,6 +294,8 @@ impl App {
             UserEvent::Player(cmd) => self.run_command(&cmd),
             UserEvent::Bridge(raw) => self.on_bridge(&raw),
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
+            UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
+            UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
 
             UserEvent::TrayIcon(TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -327,6 +363,7 @@ impl App {
             }
             TrayAction::Quit => {
                 self.quitting = true;
+                self.announce_stop();
                 self.save_now();
                 *control_flow = ControlFlow::Exit;
             }
@@ -345,7 +382,12 @@ impl App {
                     self.start_lyrics_search(&song);
                 }
             }
+            BridgeOutcome::PageResponse { id, data } => {
+                self.page_requests.resolve(id, data);
+            }
             BridgeOutcome::PageReady => {
+                // A reloaded page cannot answer what the old one was asked.
+                self.page_requests.cancel_all();
                 let cached = self
                     .now_playing
                     .current_video_id()
@@ -355,6 +397,43 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Forward an API page request to bridge.js; its answer comes back as a
+    /// [`BridgeOutcome::PageResponse`].
+    fn ask_page(&mut self, request: &PageRequest, reply: oneshot::Sender<Value>) {
+        let id = self.page_requests.insert(reply);
+        if let Err(e) = self.webview.evaluate_script(&request.to_js(id)) {
+            eprintln!("[webview] evaluate_script failed: {e}");
+            // Dropping the sender tells the API caller right away.
+            self.page_requests.cancel(id);
+        }
+    }
+
+    /// Save a newly approved API client in the config.
+    fn remember_api_client(&mut self, id: String) {
+        let mut api: ApiServerConfig = self.cfg.plugin("api-server");
+        if !api.authorized_clients.contains(&id) {
+            eprintln!("[api-server] allowed client {id:?}");
+            api.authorized_clients.push(id);
+            self.cfg.set_plugin("api-server", &api);
+            self.saver.request_save();
+        }
+    }
+
+    /// Tell WebSocket clients that playback stops, as the original does on
+    /// `before-quit`. Best effort: the process may exit before it is sent.
+    fn announce_stop(&self) {
+        let position = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .map_or(0.0, |s| s.elapsed_seconds);
+        self.now_playing.publish(&ApiEvent::PlayerStateChanged {
+            is_playing: false,
+            position,
+        });
     }
 
     fn update_tray(&self) {

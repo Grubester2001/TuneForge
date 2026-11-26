@@ -257,3 +257,126 @@ test('player state is polled each second and sent only when it changes', () => {
   assert.equal(states()[1].volume, 20);
   assert.equal(states()[1].shuffle, true);
 });
+
+// ---- queue and page requests ------------------------------------------------
+
+/** Add a fake `#queue` panel and `ytmusic-app` to a set-up page. */
+function fakeQueue(page, items = []) {
+  const { doc } = page;
+  const queueEl = doc.createElement('div');
+  queueEl.id = 'queue';
+  const actions = spy(queueEl, 'dispatch');
+  const storeActions = [];
+  const state = { queue: { items, queueContextParams: 'ctx', nextQueueItemId: 9 } };
+  queueEl.queue = {
+    getItems: () => items,
+    autoPlaying: true,
+    continuation: 'more',
+    store: { store: { getState: () => state, dispatch: (a) => storeActions.push(a) } },
+  };
+  const app = doc.createElement('ytmusic-app');
+  const fetches = [];
+  app.networkManager = {
+    fetch: async (path, body) => {
+      fetches.push({ path, body: plain(body) });
+      return path === '/search' ? { contents: ['hit'] } : { queueDatas: [{ content: { id: 'new' } }, null] };
+    },
+  };
+  const searchBox = doc.createElement('ytmusic-search-box');
+  searchBox.getSearchboxStats = () => ({ stats: 1 });
+  doc.body.append(queueEl, app, searchBox);
+  return { actions, storeActions, fetches };
+}
+
+const selected = (id) => ({ playlistPanelVideoRenderer: { videoId: id, selected: true } });
+const plainItem = (id) => ({ playlistPanelVideoRenderer: { videoId: id } });
+
+test('queue commands dispatch the web app actions', () => {
+  const page = setup();
+  const { actions, storeActions } = fakeQueue(page);
+  const run = (...args) => page.win.__ytmBridge.run(...args);
+  run('moveInQueue', 3, 0);
+  run('removeFromQueue', 2);
+  run('setQueueIndex', 4);
+  run('clearQueue');
+  assert.deepEqual(plain(actions), [
+    [{ type: 'MOVE_ITEM', payload: { fromIndex: 3, toIndex: 0 } }],
+    [{ type: 'REMOVE_ITEM', payload: 2 }],
+    [{ type: 'SET_INDEX', payload: 4 }],
+    [{ type: 'CLEAR' }],
+  ]);
+  assert.deepEqual(plain(storeActions), [{ type: 'SET_PLAYER_PAGE_INFO', payload: { open: false } }]);
+});
+
+test('addToQueue fetches the entry and inserts it after the playing song', async () => {
+  const page = setup();
+  const { actions, fetches } = fakeQueue(page, [plainItem('a'), selected('b'), plainItem('c')]);
+  page.win.__ytmBridge.run('addToQueue', 'new', 'INSERT_AFTER_CURRENT_VIDEO');
+  await flush();
+  assert.deepEqual(fetches, [
+    {
+      path: '/music/get_queue',
+      body: { queueContextParams: 'ctx', queueInsertPosition: 'INSERT_AFTER_CURRENT_VIDEO', videoIds: ['new'] },
+    },
+  ]);
+  const [[action]] = plain(actions);
+  assert.equal(action.type, 'ADD_ITEMS');
+  assert.equal(action.payload.index, 2);
+  assert.deepEqual(action.payload.items, [{ id: 'new' }]);
+  assert.equal(action.payload.nextQueueItemId, 9);
+});
+
+test('addToQueue appends at the end by default, or when nothing is selected', async () => {
+  const page = setup();
+  const { actions } = fakeQueue(page, [plainItem('a'), plainItem('b')]);
+  page.win.__ytmBridge.run('addToQueue', 'new');
+  page.win.__ytmBridge.run('addToQueue', 'new', 'INSERT_AFTER_CURRENT_VIDEO');
+  await flush();
+  assert.deepEqual(plain(actions).map(([a]) => a.payload.index), [2, 2]);
+});
+
+test('getQueue answers with the items and paging info', async () => {
+  const page = setup();
+  fakeQueue(page, [plainItem('a')]);
+  await page.win.__ytmBridge.request(7, 'getQueue');
+  const reply = page.messages.at(-1);
+  assert.deepEqual(reply, {
+    type: 'response',
+    id: 7,
+    data: { items: [plainItem('a')], autoPlaying: true, continuation: 'more' },
+  });
+});
+
+test('search goes through the web app with the search box stats', async () => {
+  const page = setup();
+  const { fetches } = fakeQueue(page);
+  await page.win.__ytmBridge.request(8, 'search', 'daft punk', null, 'next-page');
+  assert.deepEqual(fetches, [
+    { path: '/search', body: { query: 'daft punk', continuation: 'next-page', suggestStats: { stats: 1 } } },
+  ]);
+  assert.deepEqual(page.messages.at(-1), { type: 'response', id: 8, data: { contents: ['hit'] } });
+});
+
+test('requests that cannot be answered still reply, with null', async () => {
+  const page = setup(); // no #queue, no ytmusic-app
+  await page.win.__ytmBridge.request(1, 'search', 'x');
+  await page.win.__ytmBridge.request(2, 'nope');
+  const replies = page.messages.filter((m) => m.type === 'response');
+  assert.deepEqual(replies, [
+    { type: 'response', id: 1, data: null },
+    { type: 'response', id: 2, data: null },
+  ]);
+  assert.ok(page.logs.some((l) => l.text.includes('unknown request')));
+});
+
+test('a failing async command is logged', async () => {
+  const page = setup();
+  const { doc } = page;
+  fakeQueue(page);
+  doc.querySelector('ytmusic-app').networkManager.fetch = async () => {
+    throw new Error('offline');
+  };
+  page.win.__ytmBridge.run('addToQueue', 'new');
+  await flush();
+  assert.ok(page.logs.some((l) => l.level === 'error' && l.text.includes('command failed')));
+});

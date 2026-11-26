@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 79 tests: unit tests per module, plus doc examples
+cargo test           # 108 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 54 tests for the injected scripts (src/*.js)
+npm test             # 61 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -28,7 +28,7 @@ event loop and the web view. Before committing, all of these must pass:
 `cargo doc --no-deps` and `npm test`. `missing_docs` is on, so every public item needs a doc comment.
 
 Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
-The finished program is `target\release\perry.exe` (about 4 MB). Copy it anywhere you like.
+The finished program is `target\release\perry.exe` (about 8 MB). Copy it anywhere you like.
 
 **Exe icon:** [build.rs](build.rs) embeds `assets/icon.ico` (the original app's
 artwork at 16 to 256 px) plus version info into the `.exe`, so Explorer, the
@@ -132,7 +132,8 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts plugin | global media keys |
-| [src/api_server.rs](src/api_server.rs) | api-server plugin | REST API (route table in the file header) |
+| [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
+| [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
 | [src/protocol.rs](src/protocol.rs) | `protocol-handler.ts` | `youtubemusic://` parsing |
 
@@ -280,14 +281,47 @@ warning and falls back to "In player". A Rust version is possible using
 WebView2's `WebResourceRequested` event (via the `webview2-com` crate)
 together with Brave's `adblock` crate.
 
-### Trying the API
+### The API (`plugins.api-server`)
+
+Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
+original's paths, bodies and replies, so Stream Deck plugins, web remotes and
+scripts written for pear-desktop work with it. The full route table is at the
+top of [src/api_server.rs](src/api_server.rs). Besides the player controls, that
+includes the **queue** (`GET`/`POST`/`PATCH`/`DELETE /api/v1/queue`,
+`/queue/{index}`, `GET /queue/next`), **search** (`POST /api/v1/search`) and a
+**WebSocket** feed (`/api/v1/ws`) that pushes `VIDEO_CHANGED`,
+`PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED`
+and `SHUFFLE_CHANGED` as they happen.
 
 ```powershell
-# after enabling "api-server" in config.json and restarting:
 curl.exe -X POST http://127.0.0.1:26538/api/v1/toggle-play
 curl.exe -X POST -H "Content-Type: application/json" -d '{\"seconds\":30}' http://127.0.0.1:26538/api/v1/seek-to
 curl.exe http://127.0.0.1:26538/api/v1/song
+curl.exe http://127.0.0.1:26538/api/v1/queue/next
 ```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `hostname` | `"127.0.0.1"` | `"0.0.0.0"` lets other devices on your network connect |
+| `port` | `26538` | |
+| `authStrategy` | `"AUTH_AT_FIRST"` | `"NONE"` turns tokens off for everyone (not recommended off-PC) |
+| `authorizedClients` | `[]` | client ids you approved; remove one to revoke its token |
+| `secret` | random, created on first start | signs tokens; changing it revokes all of them |
+
+**Tokens.** Programs on this PC need none. Anything else, such as a phone, a
+Stream Deck on another PC, or a web page served from another site, must first
+call `POST /auth/{some-name}`. perry then asks you whether to allow it (Windows
+shows a dialog; on other systems, add the name to `authorizedClients` by hand).
+If you allow it, the reply is `{"accessToken": "..."}`. The client then sends
+`Authorization: Bearer <token>` with each request, or `?token=<token>` on the
+WebSocket. Without a valid token the reply is `401`.
+
+How "this PC" is decided: the request comes from `127.0.0.1` / `::1` **and**
+is not made by a website on another origin. Browsers mark such requests
+with an `Origin` header, so a page you visit cannot control the player.
+
+Queue and search are answered by the YouTube Music page itself. If the page
+does not answer within 10 s (still loading, signed out), the reply is `504`.
 
 ### `youtubemusic://` links (optional)
 
@@ -313,7 +347,8 @@ Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` control
 
 **Ported:** window + size/position memory, resume-last-song, single instance,
 tray (icon, tooltip with song, menu, click behaviour), media keys, song info
-extraction, the player-control REST API, `youtubemusic://` commands, Premium-page
+extraction, the whole REST + WebSocket API (player, queue, search, tokens),
+`youtubemusic://` commands (including the queue ones), Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 the ad blocker's "In player" mode, zoom shortcuts (now also remembered across restarts),
 mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
@@ -326,7 +361,10 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
   `element.innerHTML = "..."` throws. So our scripts build HTML with
   `createElement` (see the note in src/video_toggle.js).
 - Synced lyrics are searched in Rust instead of in the page, so no fetch proxy is needed.
-- The API has **no auth**, so it binds `127.0.0.1` by default (original: `0.0.0.0` + tokens).
+- The API binds `127.0.0.1` by default (original: `0.0.0.0`), and programs on this PC
+  need no token (original: every client needs one). Tokens are signed with a random
+  secret instead of the current time. HTTPS (`useHttps`) is not ported.
+- Queue and search requests time out after 10 s with `504` (original: wait forever).
 - Media keys are on by default, since WebView2 does not reliably receive them.
 - Player state (volume/shuffle/repeat/like) is polled once a second and cached,
   rather than fetched with request/response IPC round-trips.
@@ -335,8 +373,8 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
 
 **Not ported:** the ad blocker's "With blocklists" mode, the other optional plugins (Discord Rich Presence,
 downloader, SponsorBlock, Last.fm scrobbler, equalizer,
-visualizer, in-app menu, themes, ...), API queue/search/WebSocket/auth routes
-(they reply `501`), translations (English only), auto-update, start-at-login,
+visualizer, in-app menu, themes, ...), the API's HTTPS option, translations
+(English only), auto-update, start-at-login,
 the "unresponsive" dialog, and the offline error page.
 
 ### Known quirks
