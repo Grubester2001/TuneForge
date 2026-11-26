@@ -1,0 +1,12 @@
+{
+  "name": "perry-page-script-tests",
+  "private": true,
+  "description": "Tests for the scripts perry injects into music.youtube.com (src/*.js). Not shipped.",
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/js/*.test.mjs\""
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
+  }
+}

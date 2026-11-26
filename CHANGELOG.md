@@ -30,3 +30,7 @@
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
+- Tests for the injected page scripts (`npm test`, 54 tests under `tests/js/`): ad stripping
+  and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
+  highlighting, auto-scroll and seeking, wheel volume and its overlay, and every video-toggle
+  mode. They run in jsdom with a fake clock; jsdom is a dev-only dependency.

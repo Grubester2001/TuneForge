@@ -11,14 +11,21 @@ cargo run --release  # release build, no console window
 cargo test           # 79 tests: unit tests per module, plus doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
+npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
+npm test             # 54 tests for the injected scripts (src/*.js)
 ```
+
+The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
+[jsdom](https://github.com/jsdom/jsdom) page at `https://music.youtube.com/`, with
+fake player elements, a hand-driven clock (so polling and fade-out timers run
+instantly) and `window.ipc.postMessage` captured. They need Node.js 20 or newer.
 
 The code is split into a **library** ([src/lib.rs](src/lib.rs)), which holds
 everything that can be tested without a window, and a **binary**
 ([src/main.rs](src/main.rs), [src/webview.rs](src/webview.rs)), which owns the
 event loop and the web view. Before committing, all of these must pass:
-`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
-and `cargo doc --no-deps`. `missing_docs` is on, so every public item needs a doc comment.
+`cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+`cargo doc --no-deps` and `npm test`. `missing_docs` is on, so every public item needs a doc comment.
 
 Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
 The finished program is `target\release\perry.exe` (about 4 MB). Copy it anywhere you like.
