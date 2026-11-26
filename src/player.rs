@@ -23,7 +23,9 @@ use serde_json::json;
 /// Port of the `LikeType` enum in `src/types/datahost-get-state.ts`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LikeStatus {
+    /// Thumbs up.
     Like,
+    /// Thumbs down.
     Dislike,
     /// "Neither" — un-like. The original defines it but no control sends it;
     /// kept so the enum matches YouTube's three states.
@@ -32,6 +34,7 @@ pub enum LikeStatus {
 }
 
 impl LikeStatus {
+    /// The string YouTube's player API uses for this state.
     pub fn as_str(self) -> &'static str {
         match self {
             LikeStatus::Like => "LIKE",

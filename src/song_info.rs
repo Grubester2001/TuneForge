@@ -39,22 +39,37 @@ pub enum MediaType {
 #[derive(Debug, Clone, Serialize, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SongInfo {
+    /// Cleaned-up title (see [`clean_title`]).
     pub title: String,
+    /// Another title YouTube lists for the video, if any.
     pub alternative_title: Option<String>,
+    /// Cleaned-up artist (or channel, for podcasts and other videos).
     pub artist: String,
+    /// `https://music.youtube.com/channel/<id>`, or empty.
     pub artist_url: String,
+    /// View count.
     pub views: u64,
+    /// Upload date as YouTube gives it (e.g. `"2013-04-19"`).
     pub upload_date: String,
+    /// URL of the largest thumbnail.
     pub image_src: Option<String>,
     /// `None` until the first play/pause event (the original uses `undefined`).
     pub is_paused: Option<bool>,
+    /// Track length in seconds.
     pub song_duration: f64,
+    /// Position in the track, in seconds.
     pub elapsed_seconds: f64,
+    /// Canonical watch URL without extra parameters.
     pub url: String,
+    /// Album name, when YouTube knows it.
     pub album: Option<String>,
+    /// YouTube video id.
     pub video_id: String,
+    /// Playlist id from the canonical URL, or empty.
     pub playlist_id: String,
+    /// What kind of item this is.
     pub media_type: MediaType,
+    /// YouTube's tags for the video.
     pub tags: Vec<String>,
 }
 
@@ -218,10 +233,22 @@ static SUFFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// Remove noise like " - Topic" or "(Official Video)" from a title or artist.
 /// Port of `cleanupName()`. Like JS `String.replace` with a non-global regex,
 /// each pattern removes only its **first** match.
+///
+/// # Examples
+///
+/// ```
+/// use perry::song_info::clean_title;
+/// assert_eq!(clean_title("Daft Punk - Topic"), "Daft Punk");
+/// assert_eq!(clean_title("Get Lucky (Official Video)"), "Get Lucky");
+/// ```
 pub fn clean_title(name: &str) -> String {
     let mut s = name.to_owned();
     for re in SUFFIX_PATTERNS.iter() {
-        s = re.replace(&s, "").into_owned();
+        // `replace` returns a `Cow`: borrowed when nothing matched, so only
+        // a pattern that actually matches allocates a new string.
+        if let std::borrow::Cow::Owned(changed) = re.replace(&s, "") {
+            s = changed;
+        }
     }
     s
 }

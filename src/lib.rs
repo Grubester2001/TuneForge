@@ -1,0 +1,54 @@
+//! # perry
+//!
+//! A Rust re-implementation of the **core** of "YouTube Music" for desktop,
+//! reverse-engineered from `YouTube-Music.exe` (pear-desktop v3.12.0, the
+//! project formerly known as th-ch/youtube-music).
+//!
+//! ## What the original is
+//! The .exe is an NSIS installer. Inside it (`$PLUGINSDIR/app-64.7z`) is an
+//! Electron app: `YouTube Music.exe` is the stock Electron/Chromium runtime,
+//! and all app logic is JavaScript in `resources/app.asar`:
+//!
+//! * `dist/main/index.js`: main process (window, lifecycle, IPC, plugins)
+//! * `dist/preload/preload.cjs`: bridge between the page and main
+//! * `dist/renderer/youtube-music.iife.js`: code injected into music.youtube.com
+//!
+//! ## How this port maps onto it
+//!
+//! | Original (Electron / JS)                        | This port (Rust)                |
+//! |-------------------------------------------------|---------------------------------|
+//! | `BrowserWindow` + bundled Chromium              | `tao` + `wry` (WebView2), [`window`] |
+//! | `electron-store` config + defaults              | [`config`]                      |
+//! | renderer `peard:*` IPC handlers                 | `bridge.js` + [`bridge`]        |
+//! | `song-info.ts` IPC listeners                    | [`session`]                     |
+//! | `providers/song-controls.ts`                    | [`player`]                      |
+//! | `providers/song-info.ts`                        | [`song_info`]                   |
+//! | `tray.ts`                                       | [`tray`]                        |
+//! | "shortcuts" plugin (media keys)                 | [`media_keys`]                  |
+//! | "api-server" plugin (REST API)                  | [`api_server`]                  |
+//! | "do-not-track" (ad blocker), "In player" mode   | `adblock.js`                    |
+//! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
+//! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
+//! | "video-toggle" plugin                           | `video_toggle.js`               |
+//! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
+//! | `providers/protocol-handler.ts`                 | [`protocol`]                    |
+//!
+//! ## Crate layout
+//!
+//! This library holds everything that can be tested without a window. The
+//! binary (`src/main.rs`) owns the `tao` event loop and the web view, and
+//! calls into these modules. In Python terms: the library is the importable
+//! package, `main.rs` is the `if __name__ == "__main__":` script.
+
+pub mod api_server;
+pub mod bridge;
+pub mod config;
+pub mod instance;
+pub mod lyrics;
+pub mod media_keys;
+pub mod player;
+pub mod protocol;
+pub mod session;
+pub mod song_info;
+pub mod tray;
+pub mod window;

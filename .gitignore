@@ -4,3 +4,6 @@
 # The original 287 MB installer that was reverse-engineered. Too big for
 # GitHub (100 MB limit) and not ours to redistribute.
 /Original Source/
+
+# npm packages for the page-script tests (tests/js).
+node_modules/
