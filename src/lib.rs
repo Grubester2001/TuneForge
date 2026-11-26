@@ -31,7 +31,9 @@
 //! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
-//! | `providers/protocol-handler.ts`                 | [`protocol`]                    |
+//! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
+//! | `electron-updater` (update check)               | [`updates`]                     |
+//! | `assets/error.html` (offline page)              | [`offline`]                     |
 //!
 //! ## Crate layout
 //!
@@ -43,12 +45,16 @@
 pub mod api_server;
 pub mod bridge;
 pub mod config;
+pub mod http;
 pub mod instance;
 pub mod lyrics;
 pub mod media_keys;
+pub mod offline;
 pub mod player;
 pub mod protocol;
 pub mod session;
 pub mod song_info;
+pub mod system;
 pub mod tray;
+pub mod updates;
 pub mod window;

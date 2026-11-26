@@ -3,6 +3,8 @@ name = "perry"
 version = "0.1.0"
 edition = "2024"
 description = "A Rust re-implementation of the core of pear-desktop (\"YouTube Music\" Electron app v3.12.0)"
+# Where update checks look for new releases (see src/updates.rs).
+repository = "https://github.com/BrandonG2001/perry-desktop"
 
 [dependencies]
 # Window + event loop (replaces Electron's BrowserWindow / app lifecycle).
@@ -43,12 +45,26 @@ sha2 = "0.11.2"
 base64 = "0.23.1"
 # Random token-signing secret.
 getrandom = "0.4.3"
+# Start at login (Windows Run key, Linux XDG autostart) for `options.startAtLogin`.
+auto-launch = "0.6.0"
+# Open the release page in the default browser ("Download" in the update dialog).
+open = "5.4.5"
+# Compare release versions for the update check.
+semver = "1.0.28"
 
 [target.'cfg(windows)'.dependencies]
 # The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).
 # Windows only for now: rfd's GTK backend needs a newer GTK than tao uses.
 # On other systems, approve a client by adding it to `authorizedClients`.
-rfd = { version = "0.18.0", default-features = false }
+# `common-controls-v6` allows button labels like "Relaunch"; it needs the
+# application manifest that build.rs embeds.
+rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
+# WebView2 events wry does not expose: failed page loads (offline page) and
+# crashed or hung page processes (unresponsive dialog). Same versions as wry.
+webview2-com = "0.39"
+windows-core = "0.62"
+# The `youtubemusic://` handler under HKEY_CURRENT_USER\Software\Classes.
+windows-registry = "0.6.1"
 
 # Smaller, optimised release binary.
 [profile.release]

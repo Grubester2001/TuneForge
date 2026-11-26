@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api_backend;
+mod dialogs;
 mod webview;
 
 use anyhow::Context;
@@ -23,10 +24,12 @@ use perry::player::PlayerCommand;
 use perry::session::{self, BridgeOutcome, LyricsCache};
 use perry::song_info::SongInfo;
 use perry::tray::{Tray, TrayAction};
+use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
-use perry::{instance, protocol};
+use perry::{instance, offline, protocol, system};
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Fullscreen, Window};
@@ -73,6 +76,13 @@ pub enum UserEvent {
     },
     /// The user approved an API client: save it in `authorizedClients`.
     ApiClientAuthorized(String),
+    /// The main page failed to load (WebView2 error status); show the
+    /// offline page.
+    LoadFailed(i32),
+    /// The page's process crashed or hung.
+    PageFailed(webview::PageFailure),
+    /// "Disable updates" was chosen in the update dialog.
+    DisableAutoUpdates,
 }
 
 fn main() {
@@ -122,6 +132,9 @@ fn run() -> anyhow::Result<()> {
     let webview = webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
         .context("cannot create the web view. Is the WebView2 Runtime installed?")?;
     webview::restore_zoom(&webview, &cfg);
+    if let Err(e) = webview::watch_failures(&webview, &proxy) {
+        eprintln!("[webview] cannot watch for load failures and crashes: {e}");
+    }
 
     // Original: `win.once("ready-to-show", () => appVisible && win.show())`.
     if cfg.options.app_visible {
@@ -146,6 +159,10 @@ fn run() -> anyhow::Result<()> {
     // Shared with the HTTP API thread.
     let now_playing = SharedNowPlaying::default();
     start_api_server(&mut cfg, &now_playing, &proxy);
+    apply_system_settings(&cfg);
+    if cfg.options.auto_updates && !cfg!(debug_assertions) {
+        spawn_update_check(proxy.clone());
+    }
 
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
@@ -161,10 +178,75 @@ fn run() -> anyhow::Result<()> {
         quitting: false,
         lyrics_cache: LyricsCache::default(),
         page_requests: PageRequests::default(),
+        last_failure_prompt: None,
         proxy,
     };
     // `move` hands `app` to the closure, which the loop calls once per event.
     event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
+}
+
+/// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
+/// the original does on every start (so they follow a moved exe).
+///
+/// Skipped in debug builds: `cargo run` would otherwise point Windows at
+/// `target\debug\perry.exe`.
+fn apply_system_settings(cfg: &Config) {
+    if cfg!(debug_assertions) {
+        eprintln!("[system] debug build: start-at-login and youtubemusic:// left unchanged");
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return eprintln!("[system] cannot find this program's path: {e}"),
+    };
+    let settings = [
+        (
+            "start at login",
+            system::set_start_at_login(cfg.options.start_at_login, &exe),
+        ),
+        (
+            "youtubemusic:// handler",
+            system::set_protocol_handler(cfg.options.register_protocol, &exe),
+        ),
+    ];
+    for (name, result) in settings {
+        match result {
+            Ok(system::Change::Unchanged) => {}
+            Ok(change) => eprintln!("[system] {name}: {change:?}"),
+            Err(e) => eprintln!("[system] {name}: {e}"),
+        }
+    }
+}
+
+/// Check for a newer release in the background, 2 s after start like the
+/// original, and show the update dialog if there is one.
+fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
+    let spawned = std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let found = GitHubReleases::from_repository(env!("CARGO_PKG_REPOSITORY"))
+                .and_then(|source| updates::check(&source));
+            let release = match found {
+                Ok(Some(release)) => release,
+                Ok(None) => return eprintln!("[updates] up to date"),
+                Err(e) => return eprintln!("[updates] {e}"),
+            };
+            match dialogs::update_available(&release) {
+                dialogs::UpdateChoice::Download => {
+                    if let Err(e) = open::that_detached(&release.page_url) {
+                        eprintln!("[updates] cannot open {}: {e}", release.page_url);
+                    }
+                }
+                dialogs::UpdateChoice::Disable => {
+                    let _ = proxy.send_event(UserEvent::DisableAutoUpdates);
+                }
+                dialogs::UpdateChoice::Later => {}
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[updates] could not start the update check: {e}");
+    }
 }
 
 /// Start the API server if it is enabled. Creates (and saves) the token
@@ -238,6 +320,8 @@ struct App {
     lyrics_cache: LyricsCache,
     /// API requests waiting for the page to answer.
     page_requests: PageRequests,
+    /// When the crash/hang dialog was last closed (see [`App::on_page_failed`]).
+    last_failure_prompt: Option<Instant>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -296,6 +380,12 @@ impl App {
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
             UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
+            UserEvent::LoadFailed(status) => self.show_offline_page(status),
+            UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
+            UserEvent::DisableAutoUpdates => {
+                self.cfg.options.auto_updates = false;
+                self.saver.request_save();
+            }
 
             UserEvent::TrayIcon(TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -356,17 +446,63 @@ impl App {
             TrayAction::Next => self.run_command(&PlayerCommand::Next),
             TrayAction::Previous => self.run_command(&PlayerCommand::Previous),
             TrayAction::Show => self.show_window(),
-            TrayAction::Restart => {
-                self.save_now();
-                restart();
-                *control_flow = ControlFlow::Exit;
+            TrayAction::Restart => self.relaunch(control_flow),
+            TrayAction::Quit => self.quit(control_flow),
+        }
+    }
+
+    /// Save, start a fresh copy, and exit this one.
+    fn relaunch(&mut self, control_flow: &mut ControlFlow) {
+        self.save_now();
+        restart();
+        *control_flow = ControlFlow::Exit;
+    }
+
+    /// Save and exit (even with a tray, where closing the window only hides it).
+    fn quit(&mut self, control_flow: &mut ControlFlow) {
+        self.quitting = true;
+        self.announce_stop();
+        self.save_now();
+        *control_flow = ControlFlow::Exit;
+    }
+
+    /// Replace a page that failed to load with the "Cannot load" page, whose
+    /// Retry goes back to the page that failed.
+    fn show_offline_page(&self, status: i32) {
+        let failed = self.webview.url().unwrap_or_default();
+        eprintln!("[webview] loading {failed} failed (WebView2 error status {status})");
+        let html = offline::page(&failed, self.cfg.start_url());
+        if let Err(e) = self.webview.load_html(&html) {
+            eprintln!("[webview] cannot show the offline page: {e}");
+        }
+    }
+
+    /// Ask what to do about a crashed or hung page.
+    ///
+    /// The dialog is modal and blocks the event loop, so WebView2 may report
+    /// the same failure again meanwhile; reports arriving within 5 s of the
+    /// dialog closing are ignored, so it does not pop straight back up.
+    fn on_page_failed(&mut self, failure: webview::PageFailure, control_flow: &mut ControlFlow) {
+        const QUIET: Duration = Duration::from_secs(5);
+        if self
+            .last_failure_prompt
+            .is_some_and(|at| at.elapsed() < QUIET)
+        {
+            return;
+        }
+        eprintln!("[webview] page failure: {failure:?}");
+        self.show_window();
+        let choice = dialogs::page_failed(failure);
+        self.last_failure_prompt = Some(Instant::now());
+        match choice {
+            dialogs::FailureChoice::Wait => {}
+            dialogs::FailureChoice::Reload => {
+                if let Err(e) = self.webview.reload() {
+                    eprintln!("[webview] reload failed: {e}");
+                }
             }
-            TrayAction::Quit => {
-                self.quitting = true;
-                self.announce_stop();
-                self.save_now();
-                *control_flow = ControlFlow::Exit;
-            }
+            dialogs::FailureChoice::Relaunch => self.relaunch(control_flow),
+            dialogs::FailureChoice::Quit => self.quit(control_flow),
         }
     }
 

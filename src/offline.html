@@ -1,0 +1,66 @@
+<!doctype html>
+<!--
+  offline.html: shown when YouTube Music cannot be loaded (no internet, DNS
+  failure, ...). Port of the original's assets/error.html. src/offline.rs
+  fills in `retryUrl` below with the page that failed, as a JS string literal.
+
+  ADDED: it also retries by itself when Windows reports the connection is
+  back (the `online` event); the original only had the button.
+-->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Cannot load YouTube Music</title>
+    <style>
+      body {
+        background: #000;
+      }
+
+      .container {
+        margin: 0;
+        font-family: Roboto, Arial, sans-serif;
+        font-size: 20px;
+        font-weight: 500;
+        color: rgba(255, 255, 255, 0.5);
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        margin-right: -50%;
+        transform: translate(-50%, -50%);
+        text-align: center;
+      }
+
+      .button {
+        background: #065fd4;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: white;
+        font: inherit;
+        text-transform: uppercase;
+        text-decoration: none;
+        border-radius: 2px;
+        border: 0;
+        cursor: pointer;
+        font-size: 16px;
+        font-weight: normal;
+        text-align: center;
+        padding: 8px 22px;
+        display: inline-block;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="container">
+      <p>Cannot load YouTube Music… Internet disconnected?</p>
+      <button class="button" id="retry" type="button">Retry</button>
+    </div>
+    <script>
+      const retryUrl = RETRY_URL_JSON;
+      const retry = () => location.replace(retryUrl);
+      document.getElementById('retry').addEventListener('click', retry);
+      window.addEventListener('online', retry);
+    </script>
+  </body>
+</html>

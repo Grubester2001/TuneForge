@@ -3,7 +3,8 @@
 //!
 //! Every call becomes a [`UserEvent`] on the window's event loop, because
 //! only the main thread may touch the web view. The one exception is the
-//! approval dialog, which the API server runs on a worker thread of its own.
+//! approval dialog (src/dialogs.rs), which the API server runs on a worker
+//! thread of its own.
 
 use crate::UserEvent;
 use perry::api_server::{PageRequest, PlayerBackend};
@@ -42,41 +43,10 @@ impl PlayerBackend for EventLoopBackend {
     }
 
     fn confirm_client(&self, id: &str, origin: IpAddr) -> bool {
-        confirm_dialog(id, origin)
+        crate::dialogs::confirm_client(id, origin)
     }
 
     fn client_authorized(&self, id: &str) {
         self.post(UserEvent::ApiClientAuthorized(id.to_owned()));
     }
-}
-
-/// Ask the user to allow an API client. Port of the original's
-/// `dialog.showMessageBox` in routes/auth.ts; "No" is the safe answer if the
-/// dialog is closed.
-#[cfg(windows)]
-fn confirm_dialog(id: &str, origin: IpAddr) -> bool {
-    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-    let answer = MessageDialog::new()
-        .set_level(MessageLevel::Warning)
-        .set_title("perry: allow remote control?")
-        .set_description(format!(
-            "A program at {origin} wants to control perry through its API.\n\n\
-             Client name: {id}\n\n\
-             Allow it? It can then play, pause, skip, change the queue and read what is \
-             playing until you remove \"{id}\" from authorizedClients in config.json."
-        ))
-        .set_buttons(MessageButtons::YesNo)
-        .show();
-    answer == MessageDialogResult::Yes
-}
-
-/// No dialog on this platform yet (see Cargo.toml): deny, and say how to
-/// approve the client by hand.
-#[cfg(not(windows))]
-fn confirm_dialog(id: &str, origin: IpAddr) -> bool {
-    eprintln!(
-        "[api-server] denied client {id:?} from {origin}. To allow it, add it to \
-         plugins.api-server.authorizedClients in config.json and restart."
-    );
-    false
 }

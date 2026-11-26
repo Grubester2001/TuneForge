@@ -23,6 +23,16 @@
 
 ### Added
 
+- `options.startAtLogin` (the original's key): start perry when you sign in.
+- `options.registerProtocol` (new, off by default): register perry as the `youtubemusic://`
+  handler for the current user on Windows; turning it off removes only perry's own registration.
+- Update check (`options.autoUpdates`, on by default, release builds only): 2 s after start,
+  look for a newer GitHub release of this project and offer OK / Download / Disable updates.
+- "Cannot load YouTube Music" page when the main page fails to load, with Retry, which also
+  retries by itself when the connection comes back.
+- A dialog when the page hangs (Wait / Relaunch / Quit), crashes (Reload / Relaunch / Quit) or
+  WebView2 stops (Relaunch / Quit).
+- An application manifest (Common Controls v6), so dialogs can have their own button labels.
 - API queue routes, as in the original: `GET /api/v1/queue` (and `/queue-info`),
   `GET /queue/next`, `POST /queue` (add, at the end or after the playing song), `PATCH /queue`
   (play an index), `DELETE /queue` (clear), `PATCH /queue/{index}` (move) and
@@ -43,7 +53,8 @@
 - Unit tests for the API routes, window geometry and save debouncing, tray menu and tooltip,
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
-  real socket): 108 tests in total, up from 32.
+  real socket), the release check, the offline page and the `youtubemusic://` registry
+  entries (against a scratch key): 121 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.

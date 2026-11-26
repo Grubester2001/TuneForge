@@ -348,21 +348,6 @@ pub fn choose_best(results: &[LrcLibEntry], q: &LyricsQuery) -> Option<Lyrics> {
     })
 }
 
-/// HTTP client shared by all searches: 10 s timeout and a User-Agent naming
-/// this app, which LRCLib asks API clients to send.
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent(concat!(
-            env!("CARGO_PKG_NAME"),
-            "/",
-            env!("CARGO_PKG_VERSION"),
-            " (desktop YouTube Music client)"
-        ))
-        .build()
-        .into()
-});
-
 /// Whether a failed request is worth retrying: a server error (5xx;
 /// LRCLib sometimes answers 503 under load) or a network problem. Client
 /// errors (4xx) and bad data would just fail again.
@@ -386,7 +371,7 @@ impl LrcLibClient for HttpLrcLib {
 
         let mut attempt = 1;
         loop {
-            let result = AGENT
+            let result = crate::http::AGENT
                 .get(LRCLIB_SEARCH)
                 .query_pairs(params.iter().copied())
                 .call();

@@ -191,6 +191,22 @@ pub struct Options {
     /// on restart, so we store it here. Clamped to [`ZOOM_RANGE`] on load.
     pub zoom_factor: f64,
 
+    /// Check GitHub for a newer release on start (release builds only).
+    /// (index.ts `options.autoUpdates`)
+    pub auto_updates: bool,
+
+    /// Start the app when you sign in to your computer.
+    /// (index.ts `app.setLoginItemSettings({ openAtLogin })`)
+    pub start_at_login: bool,
+
+    /// Make this app the handler for `youtubemusic://` links.
+    ///
+    /// NEW IN THIS PORT: the original always registers itself
+    /// (`app.setAsDefaultProtocolClient`). Here it is opt-in, so installing
+    /// this port next to the original does not take its links away.
+    /// Turning it off removes the registration, if it points to this app.
+    pub register_protocol: bool,
+
     /// Every other original option, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -211,6 +227,9 @@ impl Default for Options {
             use_podcast_participant_as_artist: false,
             custom_window_title: None,
             zoom_factor: 1.0,
+            auto_updates: true,
+            start_at_login: false,
+            register_protocol: false,
             extra: Map::new(),
         }
     }

@@ -250,6 +250,104 @@ pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
 #[cfg(not(windows))]
 pub fn capture_zoom(_webview: &WebView, _cfg: &mut Config) {}
 
+/// Why the page stopped working (WebView2's `ProcessFailed` event).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageFailure {
+    /// The page's process hangs. It may still recover.
+    Unresponsive,
+    /// The page's process crashed or was killed. A reload brings it back.
+    Crashed,
+    /// WebView2's main process exited. The web view is dead; only a
+    /// relaunch helps.
+    BrowserGone,
+}
+
+/// Report failed page loads ([`UserEvent::LoadFailed`]) and crashed or hung
+/// page processes ([`UserEvent::PageFailed`]) to the event loop.
+///
+/// ORIGIN: the original's `did-fail-load` and `render-process-gone`
+/// handlers. wry has no callbacks for these, so this subscribes to the
+/// WebView2 events directly.
+///
+/// # Errors
+///
+/// Returns the COM error if WebView2 refuses the subscription.
+#[cfg(windows)]
+pub fn watch_failures(
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    };
+    use webview2_com::{NavigationCompletedEventHandler, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+
+    let core = webview.webview();
+    // WebView2 hands back a token for unsubscribing; we never unsubscribe.
+    let mut token = 0_i64;
+
+    let load_proxy = proxy.clone();
+    let on_navigation = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut ok = windows_core::BOOL::default();
+        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+        // SAFETY: both are valid, writable locals for the duration of each
+        // call, and WebView2 calls this handler on the UI thread that owns
+        // `args`.
+        unsafe {
+            args.IsSuccess(&mut ok)?;
+            args.WebErrorStatus(&mut status)?;
+        }
+        // "Canceled" is not a failure: our own Premium redirect and an
+        // interrupted navigation report it (the original skips code -3,
+        // ERR_ABORTED, for the same reason).
+        if !ok.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+            let _ = load_proxy.send_event(UserEvent::LoadFailed(status.0));
+        }
+        Ok(())
+    }));
+
+    let fail_proxy = proxy.clone();
+    let on_process_failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: as above.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let failure = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                PageFailure::Unresponsive
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => PageFailure::Crashed,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => PageFailure::BrowserGone,
+            // GPU, utility and frame processes: WebView2 restarts those itself.
+            _ => return Ok(()),
+        };
+        let _ = fail_proxy.send_event(UserEvent::PageFailed(failure));
+        Ok(())
+    }));
+
+    // SAFETY: `core` is the live ICoreWebView2 owned by wry, we are on its UI
+    // thread, and `token` is a valid out-pointer for each call.
+    unsafe {
+        core.add_NavigationCompleted(&on_navigation, &mut token)?;
+        core.add_ProcessFailed(&on_process_failed, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Other systems: not hooked up yet, so failures show WebKit's own pages.
+#[cfg(not(windows))]
+pub fn watch_failures(
+    _webview: &WebView,
+    _proxy: &EventLoopProxy<UserEvent>,
+) -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
 /// Apply the saved zoom right after the web view is created.
 pub fn restore_zoom(webview: &WebView, cfg: &Config) {
     let zoom = cfg.zoom();

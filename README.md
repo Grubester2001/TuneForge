@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 108 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 121 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -136,6 +136,11 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
 | [src/protocol.rs](src/protocol.rs) | `protocol-handler.ts` | `youtubemusic://` parsing |
+| [src/system.rs](src/system.rs) | `setAsDefaultProtocolClient`, `setLoginItemSettings` | `youtubemusic://` registration, start at login |
+| [src/updates.rs](src/updates.rs) | `electron-updater` | the GitHub release check |
+| [src/offline.rs](src/offline.rs) + [src/offline.html](src/offline.html) | `assets/error.html` | the "Cannot load" page |
+| [src/dialogs.rs](src/dialogs.rs) | `dialog.showMessageBox` | approval, update and crash dialogs |
+| [src/http.rs](src/http.rs) | | the HTTP client shared by lyrics and updates |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
 `song_info.rs`, then the rest as needed.
@@ -164,7 +169,10 @@ It uses the same key names as the original. Example:
     "overrideUserAgent": false,
     "usePodcastParticipantAsArtist": false,
     "customWindowTitle": "My Music",
-    "zoomFactor": 1.0
+    "zoomFactor": 1.0,
+    "autoUpdates": true,
+    "startAtLogin": false,
+    "registerProtocol": false
   },
   "plugins": {
     "api-server":   { "enabled": true, "hostname": "127.0.0.1", "port": 26538 },
@@ -182,6 +190,26 @@ It uses the same key names as the original. Example:
 Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\perry\webview`.
 Folders from before the rename (`ai_youtube_music`) are moved to `perry` automatically on the first start, unless a `perry` folder already exists.
 The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
+
+### Startup, updates and errors
+
+| Setting (`options.`) | Default | Meaning |
+|---|---|---|
+| `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
+| `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (Windows only, see below) |
+| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+
+The first two are applied on every start of a **release** build, so they keep
+working if you move the exe. Debug builds (`cargo run`) leave them alone. The
+update check is skipped in debug builds too.
+
+If YouTube Music **cannot be loaded** (no internet, DNS failure), perry shows
+a "Cannot load YouTube Music" page. **Retry** reloads the page that failed. The
+page also retries by itself when Windows reports that the connection is back.
+
+If the page **hangs or crashes**, a dialog offers **Wait / Relaunch / Quit**
+for a hang, **Reload / Relaunch / Quit** for a crash, and **Relaunch / Quit** if
+WebView2 itself stopped. On Linux these are not hooked up yet.
 
 ### Zoom
 
@@ -325,8 +353,14 @@ does not answer within 10 s (still loading, signed out), the reply is `504`.
 
 ### `youtubemusic://` links (optional)
 
-Not registered automatically, because that requires writing to the registry. To
-enable it, save this as `youtubemusic.reg` (fix the path) and double-click it:
+Set `"registerProtocol": true` in `options` and start the release build once.
+perry then registers itself under `HKEY_CURRENT_USER\Software\Classes\youtubemusic`.
+Setting it back to `false` removes that registration, but only if it still
+points at perry, so the original app's registration is never deleted.
+
+It is off by default because the original YouTube Music app registers the same
+scheme, and installing perry should not take its links away. To register by
+hand instead, save this as `youtubemusic.reg` (fix the path) and double-click it:
 
 ```reg
 Windows Registry Editor Version 5.00
@@ -348,7 +382,8 @@ Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` control
 **Ported:** window + size/position memory, resume-last-song, single instance,
 tray (icon, tooltip with song, menu, click behaviour), media keys, song info
 extraction, the whole REST + WebSocket API (player, queue, search, tokens),
-`youtubemusic://` commands (including the queue ones), Premium-page
+`youtubemusic://` commands (including the queue ones) and registration, start at login,
+the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 the ad blocker's "In player" mode, zoom shortcuts (now also remembered across restarts),
 mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
@@ -365,6 +400,9 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
   need no token (original: every client needs one). Tokens are signed with a random
   secret instead of the current time. HTTPS (`useHttps`) is not ported.
 - Queue and search requests time out after 10 s with `504` (original: wait forever).
+- `youtubemusic://` registration is opt-in (`registerProtocol`); the original always registers.
+- Updates come from this project's releases, not pear-desktop's. The offline page also
+  retries when the connection comes back, and a crashed page offers Reload instead of Wait.
 - Media keys are on by default, since WebView2 does not reliably receive them.
 - Player state (volume/shuffle/repeat/like) is polled once a second and cached,
   rather than fetched with request/response IPC round-trips.
@@ -373,9 +411,8 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
 
 **Not ported:** the ad blocker's "With blocklists" mode, the other optional plugins (Discord Rich Presence,
 downloader, SponsorBlock, Last.fm scrobbler, equalizer,
-visualizer, in-app menu, themes, ...), the API's HTTPS option, translations
-(English only), auto-update, start-at-login,
-the "unresponsive" dialog, and the offline error page.
+visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
+(English only).
 
 ### Known quirks
 
