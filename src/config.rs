@@ -50,6 +50,7 @@ pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.25..=5.0;
 //     plugins: {}
 //   }
 // -----------------------------------------------------------------------------
+/// The whole config file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -71,6 +72,7 @@ pub struct Config {
     /// (see `song-info.ts`: `t("url", o.urlCanonical)`).
     pub url: String,
 
+    /// General app settings.
     pub options: Options,
 
     /// Per-plugin settings, keyed by plugin id (e.g. `"api-server"`).
@@ -97,9 +99,12 @@ impl Default for Config {
     }
 }
 
+/// A window size in logical pixels.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct WindowSize {
+    /// Width.
     pub width: f64,
+    /// Height.
     pub height: f64,
 }
 
@@ -112,9 +117,12 @@ impl Default for WindowSize {
     }
 }
 
+/// A window's top-left corner in logical pixels.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct WindowPosition {
+    /// Distance from the left of the primary screen.
     pub x: f64,
+    /// Distance from the top of the primary screen.
     pub y: f64,
 }
 
@@ -131,6 +139,7 @@ impl Default for WindowPosition {
 // original option (autoUpdates, startAtLogin, themes, likeButtons, ...) is
 // kept in `extra` untouched. Each typed field notes where the original reads it.
 // -----------------------------------------------------------------------------
+/// `options.*`: general app settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Options {
@@ -222,8 +231,11 @@ impl Default for Options {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ApiServerConfig {
+    /// Start the server.
     pub enabled: bool,
+    /// Address to listen on (`127.0.0.1` = this PC only).
     pub hostname: String,
+    /// Port to listen on.
     pub port: u16,
 }
 
@@ -250,6 +262,7 @@ impl Default for ApiServerConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ShortcutsConfig {
+    /// Register Play/Pause, Next and Previous system-wide.
     pub media_keys: bool,
 }
 
@@ -272,8 +285,11 @@ impl Default for ShortcutsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AdblockConfig {
+    /// Inject the ad-stripping script.
     pub enabled: bool,
+    /// Blocking mode; only [`BLOCKER_IN_PLAYER`] is implemented.
     pub blocker: String,
+    /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -302,9 +318,12 @@ impl Default for AdblockConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PreciseVolumeConfig {
+    /// Inject the wheel-volume script.
     pub enabled: bool,
-    /// Volume change per wheel notch, in percent.
+    /// Volume change per wheel notch, in percent. Read it with
+    /// [`PreciseVolumeConfig::steps`], which clamps it.
     pub steps: u32,
+    /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -338,6 +357,7 @@ impl PreciseVolumeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncedLyricsConfig {
+    /// Search for and show synced lyrics.
     pub enabled: bool,
     /// Also accept lyrics from a looser free-text search when the exact
     /// artist + title search finds nothing.
@@ -349,6 +369,7 @@ pub struct SyncedLyricsConfig {
     pub default_text_string: Value,
     /// `"fancy"` (big, glowing), `"scale"`, `"offset"` or `"focus"`.
     pub line_effect: String,
+    /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -375,6 +396,7 @@ impl Default for SyncedLyricsConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VideoToggleConfig {
+    /// Inject the Song/Video switch script.
     pub enabled: bool,
     /// Remembered switch position: `true` = show album art instead of video.
     /// Updated by the page when you flip the switch.
@@ -387,6 +409,7 @@ pub struct VideoToggleConfig {
     pub force_hide: bool,
     /// Position of the custom switch: `"left"`, `"middle"` or `"right"`.
     pub align: String,
+    /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -450,6 +473,10 @@ impl Config {
 
     /// Write the config to disk. Written to a temp file and then renamed so
     /// a crash mid-write can never leave a half-written config.json.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error if the folder or file cannot be written.
     pub fn save(&self) -> io::Result<()> {
         let path = Self::path();
         if let Some(dir) = path.parent() {

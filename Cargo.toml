@@ -24,8 +24,14 @@ tiny_http = "0.12.0"
 url = "2.5.8"
 # Only used to decode the tray icon PNG.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# LRCLib HTTP client for synced lyrics.
 ureq = { version = "3.4.2", features = ["json"] }
+# Jaro-Winkler artist-name matching for synced lyrics.
 strsim = "0.11.1"
+# Typed error enums for the library modules.
+thiserror = "2.0.21"
+# Error reporting with context in the binary (main.rs).
+anyhow = "1.0.105"
 
 # Smaller, optimised release binary.
 [profile.release]
@@ -34,3 +40,24 @@ lto = "thin"
 
 [build-dependencies]
 winresource = "0.1.34"
+
+[dev-dependencies]
+# Statistical micro-benchmarks (`cargo bench`).
+criterion = "0.8.2"
+
+# The testable, documented logic lives in a library (src/lib.rs); the
+# event loop and web view wiring live in the binary (src/main.rs).
+[lib]
+name = "perry"
+path = "src/lib.rs"
+
+[[bin]]
+name = "perry"
+path = "src/main.rs"
+
+[[bench]]
+name = "parsing"
+harness = false
+
+[lints.rust]
+missing_docs = "warn"

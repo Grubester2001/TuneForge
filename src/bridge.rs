@@ -21,26 +21,40 @@ pub enum BridgeMessage {
     /// The payload is a trimmed YouTube player response, parsed by
     /// [`crate::song_info::SongInfo::from_player_response`].
     #[serde(rename_all = "camelCase")]
-    VideoSrcChanged { player_response: Value },
+    VideoSrcChanged {
+        /// The player response JSON.
+        player_response: Value,
+    },
 
     /// Play or pause happened. Original channel: `peard:play-or-paused`.
     #[serde(rename_all = "camelCase")]
     PlayOrPaused {
+        /// `true` if playback is now paused.
         is_paused: bool,
+        /// Position in the track, in seconds.
         elapsed_seconds: f64,
     },
 
     /// Progress changed (≈ once per second). Original: `peard:time-changed`.
-    TimeChanged { seconds: f64 },
+    TimeChanged {
+        /// Position in the track, in seconds.
+        seconds: f64,
+    },
 
     /// Snapshot of volume / shuffle / repeat / like / fullscreen.
     /// Replaces the original's several `peard:*-changed` channels.
-    State { state: PlayerState },
+    State {
+        /// The snapshot.
+        state: PlayerState,
+    },
 
     /// The video-toggle switch was flipped (sent by src/video_toggle.js).
     /// Original: `window.mainConfig.plugins.setOptions("video-toggle", ...)`.
     #[serde(rename_all = "camelCase")]
-    VideoToggleHideVideo { hide_video: bool },
+    VideoToggleHideVideo {
+        /// `true` = show album art instead of the video.
+        hide_video: bool,
+    },
 }
 
 /// Cached player state, served by the HTTP API's GET endpoints.
@@ -49,7 +63,9 @@ pub enum BridgeMessage {
 pub struct PlayerState {
     /// 0–100.
     pub volume: f64,
+    /// Whether the player is muted.
     pub is_muted: bool,
+    /// Whether shuffle is on.
     pub shuffle: bool,
     /// `"NONE" | "ALL" | "ONE"`, or `None` if unknown.
     pub repeat_mode: Option<String>,
@@ -61,6 +77,10 @@ pub struct PlayerState {
 
 impl BridgeMessage {
     /// Parse the raw string received by wry's IPC handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json` error for invalid JSON or an unknown `type`.
     pub fn parse(raw: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(raw)
     }

@@ -21,14 +21,55 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 /// What a tray menu entry asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
+    /// Toggle play/pause.
     PlayPause,
+    /// Skip to the next track.
     Next,
+    /// Go to the previous track.
     Previous,
+    /// Bring the window to the front.
     Show,
+    /// Restart the app.
     Restart,
+    /// Quit the app (closing the window only hides it while the tray exists).
     Quit,
 }
 
+/// Menu entries in order: same entries and order as the original template
+/// (English labels from the original's `en` translation file).
+const MENU: [(&str, TrayAction); 6] = [
+    ("Play/Pause", TrayAction::PlayPause),
+    ("Next", TrayAction::Next),
+    ("Previous", TrayAction::Previous),
+    ("Show", TrayAction::Show),
+    ("Restart App", TrayAction::Restart),
+    ("Quit", TrayAction::Quit),
+];
+
+/// Windows limits tray tooltips to 127 characters.
+const MAX_TOOLTIP_CHARS: usize = 127;
+
+/// Whether the menu has a separator line just above this entry (before
+/// "Restart" and before "Quit").
+fn separator_before(action: TrayAction) -> bool {
+    matches!(action, TrayAction::Restart | TrayAction::Quit)
+}
+
+/// Tooltip for a song. Original string:
+/// `"{{applicationName}}: {{artist}} - {{title}}"`, cut to
+/// [`MAX_TOOLTIP_CHARS`] characters (not bytes, so a multi-byte character is
+/// never split).
+fn tooltip(song: &SongInfo) -> String {
+    let mut tip = format!("{APP_NAME}: {} - {}", song.artist, song.title);
+    // `char_indices().nth(n)` finds the byte offset of the (n+1)-th
+    // character; cutting there keeps exactly n characters, in place.
+    if let Some((cut, _)) = tip.char_indices().nth(MAX_TOOLTIP_CHARS) {
+        tip.truncate(cut);
+    }
+    tip
+}
+
+/// The tray icon with its menu. Dropping it removes the icon.
 pub struct Tray {
     icon: TrayIcon,
     /// Normal icon (`tray.png`).
@@ -53,27 +94,20 @@ impl Tray {
     ///
     /// Must be called on the main thread after the event loop exists (a
     /// Windows tray icon is tied to the thread that created it).
+    ///
+    /// # Errors
+    ///
+    /// Returns the `tray-icon` error if the OS refuses to add the icon.
     pub fn new() -> Result<Self, tray_icon::Error> {
         // The original resizes to 16x16 * display scale; Windows scales the
         // icon to the right tray size on its own, so we pass it as-is.
         let playing_icon = icon_from_png(include_bytes!("../assets/tray.png"));
         let paused_icon = icon_from_png(include_bytes!("../assets/tray-paused.png"));
 
-        // Same entries and order as the original template (English labels
-        // from the original's `en` translation file).
-        let entries = [
-            ("Play/Pause", TrayAction::PlayPause),
-            ("Next", TrayAction::Next),
-            ("Previous", TrayAction::Previous),
-            ("Show", TrayAction::Show),
-            ("Restart App", TrayAction::Restart),
-            ("Quit", TrayAction::Quit),
-        ];
         let menu = Menu::new();
-        let mut items = Vec::new();
-        for (label, action) in entries {
-            // Separators go before "Restart" and before "Quit".
-            if matches!(action, TrayAction::Restart | TrayAction::Quit) {
+        let mut items = Vec::with_capacity(MENU.len());
+        for (label, action) in MENU {
+            if separator_before(action) {
                 let _ = menu.append(&PredefinedMenuItem::separator());
             }
             let item = MenuItem::new(label, true, None);
@@ -116,11 +150,7 @@ impl Tray {
                 let _ = self.icon.set_icon(Some(self.playing_icon.clone()));
             }
             Some(paused) => {
-                // Original string: "{{applicationName}}: {{artist}} - {{title}}"
-                let tip = format!("{APP_NAME}: {} - {}", song.artist, song.title);
-                // Windows limits tray tooltips to 127 characters.
-                let tip: String = tip.chars().take(127).collect();
-                let _ = self.icon.set_tooltip(Some(tip));
+                let _ = self.icon.set_tooltip(Some(tooltip(song)));
                 let icon = if paused {
                     &self.paused_icon
                 } else {
@@ -129,5 +159,60 @@ impl Tray {
                 let _ = self.icon.set_icon(Some(icon.clone()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(artist: &str, title: &str) -> SongInfo {
+        SongInfo {
+            artist: artist.into(),
+            title: title.into(),
+            ..SongInfo::default()
+        }
+    }
+
+    #[test]
+    fn menu_matches_the_original_order() {
+        let labels: Vec<&str> = MENU.iter().map(|(label, _)| *label).collect();
+        assert_eq!(
+            labels,
+            [
+                "Play/Pause",
+                "Next",
+                "Previous",
+                "Show",
+                "Restart App",
+                "Quit"
+            ]
+        );
+        let separated: Vec<TrayAction> = MENU
+            .iter()
+            .map(|(_, a)| *a)
+            .filter(|a| separator_before(*a))
+            .collect();
+        assert_eq!(separated, [TrayAction::Restart, TrayAction::Quit]);
+    }
+
+    #[test]
+    fn tooltip_names_artist_and_title() {
+        assert_eq!(
+            tooltip(&song("Daft Punk", "Get Lucky")),
+            "YouTube Music: Daft Punk - Get Lucky"
+        );
+    }
+
+    #[test]
+    fn tooltip_is_cut_by_characters_not_bytes() {
+        // Multibyte characters: a byte-based cut could split one and panic.
+        let long = "\u{00e9}".repeat(300);
+        let tip = tooltip(&song("Artist", &long));
+        assert_eq!(tip.chars().count(), MAX_TOOLTIP_CHARS);
+        assert!(tip.starts_with("YouTube Music: Artist - \u{00e9}"));
+
+        let short = tooltip(&song("A", "B"));
+        assert_eq!(short, "YouTube Music: A - B");
     }
 }

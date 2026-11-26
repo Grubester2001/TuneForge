@@ -20,6 +20,10 @@
 //!   lyrics stay visible in the Lyrics tab.
 //! * "MusixMatch": relies on an unofficial desktop-app token scheme. Not ported.
 //! * "LyricsGenius": scrapes genius.com pages, and has no time sync. Not ported.
+//!
+//! TESTING: [`search`] talks to LRCLib through the [`LrcLibClient`] trait.
+//! The app passes [`HttpLrcLib`]; the tests pass a fake that returns canned
+//! results, so the search strategy is tested offline.
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -47,9 +51,10 @@ pub struct LyricLine {
 pub struct Lyrics {
     /// Which provider found them (always "LRCLib" in this port).
     pub source: &'static str,
-    /// Title / artists of the *matched* entry, which may differ slightly
-    /// from what is playing. The page shows them so you can spot a mismatch.
+    /// Title of the *matched* entry, which may differ slightly from what
+    /// is playing. The page shows it so you can spot a mismatch.
     pub title: String,
+    /// Artists of the matched entry, split on `&` and `,`.
     pub artists: Vec<String>,
     /// Time-synced lines, if the provider has them.
     pub lines: Option<Vec<LyricLine>>,
@@ -60,9 +65,13 @@ pub struct Lyrics {
 /// What to search for. Built from [`crate::song_info::SongInfo`].
 #[derive(Debug, Clone)]
 pub struct LyricsQuery {
+    /// Cleaned-up song title.
     pub title: String,
+    /// Another title YouTube lists for the song (e.g. in another language).
     pub alternative_title: Option<String>,
+    /// Cleaned-up artist name (may name several artists).
     pub artist: String,
+    /// Album name, when YouTube knows it.
     pub album: Option<String>,
     /// Song length in seconds, used to pick the right version of a song.
     pub duration_secs: f64,
@@ -83,14 +92,18 @@ pub struct LyricsQuery {
 //   [00:20.00]<00:20.00> word <00:20.50> by <00:21.00> word   <- "enhanced" LRC
 // =============================================================================
 
+// `LazyLock` compiles each regex once, on first use (like a module-level
+// `re.compile(...)` in Python, but deferred until it is needed).
+
 /// `[mm:ss.xx]` at the start of a line.
 static TIMESTAMP: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\[(\d+):(\d+)\.(\d+)\]").unwrap());
+    LazyLock::new(|| Regex::new(r"^\[(\d+):(\d+)\.(\d+)\]").expect("static regex is valid"));
 /// `[tag: value]` metadata line.
-static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\[(\w+):\s*(.+?)\s*\]$").unwrap());
+static TAG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[(\w+):\s*(.+?)\s*\]$").expect("static regex is valid"));
 /// `<mm:ss.xx> word` inside an enhanced-LRC line.
 static WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<(\d+):(\d+)\.(\d+)> *(\w+)").unwrap());
+    LazyLock::new(|| Regex::new(r"<(\d+):(\d+)\.(\d+)> *(\w+)").expect("static regex is valid"));
 
 /// Convert the three captured numbers to milliseconds.
 ///
@@ -104,6 +117,25 @@ fn to_ms(minutes: &str, seconds: &str, fraction: &str) -> i64 {
 }
 
 /// Parse LRC text into time-sorted lines.
+///
+/// # Arguments
+///
+/// * `text` - LRC file contents
+///
+/// # Returns
+///
+/// The lines sorted by start time, each with its duration until the next
+/// line. If the first line starts after 0.3 s, an empty intro line at 0 is
+/// added. Lines that are not lyrics (metadata tags, junk) are skipped.
+///
+/// # Examples
+///
+/// ```
+/// let lines = perry::lyrics::parse_lrc("[00:00.10]Hello\n[00:01.00]World");
+/// assert_eq!(lines[0].text, "Hello");
+/// assert_eq!(lines[0].duration_ms, Some(900));
+/// assert_eq!(lines[1].duration_ms, None);
+/// ```
 pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
     let mut lines = Vec::new();
     let mut offset_ms = 0_i64;
@@ -135,7 +167,7 @@ pub fn parse_lrc(text: &str) -> Vec<LyricLine> {
         let mut text = line.trim().to_owned();
         let words: Vec<&str> = WORD
             .captures_iter(&text)
-            .map(|c| c.get(4).unwrap().as_str())
+            .filter_map(|c| c.get(4).map(|m| m.as_str()))
             .collect();
         if !words.is_empty() {
             text = words.join(" ");
@@ -190,15 +222,44 @@ const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LrcLibEntry {
+    /// Song title.
     pub track_name: String,
+    /// Artist(s), e.g. `"Daft Punk & Pharrell Williams"`.
     pub artist_name: String,
     /// Length in seconds.
     #[serde(default)]
     pub duration: f64,
+    /// LRCLib marks songs without words as instrumental.
     #[serde(default)]
     pub instrumental: bool,
+    /// Time-synced lyrics in LRC format.
     pub synced_lyrics: Option<String>,
+    /// Lyrics without timing.
     pub plain_lyrics: Option<String>,
+}
+
+/// Why a lyrics search failed.
+#[derive(Debug, thiserror::Error)]
+pub enum LyricsError {
+    /// The HTTP request failed (network, timeout or an error status).
+    #[error("LRCLib request failed: {0}")]
+    Request(#[source] ureq::Error),
+    /// LRCLib answered, but not with the JSON we expect.
+    #[error("LRCLib returned unexpected data: {0}")]
+    BadData(#[source] ureq::Error),
+}
+
+/// Something that can run an LRCLib `/api/search` query.
+///
+/// [`HttpLrcLib`] is the real client; tests use a fake. A trait is Rust's
+/// version of a Python protocol / abstract base class.
+pub trait LrcLibClient {
+    /// Run one search with these query-string parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LyricsError`] when the request or its decoding fails.
+    fn search(&self, params: &[(&str, &str)]) -> Result<Vec<LrcLibEntry>, LyricsError>;
 }
 
 /// Split "A & B, C" into ["A", "B", "C"], like the original's `split(/[&,]/g)`.
@@ -221,6 +282,8 @@ fn best_similarity(a: &[String], b: &[String]) -> f64 {
 
 /// Pick the right entry from LRCLib's results. Pure logic, no network, so
 /// it can be tested. Port of the second half of `j_e.search`.
+///
+/// Returns `None` when no entry is a close enough match.
 ///
 /// 1. Keep entries whose **artist** is more than 90% similar to ours. If not,
 ///    try YouTube's **tags** instead of our artist name (e.g. the uploader is a
@@ -300,52 +363,73 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-/// One `/api/search` request, retried once after a short pause if it fails
-/// in a way that is usually temporary: a server error (5xx; LRCLib sometimes
-/// answers 503 under load) or a network problem. Client errors (4xx) and bad
-/// data are not retried, since they would just fail again.
-fn lrclib_search(params: &[(&str, &str)]) -> Result<Vec<LrcLibEntry>, String> {
-    const ATTEMPTS: u32 = 2;
-    const RETRY_DELAY: Duration = Duration::from_millis(1500);
+/// Whether a failed request is worth retrying: a server error (5xx;
+/// LRCLib sometimes answers 503 under load) or a network problem. Client
+/// errors (4xx) and bad data would just fail again.
+fn is_temporary(e: &ureq::Error) -> bool {
+    match e {
+        ureq::Error::StatusCode(code) => *code >= 500,
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed => true,
+        _ => false,
+    }
+}
 
-    let mut attempt = 1;
-    loop {
-        let result = AGENT
-            .get(LRCLIB_SEARCH)
-            .query_pairs(params.iter().copied())
-            .call();
-        match result {
-            Ok(mut response) => {
-                return response
-                    .body_mut()
-                    .read_json::<Vec<LrcLibEntry>>()
-                    .map_err(|e| format!("LRCLib returned unexpected data: {e}"));
-            }
-            Err(e) => {
-                let temporary = match &e {
-                    ureq::Error::StatusCode(code) => *code >= 500,
-                    ureq::Error::Io(_)
-                    | ureq::Error::Timeout(_)
-                    | ureq::Error::ConnectionFailed => true,
-                    _ => false,
-                };
-                if temporary && attempt < ATTEMPTS {
+/// The real LRCLib client: HTTPS to lrclib.net. Each request is retried
+/// once after a short pause if it fails in a temporary way.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HttpLrcLib;
+
+impl LrcLibClient for HttpLrcLib {
+    fn search(&self, params: &[(&str, &str)]) -> Result<Vec<LrcLibEntry>, LyricsError> {
+        const ATTEMPTS: u32 = 2;
+        const RETRY_DELAY: Duration = Duration::from_millis(1500);
+
+        let mut attempt = 1;
+        loop {
+            let result = AGENT
+                .get(LRCLIB_SEARCH)
+                .query_pairs(params.iter().copied())
+                .call();
+            match result {
+                Ok(mut response) => {
+                    return response
+                        .body_mut()
+                        .read_json::<Vec<LrcLibEntry>>()
+                        .map_err(LyricsError::BadData);
+                }
+                Err(e) if is_temporary(&e) && attempt < ATTEMPTS => {
                     attempt += 1;
                     std::thread::sleep(RETRY_DELAY);
-                    continue;
                 }
-                return Err(format!("LRCLib request failed: {e}"));
+                Err(e) => return Err(LyricsError::Request(e)),
             }
         }
     }
 }
 
 /// Search LRCLib for `q`. **Blocking** (network), so call it from a
-/// background thread. `Ok(None)` means "searched fine, nothing suitable".
+/// background thread.
 ///
-/// `show_inexact` = `showLyricsEvenIfInexact`: when the exact
-/// artist + title search finds nothing, also try a looser free-text search.
-pub fn search(q: &LyricsQuery, show_inexact: bool) -> Result<Option<Lyrics>, String> {
+/// # Arguments
+///
+/// * `client` - How to reach LRCLib ([`HttpLrcLib`] in the app)
+/// * `q` - The song to find
+/// * `show_inexact` - `showLyricsEvenIfInexact`: when the exact artist +
+///   title search finds nothing, also try a looser free-text search
+///
+/// # Returns
+///
+/// `Ok(Some(..))` with the best match, or `Ok(None)` when the search worked
+/// but nothing suitable was found.
+///
+/// # Errors
+///
+/// Returns the first [`LyricsError`] from `client`.
+pub fn search(
+    client: &impl LrcLibClient,
+    q: &LyricsQuery,
+    show_inexact: bool,
+) -> Result<Option<Lyrics>, LyricsError> {
     // 1. Exact search by artist + title (+ album when known).
     let mut params = vec![
         ("artist_name", q.artist.as_str()),
@@ -354,7 +438,7 @@ pub fn search(q: &LyricsQuery, show_inexact: bool) -> Result<Option<Lyrics>, Str
     if let Some(album) = q.album.as_deref().filter(|a| !a.is_empty()) {
         params.push(("album_name", album));
     }
-    let mut results = lrclib_search(&params)?;
+    let mut results = client.search(&params)?;
 
     if results.is_empty() {
         if !show_inexact {
@@ -366,10 +450,10 @@ pub fn search(q: &LyricsQuery, show_inexact: bool) -> Result<Option<Lyrics>, Str
             .as_deref()
             .filter(|t| !t.is_empty())
             .unwrap_or(&q.title);
-        results = lrclib_search(&[("q", first)])?;
+        results = client.search(&[("q", first)])?;
         // 3. If that was the alternative title and found nothing, try the title.
         if results.is_empty() && first != q.title {
-            results = lrclib_search(&[("q", q.title.as_str())])?;
+            results = client.search(&[("q", q.title.as_str())])?;
         }
     }
     Ok(choose_best(&results, q))
@@ -378,6 +462,7 @@ pub fn search(q: &LyricsQuery, show_inexact: bool) -> Result<Option<Lyrics>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     fn line(time_ms: i64, duration_ms: Option<i64>, text: &str) -> LyricLine {
         LyricLine {
@@ -508,12 +593,130 @@ mod tests {
             duration_secs: 369.0,
             tags: vec![],
         };
-        let found = search(&q, true)
+        let found = search(&HttpLrcLib, &q, true)
             .expect("request failed")
             .expect("no lyrics found");
         let lines = found.lines.expect("expected synced lyrics");
         assert!(lines.len() > 10, "suspiciously few lines: {}", lines.len());
         assert!(lines.windows(2).all(|w| w[0].time_ms <= w[1].time_ms));
+    }
+
+    /// Fake LRCLib: answers each call with the next canned result and
+    /// records the parameters it was called with.
+    struct FakeLrcLib {
+        replies: RefCell<Vec<Result<Vec<LrcLibEntry>, LyricsError>>>,
+        calls: RefCell<Vec<Vec<(String, String)>>>,
+    }
+
+    impl FakeLrcLib {
+        fn new(mut replies: Vec<Result<Vec<LrcLibEntry>, LyricsError>>) -> Self {
+            replies.reverse(); // so `pop()` returns them in order
+            Self {
+                replies: RefCell::new(replies),
+                calls: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<Vec<(String, String)>> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl LrcLibClient for FakeLrcLib {
+        fn search(&self, params: &[(&str, &str)]) -> Result<Vec<LrcLibEntry>, LyricsError> {
+            self.calls.borrow_mut().push(pairs(params));
+            self.replies
+                .borrow_mut()
+                .pop()
+                .expect("test made more LRCLib calls than it set up")
+        }
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn exact_search_sends_artist_title_and_album() {
+        let fake = FakeLrcLib::new(vec![Ok(vec![entry(
+            "Daft Punk",
+            244.0,
+            Some("[00:01.00]x"),
+        )])]);
+        let mut q = query("Daft Punk", 244.0);
+        q.album = Some("RAM".into());
+
+        let found = search(&fake, &q, true).expect("search ok");
+
+        assert!(found.is_some());
+        assert_eq!(
+            fake.calls(),
+            vec![pairs(&[
+                ("artist_name", "Daft Punk"),
+                ("track_name", "Song"),
+                ("album_name", "RAM")
+            ])]
+        );
+    }
+
+    #[test]
+    fn no_exact_hit_and_no_inexact_stops_after_one_call() {
+        let fake = FakeLrcLib::new(vec![Ok(vec![])]);
+
+        let found = search(&fake, &query("Daft Punk", 244.0), false).expect("search ok");
+
+        assert!(found.is_none());
+        assert_eq!(fake.calls().len(), 1);
+    }
+
+    #[test]
+    fn inexact_tries_alternative_title_then_title() {
+        let fake = FakeLrcLib::new(vec![
+            Ok(vec![]),
+            Ok(vec![]),
+            Ok(vec![entry("Daft Punk", 244.0, Some("[00:01.00]x"))]),
+        ]);
+        let mut q = query("Daft Punk", 244.0);
+        q.alternative_title = Some("Alt".into());
+
+        let found = search(&fake, &q, true).expect("search ok");
+
+        assert!(found.is_some());
+        let calls = fake.calls();
+        assert_eq!(calls[1], pairs(&[("q", "Alt")]));
+        assert_eq!(calls[2], pairs(&[("q", "Song")]));
+    }
+
+    #[test]
+    fn inexact_without_alternative_title_searches_title_once() {
+        let fake = FakeLrcLib::new(vec![Ok(vec![]), Ok(vec![])]);
+
+        let found = search(&fake, &query("Daft Punk", 244.0), true).expect("search ok");
+
+        assert!(found.is_none());
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1], pairs(&[("q", "Song")]));
+    }
+
+    #[test]
+    fn client_errors_are_returned() {
+        let fake = FakeLrcLib::new(vec![Err(LyricsError::Request(
+            ureq::Error::ConnectionFailed,
+        ))]);
+
+        let err = search(&fake, &query("Daft Punk", 244.0), true).expect_err("should fail");
+
+        assert!(err.to_string().starts_with("LRCLib request failed"));
+    }
+
+    #[test]
+    fn temporary_errors_are_classified() {
+        assert!(is_temporary(&ureq::Error::StatusCode(503)));
+        assert!(is_temporary(&ureq::Error::ConnectionFailed));
+        assert!(!is_temporary(&ureq::Error::StatusCode(404)));
     }
 
     #[test]
