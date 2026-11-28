@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 181 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 186 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -134,6 +134,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
+| [src/media_session.rs](src/media_session.rs) | (Chromium's media session) | the entry in the OS media controls |
 | [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
 | [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
@@ -238,6 +239,7 @@ CSS is applied after the scheme, so it can override it.
 | `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
 | `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (Windows only, see below) |
 | `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+| `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
 The first two are applied on every start of a **release** build, so they keep
 working if you move the exe. Debug builds (`cargo run`) leave them alone. The

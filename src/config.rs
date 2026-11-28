@@ -207,6 +207,10 @@ pub struct Options {
     /// Turning it off removes the registration, if it points to this app.
     pub register_protocol: bool,
 
+    /// NEW IN THIS PORT: show the song in the OS media controls (Windows
+    /// volume flyout and lock screen, Linux MPRIS), see `media_session`.
+    pub system_media_controls: bool,
+
     /// Restart by itself after a menu change that needs one, instead of
     /// asking. (menu.ts `options.restartOnConfigChanges`)
     pub restart_on_config_changes: bool,
@@ -241,6 +245,7 @@ impl Default for Options {
             start_at_login: false,
             register_protocol: false,
             restart_on_config_changes: false,
+            system_media_controls: true,
             themes: Vec::new(),
             color_theme: crate::themes::ColorTheme::default(),
             extra: Map::new(),

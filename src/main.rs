@@ -26,6 +26,7 @@ use perry::config::{
 use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
+use perry::media_session::{self, MediaAction, MediaSession};
 use perry::player::PlayerCommand;
 use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
@@ -98,6 +99,8 @@ pub enum UserEvent {
     BlocklistReady,
     /// config.json changed on disk (maybe edited by hand).
     ConfigFileChanged,
+    /// A button in the OS media controls (see `media_session`).
+    MediaControl(souvlaki::MediaControlEvent),
     /// Last.fm approved the app (`Some(session key)`) or rejected the saved
     /// session (`None`): update config.json.
     LastFmSession(Option<String>),
@@ -188,6 +191,7 @@ fn run() -> anyhow::Result<()> {
     } else {
         tao::window::Theme::Light
     }));
+    let media_session = start_media_session(&cfg, &window, &proxy);
     if let Err(e) = webview::watch_failures(&webview, &proxy) {
         eprintln!("[webview] cannot watch for load failures and crashes: {e}");
     }
@@ -228,6 +232,7 @@ fn run() -> anyhow::Result<()> {
         cfg,
         tray,
         app_menu,
+        media_session,
         global_keys,
         now_playing,
         saver: GeometrySaver::default(),
@@ -314,6 +319,33 @@ fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
     GlobalKeys::register(wanted)
         .map_err(|e| eprintln!("[global-keys] {e}"))
         .ok()
+}
+
+/// Register with the OS media controls (SMTC on Windows, MPRIS on Linux).
+fn start_media_session(
+    cfg: &Config,
+    window: &Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<MediaSession> {
+    if !cfg.options.system_media_controls {
+        return None;
+    }
+    #[cfg(windows)]
+    let hwnd = {
+        use tao::platform::windows::WindowExtWindows;
+        Some(window.hwnd() as *mut std::ffi::c_void)
+    };
+    #[cfg(not(windows))]
+    let hwnd = {
+        let _ = window;
+        None
+    };
+    let proxy = proxy.clone();
+    MediaSession::start(hwnd, move |event| {
+        let _ = proxy.send_event(UserEvent::MediaControl(event));
+    })
+    .map_err(|e| eprintln!("[media-session] cannot register: {e:?}"))
+    .ok()
 }
 
 /// Start Discord Rich Presence if the plugin is on. Its thread connects
@@ -540,6 +572,8 @@ struct App {
     tray: Option<Tray>,
     /// The window's menu bar.
     app_menu: menu::AppMenu,
+    /// The OS media controls, when `options.systemMediaControls` is on.
+    media_session: Option<MediaSession>,
     /// Media keys and volume shortcuts, while registered.
     global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
@@ -631,6 +665,12 @@ impl App {
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
             UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
+            UserEvent::MediaControl(event) => match media_session::action_for(&event) {
+                Some(MediaAction::Command(cmd)) => self.run_command(&cmd),
+                Some(MediaAction::Raise) => self.show_window(),
+                Some(MediaAction::Quit) => self.quit(control_flow),
+                None => {}
+            },
             UserEvent::LastFmSession(session) => {
                 let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
                 settings.scrobblers.lastfm.session_key = session;
@@ -980,14 +1020,19 @@ impl App {
             session::on_bridge_message(raw, &mut self.cfg, &self.now_playing, &mut self.saver);
         match outcome {
             BridgeOutcome::Nothing => {}
-            BridgeOutcome::Progress => self.update_presence(),
+            BridgeOutcome::Progress => {
+                self.update_presence();
+                self.update_media_session();
+            }
             BridgeOutcome::TrayChanged => {
                 self.update_tray();
+                self.update_media_session();
                 self.update_presence();
                 self.update_scrobbler();
             }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
+                self.update_media_session();
                 self.update_presence();
                 self.update_scrobbler();
                 if self.lyrics_cfg.enabled {
@@ -1053,6 +1098,14 @@ impl App {
             is_playing: false,
             position,
         });
+    }
+
+    /// Show the current song and play state in the OS media controls.
+    fn update_media_session(&mut self) {
+        let now = self.now_playing.read();
+        if let (Some(session), Some(song)) = (self.media_session.as_mut(), now.song.as_ref()) {
+            session.update(song);
+        }
     }
 
     /// Tell the scrobbler about a song change or play/pause.

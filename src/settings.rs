@@ -152,6 +152,8 @@ pub enum MenuAction {
     StartAtLogin,
     /// Options: handle `youtubemusic://` links.
     RegisterProtocol,
+    /// Options: show the song in the OS media controls.
+    SystemMediaControls,
     /// Options > Tray: mode.
     Tray(TrayMode),
     /// Options > Tray: left click plays/pauses.
@@ -287,6 +289,10 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
             toggle(&mut o.override_user_agent);
             Effect::Restart
         }
+        MenuAction::SystemMediaControls => {
+            toggle(&mut o.system_media_controls);
+            Effect::Restart
+        }
         MenuAction::DisableHardwareAcceleration => {
             toggle(&mut o.disable_hardware_acceleration);
             Effect::Restart
@@ -351,6 +357,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         MenuAction::AlwaysOnTop => o.always_on_top,
         MenuAction::StartAtLogin => o.start_at_login,
         MenuAction::RegisterProtocol => o.register_protocol,
+        MenuAction::SystemMediaControls => o.system_media_controls,
         MenuAction::Tray(mode) => {
             mode == match (o.tray, o.app_visible) {
                 (false, _) => TrayMode::Disabled,

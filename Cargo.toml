@@ -63,6 +63,9 @@ arboard = { version = "3.7.0", default-features = false }
 # Find leftover WebView2 helpers holding the profile (src/profile_lock.rs).
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 notify = "9.0.0"
+# The OS media controls: Windows SMTC (volume flyout, lock screen), Linux MPRIS.
+# zbus instead of dbus: pure Rust, no system D-Bus library needed on Linux.
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]
 # The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).

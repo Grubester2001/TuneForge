@@ -27,6 +27,10 @@
 
 ### Added
 
+- OS media controls (`options.systemMediaControls`, on by default, also in the Options menu):
+  perry appears in the Windows volume flyout and lock screen (SMTC; MPRIS on Linux) with the
+  song, cover, play state and position, and its play/pause, next, previous and seek buttons
+  work. Chromium's own entry for the page is switched off, so the song is listed once.
 - config.json is watched while perry runs: hand edits are applied at once where possible (theme,
   custom CSS, always on top, window title, start at login, link handler) and otherwise offer a
   restart. perry's own saves and half-written files are recognised and skipped.
@@ -99,7 +103,7 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings, the themes the profile-lock recovery and config reloading: 181 tests
+  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings, the themes the profile-lock recovery config reloading and the media controls: 186 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
