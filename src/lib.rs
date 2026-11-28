@@ -31,6 +31,7 @@
 //! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
 //! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
+//! | "discord" plugin (Rich Presence)                | [`discord`]                     |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -47,6 +48,7 @@ pub mod api_server;
 pub mod blocklist;
 pub mod bridge;
 pub mod config;
+pub mod discord;
 pub mod http;
 pub mod instance;
 pub mod lyrics;

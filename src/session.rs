@@ -29,6 +29,9 @@ pub enum BridgeOutcome {
     /// A new track started: refresh the tray and look up its lyrics.
     /// Boxed because `SongInfo` is large and the other variants are empty.
     NewSong(Box<SongInfo>),
+    /// The play position moved (about once a second): only status displays
+    /// that show progress care (Discord).
+    Progress,
     /// The page (re)loaded and bridge.js is ready: send it the lyrics we
     /// already have, because a reload wipes the page's copy.
     PageReady,
@@ -116,7 +119,7 @@ pub fn on_bridge_message(
                 song.elapsed_seconds = seconds;
             }
             now_playing.publish(&ApiEvent::PositionChanged { position: seconds });
-            BridgeOutcome::Nothing
+            BridgeOutcome::Progress
         }
 
         // A snapshot: tell WebSocket clients about the parts that changed.
@@ -329,7 +332,7 @@ mod tests {
 
         assert_eq!(
             s.send(r#"{"type":"time-changed","seconds":20}"#),
-            BridgeOutcome::Nothing
+            BridgeOutcome::Progress
         );
         let elapsed = s.now.read().song.as_ref().map(|song| song.elapsed_seconds);
         assert_eq!(elapsed, Some(20.0));

@@ -19,9 +19,10 @@ use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, ShortcutsConfig, SponsorBlockConfig,
-    SyncedLyricsConfig,
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, ShortcutsConfig,
+    SponsorBlockConfig, SyncedLyricsConfig,
 };
+use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::MediaKeys;
 use perry::player::PlayerCommand;
@@ -183,6 +184,7 @@ fn run() -> anyhow::Result<()> {
     let mut app = App {
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
+        discord: start_discord(&cfg),
         segments: None,
         window,
         webview,
@@ -251,6 +253,18 @@ fn start_blocklist(
         eprintln!("[adblock] could not start loading the filter lists: {e}");
     }
     Some(slot)
+}
+
+/// Start Discord Rich Presence if the plugin is on. Its thread connects
+/// (and reconnects) by itself, so a closed Discord is not an error.
+fn start_discord(cfg: &Config) -> Option<Presence> {
+    let discord: DiscordConfig = cfg.plugin("discord");
+    if !discord.enabled {
+        return None;
+    }
+    Presence::start(discord)
+        .map_err(|e| eprintln!("[discord] could not start: {e}"))
+        .ok()
 }
 
 /// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
@@ -386,6 +400,8 @@ struct App {
     quitting: bool,
     lyrics_cfg: SyncedLyricsConfig,
     sponsorblock_cfg: SponsorBlockConfig,
+    /// Discord Rich Presence, when the plugin is on.
+    discord: Option<Presence>,
     /// The current song's SponsorBlock segments, once looked up, so a page
     /// reload can get them again.
     segments: Option<(String, Vec<Segment>)>,
@@ -651,9 +667,14 @@ impl App {
             session::on_bridge_message(raw, &mut self.cfg, &self.now_playing, &mut self.saver);
         match outcome {
             BridgeOutcome::Nothing => {}
-            BridgeOutcome::TrayChanged => self.update_tray(),
+            BridgeOutcome::Progress => self.update_presence(),
+            BridgeOutcome::TrayChanged => {
+                self.update_tray();
+                self.update_presence();
+            }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
+                self.update_presence();
                 if self.lyrics_cfg.enabled {
                     self.start_lyrics_search(&song);
                 }
@@ -715,6 +736,13 @@ impl App {
             is_playing: false,
             position,
         });
+    }
+
+    /// Tell Discord what is playing (it decides itself how often to update).
+    fn update_presence(&self) {
+        if let (Some(discord), Some(song)) = (&self.discord, &self.now_playing.read().song) {
+            discord.update(song);
+        }
     }
 
     fn update_tray(&self) {

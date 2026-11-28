@@ -520,6 +520,66 @@ impl Default for SponsorBlockConfig {
     }
 }
 
+/// `plugins.discord` — Discord Rich Presence, see src/discord.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/discord/index.ts):
+/// `{ enabled: false, autoReconnect: true, activityTimeoutEnabled: true,
+///    activityTimeoutTime: 600000, playOnYouTubeMusic: true, hideGitHubButton: false,
+///    hideDurationLeft: false, statusDisplayType: 2 }`
+///
+/// DIFFERENCES: `hideGitHubButton` defaults to `true` (this project's
+/// repository is private, so the button would lead to a 404), and
+/// `clientId` is new: the Discord application shown as "Listening to ...".
+/// It defaults to the original app's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiscordConfig {
+    /// Show what is playing in Discord.
+    pub enabled: bool,
+    /// Keep retrying every 5 s while Discord is not running.
+    pub auto_reconnect: bool,
+    /// Clear the status after `activityTimeoutTime` of being paused.
+    pub activity_timeout_enabled: bool,
+    /// How long (ms) to stay paused before the status is cleared.
+    pub activity_timeout_time: u64,
+    /// Add a "Play on YouTube Music" button.
+    #[serde(rename = "playOnYouTubeMusic")]
+    pub play_on_youtube_music: bool,
+    /// Leave out the "View App On GitHub" button.
+    #[serde(rename = "hideGitHubButton")]
+    pub hide_github_button: bool,
+    /// Leave out the progress bar / time left.
+    pub hide_duration_left: bool,
+    /// Which text Discord shows in the member list: 0 = app name,
+    /// 1 = artist (`state`), 2 = song title (`details`).
+    pub status_display_type: u8,
+    /// Discord application id.
+    pub client_id: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The Discord application id the original registered.
+pub const DISCORD_CLIENT_ID: &str = "1177081335727267940";
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_reconnect: true,
+            activity_timeout_enabled: true,
+            activity_timeout_time: 10 * 60 * 1000,
+            play_on_youtube_music: true,
+            hide_github_button: true,
+            hide_duration_left: false,
+            status_display_type: 2,
+            client_id: DISCORD_CLIENT_ID.into(),
+            extra: Map::new(),
+        }
+    }
+}
+
 /// `plugins.video-toggle` — see src/video_toggle.js.
 ///
 /// ORIGINAL DEFAULTS (dist/main/video-toggle-*.js):

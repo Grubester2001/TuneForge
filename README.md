@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 133 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 140 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -343,6 +343,32 @@ segments and merges overlapping ones. [src/sponsorblock.js](src/sponsorblock.js)
 then jumps to the end of a segment as soon as playback enters it. The lookup
 sends the video id to the server, as the original does.
 
+### Discord Rich Presence (`plugins.discord`)
+
+Shows "Listening to ..." with the song, artist, album art, a progress bar and a
+"Play on YouTube Music" button on your Discord profile. Off by default, as in
+the original. Discord must be running on the same PC. perry connects to it by
+itself, and reconnects if Discord is started later.
+
+```json
+"discord": { "enabled": true, "autoReconnect": true, "activityTimeoutEnabled": true,
+             "activityTimeoutTime": 600000, "playOnYouTubeMusic": true,
+             "hideGitHubButton": true, "hideDurationLeft": false, "statusDisplayType": 2,
+             "clientId": "1177081335727267940" }
+```
+
+| Setting | Meaning |
+|---|---|
+| `activityTimeoutEnabled`, `activityTimeoutTime` | clear the status after this many ms of pause (10 min) |
+| `hideDurationLeft` | no progress bar |
+| `statusDisplayType` | what the member list shows: `0` app name, `1` artist, `2` song title |
+| `hideGitHubButton` | `true` by default here, because this project's repository is private |
+| `clientId` | the Discord application shown. The default is the original app's; use your own from the [Discord developer portal](https://discord.com/developers/applications) to change its name |
+
+[src/discord.rs](src/discord.rs) speaks Discord's local IPC protocol directly
+(a named pipe on Windows, a socket on Linux). Song, pause and seek changes are
+sent at once. Progress is sent at most every 15 s, as in the original.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -420,7 +446,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle and SponsorBlock.
+mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle, SponsorBlock and Discord Rich Presence.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -443,8 +469,7 @@ mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle and Sponso
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (Discord Rich Presence,
-downloader, Last.fm scrobbler, equalizer,
+**Not ported:** the other optional plugins (downloader, Last.fm scrobbler, equalizer,
 visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
 (English only).
 
