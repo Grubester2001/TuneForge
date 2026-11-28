@@ -33,6 +33,7 @@ use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
 use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
+use perry::youtube_lyrics::{self, HttpYouTube};
 use perry::{instance, offline, protocol, system};
 use serde_json::Value;
 use std::sync::Arc;
@@ -872,7 +873,13 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("lyrics".into())
             .spawn(move || {
-                let result = lyrics::search(&HttpLrcLib, &query, show_inexact);
+                let result = youtube_lyrics::search_all(
+                    &HttpLrcLib,
+                    &HttpYouTube,
+                    &query,
+                    &video_id,
+                    show_inexact,
+                );
                 let _ = proxy.send_event(UserEvent::LyricsReady { video_id, result });
             });
         if let Err(e) = spawned {

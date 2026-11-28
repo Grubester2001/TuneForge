@@ -23,6 +23,9 @@
 
 ### Added
 
+- Synced lyrics: YouTube Music's own lyrics as a second provider, used when LRCLib has none
+  (or only plain text). The requests go straight to `music.youtube.com`, anonymously, not
+  through the original's third-party proxy.
 - Precise volume: Arrow Up / Arrow Down (`arrowsShortcut`), system-wide volume shortcuts
   (`globalShortcuts`, Electron accelerator syntax) and a remembered volume (`savedVolume`),
   as in the original. The media keys and these shortcuts share one registration
@@ -75,7 +78,7 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm): 154 tests in total, up from 32.
+  Last.fm) and YouTube Music lyrics: 161 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.

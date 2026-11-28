@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 154 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 161 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -243,12 +243,20 @@ and nothing more than 15 s off. [src/synced_lyrics.js](src/synced_lyrics.js)
 draws the result. Results are cached per song; failed searches are retried
 once and not cached.
 
-Only the LRCLib provider is ported. The original's "YTMusic" provider routes
-requests through a third-party proxy server, so it was left out. MusixMatch
-(unofficial tokens), Genius (scraping), romanization and Chinese conversion
-are not ported either.
+Two providers, tried in this order:
 
-To check that LRCLib's API still works: `cargo test -- --ignored`.
+1. **LRCLib**, as described above.
+2. **YouTube Music's own lyrics** ([src/youtube_lyrics.rs](src/youtube_lyrics.rs)),
+   when LRCLib has nothing, or only plain text while YouTube Music has synced
+   lyrics. The original's "YTMusic" provider sent these requests through a
+   third-party proxy server; perry sends them straight to `music.youtube.com`,
+   without your cookies, so no one else sees what you look up.
+
+MusixMatch (it relies on an unofficial app token) and Genius (it scrapes
+genius.com) are deliberately not ported, because both go against those
+services' terms. Romanization and Chinese conversion are not ported either.
+
+To check that both providers' APIs still work: `cargo test -- --ignored`.
 
 ### Video toggle (`plugins.video-toggle`)
 
@@ -496,7 +504,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib provider), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

@@ -28,7 +28,7 @@
 //! | "api-server" plugin (REST API)                  | [`api_server`]                  |
 //! | "do-not-track" (ad blocker)                     | `adblock.js` + [`blocklist`]    |
 //! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
-//! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
+//! | "synced-lyrics" plugin                          | [`lyrics`], [`youtube_lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
 //! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
 //! | "discord" plugin (Rich Presence)                | [`discord`]                     |
@@ -65,3 +65,4 @@ pub mod system;
 pub mod tray;
 pub mod updates;
 pub mod window;
+pub mod youtube_lyrics;
