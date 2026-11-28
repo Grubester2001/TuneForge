@@ -4,6 +4,10 @@
 
 ### Changed
 
+- The page reports volume, shuffle, repeat, like and fullscreen changes as they happen (a
+  `MutationObserver` on the player bar and the video's `volumechange`), instead of being polled
+  every second. The API and the WebSocket feed see changes at once, and an idle app does less
+  work; a 30-second check remains as a safety net.
 - Renamed the project from `ai_youtube_music` to `perry`. The executable is now `perry.exe`.
 - Settings and WebView2 data now live in `%APPDATA%\perry` and `%LOCALAPPDATA%\perry`.
 - Split the crate into a library (`src/lib.rs`) and a binary (`src/main.rs`). The event loop is
@@ -93,7 +97,7 @@
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 80 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 81 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
   highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
   mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is

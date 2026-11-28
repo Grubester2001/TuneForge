@@ -12,7 +12,7 @@ cargo test           # 174 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 80 tests for the injected scripts (src/*.js)
+npm test             # 81 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -581,7 +581,7 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Updates come from this project's releases, not pear-desktop's. The offline page also
   retries when the connection comes back, and a crashed page offers Reload instead of Wait.
 - Media keys are on by default, since WebView2 does not reliably receive them.
-- Player state (volume/shuffle/repeat/like) is polled once a second and cached,
+- Player state (volume/shuffle/repeat/like) is pushed to Rust when it changes and cached,
   rather than fetched with request/response IPC round-trips.
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).

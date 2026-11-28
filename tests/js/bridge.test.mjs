@@ -8,8 +8,8 @@ const PAGE = `
   <ytmusic-player-bar>
     <button class="previous-button ytmusic-player-bar"></button>
     <button class="next-button ytmusic-player-bar"></button>
+    <div id="like-button-renderer" like-status="INDIFFERENT"></div>
   </ytmusic-player-bar>
-  <div id="like-button-renderer" like-status="INDIFFERENT"></div>
   <button class="fullscreen-button"></button>
   <button class="exit-fullscreen-button"></button>
   <div id="progress-bar"></div>
@@ -87,7 +87,8 @@ test('does nothing outside the top YouTube Music document', () => {
 
 test('announces itself once the player exists', () => {
   const { messages } = setup();
-  assert.deepEqual(plain(messages), [{ type: 'ready' }]);
+  assert.deepEqual(plain(messages[0]), { type: 'ready' });
+  assert.equal(messages[1].type, 'state');
 });
 
 test('waits for a player that appears later', async () => {
@@ -98,7 +99,7 @@ test('waits for a player that appears later', async () => {
   p.getPlayerState = () => 1;
   doc.body.append(p);
   await flush();
-  assert.deepEqual(plain(messages), [{ type: 'ready' }]);
+  assert.deepEqual(plain(messages[0]), { type: 'ready' });
   assert.equal(typeof win.__ytmBridge.run, 'function');
 });
 
@@ -239,23 +240,46 @@ test('progress bar changes become time-changed messages', async () => {
   ]);
 });
 
-test('player state is polled each second and sent only when it changes', () => {
-  const { api, doc, messages, clock } = setup();
+test('player state is sent at start and whenever it changes', async () => {
+  const { win, api, doc, messages, clock } = setup();
   const states = () => messages.filter((m) => m.type === 'state').map((m) => plain(m.state));
+  const bar = doc.querySelector('ytmusic-player-bar');
 
-  clock.advance(1000);
   assert.deepEqual(states(), [
     { volume: 50, isMuted: false, shuffle: false, repeatMode: 'ALL', likeStatus: 'INDIFFERENT', fullscreen: false },
   ]);
-  clock.advance(3000);
-  assert.equal(states().length, 1);
+
+  // Several changes at once: one message.
+  bar.setAttribute('shuffle-on', '');
+  bar.setAttribute('player-fullscreened', '');
+  await flush();
+  assert.equal(states().length, 2);
+  assert.equal(states()[1].shuffle, true);
+  assert.equal(states()[1].fullscreen, true);
+
+  doc.querySelector('#like-button-renderer').setAttribute('like-status', 'LIKE');
+  await flush();
+  assert.equal(states()[2].likeStatus, 'LIKE');
 
   api.volume = 20;
-  doc.querySelector('ytmusic-player-bar').setAttribute('shuffle-on', '');
-  clock.advance(1000);
-  assert.equal(states().length, 2);
-  assert.equal(states()[1].volume, 20);
-  assert.equal(states()[1].shuffle, true);
+  doc.querySelector('video').dispatchEvent(new win.Event('volumechange'));
+  await flush();
+  assert.equal(states()[3].volume, 20);
+
+  // Unrelated attributes and quiet time send nothing.
+  bar.setAttribute('aria-label', 'x');
+  await flush();
+  clock.advance(5000);
+  assert.equal(states().length, 4);
+});
+
+test('the safety check catches changes nothing reported', () => {
+  const { api, messages, clock } = setup();
+  api.volume = 70; // changed without an event
+  clock.advance(29_999);
+  assert.equal(messages.filter((m) => m.type === 'state').length, 1);
+  clock.advance(1);
+  assert.equal(messages.filter((m) => m.type === 'state').at(-1).state.volume, 70);
 });
 
 // ---- queue and page requests ------------------------------------------------
