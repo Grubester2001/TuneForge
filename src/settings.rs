@@ -152,6 +152,8 @@ pub enum MenuAction {
     StartAtLogin,
     /// Options: handle `youtubemusic://` links.
     RegisterProtocol,
+    /// Options: show the song in the OS media controls.
+    SystemMediaControls,
     /// Options > Tray: mode.
     Tray(TrayMode),
     /// Options > Tray: left click plays/pauses.
@@ -205,6 +207,8 @@ pub enum Effect {
     Theme,
     /// Save and update start-at-login / the link handler now.
     System,
+    /// Update the window title now (`options.customWindowTitle`).
+    WindowTitle,
 }
 
 fn toggle(flag: &mut bool) -> bool {
@@ -285,6 +289,10 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
             toggle(&mut o.override_user_agent);
             Effect::Restart
         }
+        MenuAction::SystemMediaControls => {
+            toggle(&mut o.system_media_controls);
+            Effect::Restart
+        }
         MenuAction::DisableHardwareAcceleration => {
             toggle(&mut o.disable_hardware_acceleration);
             Effect::Restart
@@ -349,6 +357,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         MenuAction::AlwaysOnTop => o.always_on_top,
         MenuAction::StartAtLogin => o.start_at_login,
         MenuAction::RegisterProtocol => o.register_protocol,
+        MenuAction::SystemMediaControls => o.system_media_controls,
         MenuAction::Tray(mode) => {
             mode == match (o.tray, o.app_visible) {
                 (false, _) => TrayMode::Disabled,
@@ -375,6 +384,143 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::Restart
         | MenuAction::Quit => return None,
     })
+}
+
+/// What changed between two configs, after config.json was edited by hand.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reload {
+    /// Changes the app can apply at once (each at most once).
+    pub effects: Vec<Effect>,
+    /// Some change only takes effect after a restart.
+    pub restart: bool,
+}
+
+/// `options.*` keys that take effect at once, and how.
+fn live_option(key: &str, new: &Config) -> Option<Effect> {
+    Some(match key {
+        "colorTheme" | "themes" => Effect::Theme,
+        "alwaysOnTop" => Effect::AlwaysOnTop(new.options.always_on_top),
+        "startAtLogin" | "registerProtocol" => Effect::System,
+        "customWindowTitle" => Effect::WindowTitle,
+        _ => return None,
+    })
+}
+
+/// `options.*` keys that are read whenever they are needed, so the new
+/// value just works.
+const READ_WHEN_NEEDED: [&str; 6] = [
+    "trayClickPlayPause",
+    "autoUpdates",
+    "resumeOnStart",
+    "restartOnConfigChanges",
+    "usePodcastParticipantAsArtist",
+    "zoomFactor",
+];
+
+/// Values the app itself keeps writing while it runs (window geometry, the
+/// resume URL, the remembered volume, ...). A difference there is the app's
+/// own, not-yet-saved state, never a reason to restart.
+const WRITTEN_BY_APP_TOP: [&str; 4] = ["window-size", "window-position", "window-maximized", "url"];
+/// The same, inside plugins (JSON pointers).
+const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
+    "/plugins/precise-volume/savedVolume",
+    "/plugins/video-toggle/hideVideo",
+    "/plugins/scrobbler/scrobblers/lastfm/sessionKey",
+];
+
+/// A plugin's settings with defaults filled in (through its typed config);
+/// a plugin this port does not know is compared as written.
+fn effective_plugin(cfg: &Config, id: &str) -> Value {
+    use crate::config::{
+        ApiServerConfig, DiscordConfig, PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig,
+        SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
+    };
+    fn typed<T: serde::de::DeserializeOwned + serde::Serialize + Default>(
+        cfg: &Config,
+        id: &str,
+    ) -> Value {
+        serde_json::to_value(cfg.plugin::<T>(id)).unwrap_or(Value::Null)
+    }
+    match id {
+        "do-not-track" => typed::<AdblockConfig>(cfg, id),
+        "api-server" => typed::<ApiServerConfig>(cfg, id),
+        "discord" => typed::<DiscordConfig>(cfg, id),
+        "equalizer" => typed::<EqualizerConfig>(cfg, id),
+        "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
+        "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
+        "scrobbler" => typed::<ScrobblerConfig>(cfg, id),
+        "sponsorblock" => typed::<SponsorBlockConfig>(cfg, id),
+        "synced-lyrics" => typed::<SyncedLyricsConfig>(cfg, id),
+        "video-toggle" => typed::<VideoToggleConfig>(cfg, id),
+        "visualizer" => typed::<VisualizerConfig>(cfg, id),
+        _ => cfg.plugins.get(id).cloned().unwrap_or(Value::Null),
+    }
+}
+
+/// Compare the running config with an edited one.
+pub fn compare(old: &Config, new: &Config) -> Reload {
+    let as_json = |cfg: &Config| {
+        let mut value = serde_json::to_value(cfg).unwrap_or(Value::Null);
+        for pointer in WRITTEN_BY_APP_PLUGINS {
+            if let Some((parent, key)) = pointer.rsplit_once('/')
+                && let Some(Value::Object(map)) = value.pointer_mut(parent)
+            {
+                map.remove(key);
+            }
+        }
+        if let Value::Object(map) = &mut value {
+            for key in WRITTEN_BY_APP_TOP {
+                map.remove(key);
+            }
+        }
+        value
+    };
+    let (old_json, new_json) = (as_json(old), as_json(new));
+    let mut reload = Reload::default();
+
+    let options = |v: &Value| {
+        v.get("options")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (old_options, new_options) = (options(&old_json), options(&new_json));
+    let keys: std::collections::BTreeSet<&String> =
+        old_options.keys().chain(new_options.keys()).collect();
+    for key in keys {
+        if old_options.get(key) == new_options.get(key) {
+            continue;
+        }
+        match live_option(key, new) {
+            Some(effect) if !reload.effects.contains(&effect) => reload.effects.push(effect),
+            Some(_) => {}
+            None if READ_WHEN_NEEDED.contains(&key.as_str()) => {}
+            None => reload.restart = true,
+        }
+    }
+
+    // Plugins: compare each one's settings *with defaults filled in*, so
+    // "no entry" and "an entry with the default values" count as the same.
+    let ids: std::collections::BTreeSet<&String> =
+        old.plugins.keys().chain(new.plugins.keys()).collect();
+    let strip = |id: &str, mut value: Value| {
+        for pointer in WRITTEN_BY_APP_PLUGINS {
+            if let Some(rest) = pointer.strip_prefix(&format!("/plugins/{id}"))
+                && let Some((parent, key)) = rest.rsplit_once('/')
+                && let Some(Value::Object(map)) = value.pointer_mut(parent)
+            {
+                map.remove(key);
+            }
+        }
+        value
+    };
+    if ids
+        .into_iter()
+        .any(|id| strip(id, effective_plugin(old, id)) != strip(id, effective_plugin(new, id)))
+    {
+        reload.restart = true;
+    }
+    reload
 }
 
 #[cfg(test)]
@@ -506,6 +652,62 @@ mod tests {
             is_checked(MenuAction::Tray(TrayMode::ShowApp), &cfg),
             Some(false)
         );
+    }
+
+    fn edited(change: impl FnOnce(&mut Config)) -> Reload {
+        let old = Config::default();
+        let mut new = old.clone();
+        change(&mut new);
+        compare(&old, &new)
+    }
+
+    #[test]
+    fn nothing_changed_means_nothing_to_do() {
+        assert_eq!(edited(|_| {}), Reload::default());
+    }
+
+    #[test]
+    fn live_options_apply_without_restart() {
+        let r = edited(|c| {
+            c.options.color_theme = ColorTheme::Gray;
+            c.options.themes = vec!["a.css".into()];
+            c.options.always_on_top = true;
+            c.options.custom_window_title = Some("Mine".into());
+            c.options.auto_updates = false;
+        });
+        assert!(!r.restart);
+        assert_eq!(
+            r.effects,
+            [
+                Effect::AlwaysOnTop(true),
+                Effect::Theme,
+                Effect::WindowTitle
+            ]
+        );
+    }
+
+    #[test]
+    fn other_options_and_plugins_need_a_restart() {
+        assert!(edited(|c| c.options.proxy = "socks5://x".into()).restart);
+        assert!(edited(|c| c.options.tray = true).restart);
+        assert!(
+            edited(|c| set_plugin_flag(c, &PLUGINS[0], true)).restart,
+            "plugin switch"
+        );
+    }
+
+    #[test]
+    fn values_the_app_writes_are_ignored() {
+        let r = edited(|c| {
+            c.url = "https://music.youtube.com/watch?v=x".into();
+            c.window_size.width = 900.0;
+            c.window_maximized = true;
+            c.options.zoom_factor = 1.5;
+            let mut pv: crate::config::PreciseVolumeConfig = c.plugin("precise-volume");
+            pv.saved_volume = Some(40.0);
+            c.set_plugin("precise-volume", &pv);
+        });
+        assert_eq!(r, Reload::default());
     }
 
     #[test]

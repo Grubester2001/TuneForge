@@ -193,3 +193,43 @@ pub fn pick_css_file() -> Option<std::path::PathBuf> {
         None
     }
 }
+
+/// WebView2's profile is still held by leftover processes: close them and
+/// try again? `false` quits.
+pub fn profile_in_use() -> bool {
+    let text = "perry's browser data is still in use, probably by leftovers of an earlier \
+                perry that was closed by force.\n\nClose those leftover processes and try again?";
+    #[cfg(windows)]
+    {
+        use native::MessageLevel;
+        native::ask(
+            MessageLevel::Warning,
+            "perry is already starting",
+            text,
+            &["Close them and retry", "Quit"],
+        )
+        .as_deref()
+            == Some("Close them and retry")
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("[webview] {text}");
+        false
+    }
+}
+
+/// perry cannot start: say why (release builds have no console).
+pub fn startup_failed(reason: &str) {
+    #[cfg(windows)]
+    {
+        use native::MessageLevel;
+        native::ask(
+            MessageLevel::Error,
+            "perry could not start",
+            reason,
+            &["OK"],
+        );
+    }
+    #[cfg(not(windows))]
+    let _ = reason;
+}

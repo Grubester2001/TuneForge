@@ -17,15 +17,17 @@ mod webview;
 
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
-use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
+use perry::api_server::{self, ApiEvent, CoverImage, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, PreciseVolumeConfig,
     ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
+use perry::covers::{self, Cover, CoverCache, CoverError, HttpDownload};
 use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
+use perry::media_session::{self, MediaAction, MediaSession};
 use perry::player::PlayerCommand;
 use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
@@ -96,6 +98,10 @@ pub enum UserEvent {
     DisableAutoUpdates,
     /// The ad blocker's filter engine finished loading.
     BlocklistReady,
+    /// config.json changed on disk (maybe edited by hand).
+    ConfigFileChanged,
+    /// A button in the OS media controls (see `media_session`).
+    MediaControl(souvlaki::MediaControlEvent),
     /// Last.fm approved the app (`Some(session key)`) or rejected the saved
     /// session (`None`): update config.json.
     LastFmSession(Option<String>),
@@ -106,12 +112,22 @@ pub enum UserEvent {
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
     },
+    /// A song's cover was read from the cache or downloaded (see
+    /// [`App::start_cover_fetch`]).
+    CoverReady {
+        /// The video it is the cover of.
+        video_id: String,
+        /// The cover.
+        result: Result<Cover, CoverError>,
+    },
 }
 
 fn main() {
     // `{e:#}` prints the error with its whole `.context()` chain on one line.
     if let Err(e) = run() {
         eprintln!("[perry] {e:#}");
+        // Release builds have no console: say it in a dialog too.
+        dialogs::startup_failed(&format!("{e:#}"));
         std::process::exit(1);
     }
 }
@@ -144,6 +160,7 @@ fn run() -> anyhow::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     forward_os_events(&proxy, instance_listener);
+    let config_watcher = watch_config_file(&proxy);
 
     // ---- 3. Window + web view -------------------------------------------------
     let window = window::create(&event_loop, &cfg).context("cannot create the main window")?;
@@ -153,9 +170,25 @@ fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|| ".".into())
         .join(config::APP_DIR_NAME)
         .join("webview");
-    let mut web_context = WebContext::new(Some(data_dir));
-    let webview = webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
-        .context("cannot create the web view. Is the WebView2 Runtime installed?")?;
+    let mut web_context = WebContext::new(Some(data_dir.clone()));
+    let webview = match webview::create_with_retry(&window, &cfg, &proxy, &mut web_context) {
+        Ok(webview) => webview,
+        // Leftover helpers of a killed perry still hold the profile: offer
+        // to close them (only perry's own) and try once more.
+        Err(e) if webview::is_profile_in_use(&e) => {
+            if !dialogs::profile_in_use() {
+                return Ok(());
+            }
+            let closed = perry::profile_lock::close_stale_helpers(&data_dir);
+            eprintln!("[webview] closed {closed} leftover WebView2 process(es)");
+            webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
+                .context("the web view profile is still in use")?
+        }
+        Err(e) => {
+            return Err(e)
+                .context("cannot create the web view. Is the WebView2 Runtime installed?");
+        }
+    };
     webview::restore_zoom(&webview, &cfg);
 
     // Menu bar and colour scheme (the window frame follows the scheme).
@@ -167,6 +200,7 @@ fn run() -> anyhow::Result<()> {
     } else {
         tao::window::Theme::Light
     }));
+    let media_session = start_media_session(&cfg, &window, &proxy);
     if let Err(e) = webview::watch_failures(&webview, &proxy) {
         eprintln!("[webview] cannot watch for load failures and crashes: {e}");
     }
@@ -194,8 +228,15 @@ fn run() -> anyhow::Result<()> {
         spawn_update_check(proxy.clone());
     }
 
+    // Covers are only shown by the tray and served by the API.
+    let covers = (tray.is_some() || cfg.plugin::<ApiServerConfig>("api-server").enabled)
+        .then(CoverCache::default_dir)
+        .flatten()
+        .map(|dir| CoverCache::new(dir, covers::MAX_CACHED));
+
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
+        covers,
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
@@ -207,12 +248,16 @@ fn run() -> anyhow::Result<()> {
         cfg,
         tray,
         app_menu,
+        media_session,
         global_keys,
         now_playing,
         saver: GeometrySaver::default(),
         quitting: false,
         lyrics_cache: LyricsCache::default(),
         page_requests: PageRequests::default(),
+        // So the first file event after start is recognised as "no change".
+        last_saved: std::fs::read_to_string(Config::path()).unwrap_or_default(),
+        _config_watcher: config_watcher,
         last_failure_prompt: None,
         blocklist,
         proxy,
@@ -292,6 +337,33 @@ fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
         .ok()
 }
 
+/// Register with the OS media controls (SMTC on Windows, MPRIS on Linux).
+fn start_media_session(
+    cfg: &Config,
+    window: &Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<MediaSession> {
+    if !cfg.options.system_media_controls {
+        return None;
+    }
+    #[cfg(windows)]
+    let hwnd = {
+        use tao::platform::windows::WindowExtWindows;
+        Some(window.hwnd() as *mut std::ffi::c_void)
+    };
+    #[cfg(not(windows))]
+    let hwnd = {
+        let _ = window;
+        None
+    };
+    let proxy = proxy.clone();
+    MediaSession::start(hwnd, move |event| {
+        let _ = proxy.send_event(UserEvent::MediaControl(event));
+    })
+    .map_err(|e| eprintln!("[media-session] cannot register: {e:?}"))
+    .ok()
+}
+
 /// Start Discord Rich Presence if the plugin is on. Its thread connects
 /// (and reconnects) by itself, so a closed Discord is not an error.
 fn start_discord(cfg: &Config) -> Option<Presence> {
@@ -355,6 +427,39 @@ fn start_scrobbler(cfg: &Config, proxy: &EventLoopProxy<UserEvent>) -> Option<Sc
     Scrobbler::start(setup)
         .map_err(|e| eprintln!("[scrobbler] could not start: {e}"))
         .ok()
+}
+
+/// Report changes to config.json as [`UserEvent::ConfigFileChanged`]. The
+/// folder is watched rather than the file, because saving replaces the file
+/// (write a temp file, then rename).
+fn watch_config_file(proxy: &EventLoopProxy<UserEvent>) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let path = Config::path();
+    let (dir, name) = (
+        path.parent()?.to_path_buf(),
+        path.file_name()?.to_os_string(),
+    );
+    let proxy = proxy.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let ours = event.is_ok_and(|e| {
+            e.paths
+                .iter()
+                .any(|p| p.file_name() == Some(name.as_os_str()))
+        });
+        if ours {
+            let _ = proxy.send_event(UserEvent::ConfigFileChanged);
+        }
+    })
+    .map_err(|e| eprintln!("[config] cannot watch config.json: {e}"))
+    .ok()?;
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .map_err(notify::Error::io)
+        .and_then(|()| watcher.watch(&dir, notify::RecursiveMode::NonRecursive))
+    {
+        eprintln!("[config] cannot watch {}: {e}", dir.display());
+        return None;
+    }
+    Some(watcher)
 }
 
 /// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
@@ -483,6 +588,8 @@ struct App {
     tray: Option<Tray>,
     /// The window's menu bar.
     app_menu: menu::AppMenu,
+    /// The OS media controls, when `options.systemMediaControls` is on.
+    media_session: Option<MediaSession>,
     /// Media keys and volume shortcuts, while registered.
     global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
@@ -497,12 +604,19 @@ struct App {
     discord: Option<Presence>,
     /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
     scrobbler: Option<Scrobbler>,
+    /// Where song covers are kept; `None` when nothing shows them.
+    covers: Option<CoverCache>,
     /// The current song's SponsorBlock segments, once looked up, so a page
     /// reload can get them again.
     segments: Option<(String, Vec<Segment>)>,
     lyrics_cache: LyricsCache,
     /// API requests waiting for the page to answer.
     page_requests: PageRequests,
+    /// The text of the last config.json this app wrote or read, to tell
+    /// its own saves from edits made by hand.
+    last_saved: String,
+    /// Watches config.json; dropping it stops watching.
+    _config_watcher: Option<notify::RecommendedWatcher>,
     /// When the crash/hang dialog was last closed (see [`App::on_page_failed`]).
     last_failure_prompt: Option<Instant>,
     /// The ad blocker's filter engine ("With blocklists" mode only).
@@ -568,6 +682,13 @@ impl App {
             UserEvent::LoadFailed(status) => self.show_offline_page(status),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
+            UserEvent::MediaControl(event) => match media_session::action_for(&event) {
+                Some(MediaAction::Command(cmd)) => self.run_command(&cmd),
+                Some(MediaAction::Raise) => self.show_window(),
+                Some(MediaAction::Quit) => self.quit(control_flow),
+                None => {}
+            },
             UserEvent::LastFmSession(session) => {
                 let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
                 settings.scrobblers.lastfm.session_key = session;
@@ -575,6 +696,7 @@ impl App {
                 self.saver.request_save();
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
+            UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -649,6 +771,52 @@ impl App {
         }
     }
 
+    /// Get a new song's cover on a background thread (disk, else network);
+    /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
+    /// no cover, rather than the last song's.
+    fn start_cover_fetch(&self, song: &SongInfo) {
+        if let Some(tray) = &self.tray {
+            tray.set_cover(None);
+        }
+        let (Some(cache), Some(url)) = (&self.covers, &song.image_src) else {
+            return;
+        };
+        let (cache, url, video_id) = (cache.clone(), url.clone(), song.video_id.clone());
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cover".into())
+            .spawn(move || {
+                let result = cache.get(&video_id, &url, &HttpDownload);
+                let _ = proxy.send_event(UserEvent::CoverReady { video_id, result });
+            });
+        if let Err(e) = spawned {
+            eprintln!("[covers] could not start the download: {e}");
+        }
+    }
+
+    /// Hand a cover to the tray and the API, if its song is still playing.
+    fn on_cover(&self, video_id: &str, result: Result<Cover, CoverError>) {
+        let cover = match result {
+            Ok(cover) => cover,
+            Err(e) => {
+                eprintln!("[covers] {video_id}: {e}");
+                return;
+            }
+        };
+        if !self.now_playing.is_current(video_id) {
+            return;
+        }
+        let (bytes, mime_type, menu_icon) = cover.into_parts();
+        self.now_playing.write().cover = Some(CoverImage {
+            video_id: video_id.to_owned(),
+            bytes: bytes.into(),
+            mime_type,
+        });
+        if let Some(tray) = &self.tray {
+            tray.set_cover(Some(menu_icon));
+        }
+    }
+
     /// Look up SponsorBlock segments for a new song on a background thread;
     /// the result comes back as [`UserEvent::SegmentsReady`].
     fn start_sponsorblock_fetch(&mut self, video_id: &str) {
@@ -704,6 +872,59 @@ impl App {
         }
     }
 
+    /// Carry out what a settings change needs (from the menu or a hand edit).
+    fn apply_effect(&mut self, effect: Effect, control_flow: &mut ControlFlow) {
+        match effect {
+            Effect::Save => {}
+            Effect::Restart => {
+                if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
+                    self.relaunch(control_flow);
+                }
+            }
+            Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
+            Effect::Theme => {
+                self.app_menu.set_css_files(&self.cfg.options.themes);
+                self.apply_theme();
+            }
+            Effect::System => apply_system_settings(&self.cfg),
+            Effect::WindowTitle => {
+                if let Some(title) = &self.cfg.options.custom_window_title {
+                    self.window.set_title(title);
+                }
+            }
+        }
+    }
+
+    /// config.json changed on disk: take over hand edits, applying what can
+    /// be applied at once and offering a restart for the rest.
+    fn on_config_file_changed(&mut self, control_flow: &mut ControlFlow) {
+        let Ok(text) = std::fs::read_to_string(Config::path()) else {
+            return;
+        };
+        if text == self.last_saved {
+            return; // our own save, or nothing new
+        }
+        let edited = match Config::from_json(&text) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                // Often just half-saved by an editor; the next save fixes it.
+                eprintln!("[config] ignoring config.json for now: {e}");
+                return;
+            }
+        };
+        eprintln!("[config] config.json was edited; applying");
+        let reload = settings::compare(&self.cfg, &edited);
+        self.cfg = edited;
+        self.last_saved = text;
+        for effect in reload.effects {
+            self.apply_effect(effect, control_flow);
+        }
+        self.app_menu.refresh(&self.cfg);
+        if reload.restart {
+            self.apply_effect(Effect::Restart, control_flow);
+        }
+    }
+
     /// Put the filter lists' element-hiding rules for YouTube Music into the
     /// page (after a page load, and once the lists are ready).
     fn apply_hiding_css(&self) {
@@ -717,20 +938,7 @@ impl App {
     fn on_menu_action(&mut self, action: MenuAction, control_flow: &mut ControlFlow) {
         if let Some(effect) = settings::apply(action, &mut self.cfg) {
             self.save_now();
-            match effect {
-                Effect::Save => {}
-                Effect::Restart => {
-                    if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
-                        self.relaunch(control_flow);
-                    }
-                }
-                Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
-                Effect::Theme => {
-                    self.app_menu.set_css_files(&self.cfg.options.themes);
-                    self.apply_theme();
-                }
-                Effect::System => apply_system_settings(&self.cfg),
-            }
+            self.apply_effect(effect, control_flow);
             self.app_menu.refresh(&self.cfg);
             return;
         }
@@ -877,14 +1085,19 @@ impl App {
             session::on_bridge_message(raw, &mut self.cfg, &self.now_playing, &mut self.saver);
         match outcome {
             BridgeOutcome::Nothing => {}
-            BridgeOutcome::Progress => self.update_presence(),
+            BridgeOutcome::Progress => {
+                self.update_presence();
+                self.update_media_session();
+            }
             BridgeOutcome::TrayChanged => {
                 self.update_tray();
+                self.update_media_session();
                 self.update_presence();
                 self.update_scrobbler();
             }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
+                self.update_media_session();
                 self.update_presence();
                 self.update_scrobbler();
                 if self.lyrics_cfg.enabled {
@@ -893,6 +1106,7 @@ impl App {
                 if self.sponsorblock_cfg.enabled {
                     self.start_sponsorblock_fetch(&song.video_id);
                 }
+                self.start_cover_fetch(&song);
             }
             BridgeOutcome::PageResponse { id, data } => {
                 self.page_requests.resolve(id, data);
@@ -950,6 +1164,14 @@ impl App {
             is_playing: false,
             position,
         });
+    }
+
+    /// Show the current song and play state in the OS media controls.
+    fn update_media_session(&mut self) {
+        let now = self.now_playing.read();
+        if let (Some(session), Some(song)) = (self.media_session.as_mut(), now.song.as_ref()) {
+            session.update(song);
+        }
     }
 
     /// Tell the scrobbler about a song change or play/pause.
@@ -1055,8 +1277,9 @@ impl App {
     fn save_now(&mut self) {
         self.saver.commit(&self.window, &mut self.cfg);
         webview::capture_zoom(&self.webview, &mut self.cfg);
-        if let Err(e) = self.cfg.save() {
-            eprintln!("[config] failed to save {}: {e}", Config::path().display());
+        match self.cfg.save() {
+            Ok(json) => self.last_saved = json,
+            Err(e) => eprintln!("[config] failed to save {}: {e}", Config::path().display()),
         }
     }
 }

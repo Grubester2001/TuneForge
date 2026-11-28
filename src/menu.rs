@@ -124,6 +124,11 @@ impl AppMenu {
             MenuAction::RegisterProtocol,
             cfg,
         );
+        let system_controls = b.check(
+            "Show in system media controls",
+            MenuAction::SystemMediaControls,
+            cfg,
+        );
         let tray_off = b.check("Disabled", MenuAction::Tray(TrayMode::Disabled), cfg);
         let tray_show = b.check(
             "Enabled + app visible",
@@ -168,6 +173,7 @@ impl AppMenu {
                 &on_top,
                 &login,
                 &links,
+                &system_controls,
                 &tray,
                 &sep5,
                 &advanced,

@@ -24,7 +24,9 @@
 //! | `providers/song-controls.ts`                    | [`player`]                      |
 //! | `providers/song-info.ts`                        | [`song_info`]                   |
 //! | `tray.ts`                                       | [`tray`]                        |
+//! | song-info's downloaded `image` (cover art)      | [`covers`]                      |
 //! | "shortcuts" plugin (media keys)                 | [`media_keys`]                  |
+//! | Chromium's Media Session (OS media controls)    | [`media_session`]               |
 //! | "api-server" plugin (REST API)                  | [`api_server`]                  |
 //! | "do-not-track" (ad blocker)                     | `adblock.js` + [`blocklist`]    |
 //! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
@@ -51,13 +53,16 @@ pub mod api_server;
 pub mod blocklist;
 pub mod bridge;
 pub mod config;
+pub mod covers;
 pub mod discord;
 pub mod http;
 pub mod instance;
 pub mod lyrics;
 pub mod media_keys;
+pub mod media_session;
 pub mod offline;
 pub mod player;
+pub mod profile_lock;
 pub mod protocol;
 pub mod scrobbler;
 pub mod session;

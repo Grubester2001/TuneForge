@@ -330,13 +330,19 @@
   // ---------------------------------------------------------------------------
   // Misc player state (volume, shuffle, repeat, like, fullscreen UI).
   //
-  // SIMPLIFICATION: the original installs one MutationObserver per property
-  // and only on request ('peard:setup-*-changed-listener'), and answers
-  // GET requests with request/response IPC round-trips. Here we poll once a
-  // second and push a snapshot to Rust only when something changed, so the
-  // Rust side (tray, HTTP API) can answer from a cache synchronously.
+  // Like the original, changes are noticed as they happen: one
+  // MutationObserver on the player bar's attributes (shuffle-on, repeat-mode,
+  // player-fullscreened, and the like button's like-status inside it), plus
+  // the <video>'s `volumechange`. A snapshot goes to Rust only when something
+  // changed, so the Rust side (tray, HTTP API) can answer from a cache.
+  // DIFFERENCE: the original answers GET requests with request/response IPC
+  // round-trips instead of a cache. A slow safety check (every 30 s) catches
+  // anything YouTube Music changes in a way these do not report.
   // ---------------------------------------------------------------------------
+  const STATE_ATTRIBUTES = ['shuffle-on', 'repeat-mode', 'player-fullscreened', 'like-status'];
+  const SAFETY_CHECK_MS = 30_000;
   let lastState = '';
+  let stateQueued = false;
   const pollState = () => {
     if (!player) return;
     const bar = playerBar();
@@ -354,6 +360,27 @@
       send('state', { state });
     }
   };
+  /** Report the state once, after the current burst of changes. */
+  const queueState = () => {
+    if (stateQueued) return;
+    stateQueued = true;
+    queueMicrotask(() => {
+      stateQueued = false;
+      pollState();
+    });
+  };
+  /** Watch the player bar (it may appear after the player). */
+  const watchState = () => {
+    const bar = playerBar();
+    if (!bar) return false;
+    new MutationObserver(queueState).observe(bar, {
+      subtree: true,
+      attributeFilter: STATE_ATTRIBUTES,
+    });
+    return true;
+  };
+  // `volumechange` does not bubble: listen in the capture phase.
+  document.addEventListener('volumechange', queueState, true);
 
   // ---------------------------------------------------------------------------
   // Boot: wait for the DOM, then for #movie_player (it is created lazily by
@@ -375,8 +402,12 @@
     if (!watchProgress()) {
       const retry = setInterval(() => watchProgress() && clearInterval(retry), 1000);
     }
-    setInterval(pollState, 1000);
+    if (!watchState()) {
+      const retry = setInterval(() => watchState() && clearInterval(retry), 1000);
+    }
+    setInterval(pollState, SAFETY_CHECK_MS);
     send('ready');
+    pollState(); // the initial snapshot, right after `ready`
   };
 
   const boot = () => {

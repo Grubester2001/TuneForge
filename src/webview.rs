@@ -59,6 +59,19 @@ pub fn create_with_retry(
     }
 }
 
+/// Whether `error` means WebView2's profile folder is still in use
+/// (`0x800700AA`), see `perry::profile_lock`.
+pub fn is_profile_in_use(error: &wry::Error) -> bool {
+    #[cfg(windows)]
+    {
+        if let wry::Error::WebView2Error(webview2_com::Error::WindowsError(e)) = error {
+            return perry::profile_lock::is_profile_in_use(e.code().0);
+        }
+    }
+    let _ = error;
+    false
+}
+
 /// A page script preceded by its settings as a JSON global:
 /// `window.<global> = {...};\n<script>`. serde_json output is always a safe
 /// JS literal, so settings cannot inject code.
@@ -238,6 +251,11 @@ fn build(
 /// The original passes these to Electron's Chromium with
 /// `app.commandLine.appendSwitch(...)`. Setting any additional args replaces
 /// wry's defaults, so those defaults are repeated here.
+///
+/// With `options.systemMediaControls` on, Chromium's own link between the
+/// page's media session and the OS media controls is switched off
+/// (`HardwareMediaKeyHandling`), so perry's entry (src/media_session.rs) is
+/// the only one instead of the song showing up twice.
 #[cfg(windows)]
 fn browser_args(cfg: &Config) -> Option<String> {
     let mut extra = Vec::new();
@@ -254,12 +272,17 @@ fn browser_args(cfg: &Config) -> Option<String> {
             extra.push(format!("--proxy-server={proxy}"));
         }
     }
-    if extra.is_empty() {
+    let own_media_controls = cfg.options.system_media_controls;
+    if extra.is_empty() && !own_media_controls {
         return None;
     }
     // wry's own default switches (see wry's WebViewBuilderExtWindows docs).
-    let mut args =
-        vec!["--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_owned()];
+    let mut disabled =
+        String::from("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection");
+    if own_media_controls {
+        disabled.push_str(",HardwareMediaKeyHandling");
+    }
+    let mut args = vec![disabled];
     args.extend(extra);
     Some(args.join(" "))
 }
@@ -557,20 +580,34 @@ mod tests {
     #[test]
     fn browser_args_only_when_needed() {
         let mut cfg = Config::default();
+        cfg.options.system_media_controls = false;
         assert_eq!(browser_args(&cfg), None);
 
         cfg.options.disable_hardware_acceleration = true;
         cfg.options.proxy = " socks5://127.0.0.1:1080 ".into();
         let args = browser_args(&cfg).expect("args are set");
-        assert!(args.starts_with("--disable-features="));
+        assert!(
+            args.starts_with("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection ")
+        );
         assert!(args.contains(" --disable-gpu"));
         assert!(args.ends_with(" --proxy-server=socks5://127.0.0.1:1080"));
     }
 
     #[cfg(windows)]
     #[test]
+    fn own_media_controls_switch_off_chromiums() {
+        let args = browser_args(&Config::default()).expect("on by default");
+        assert_eq!(
+            args,
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn suspicious_proxy_values_are_dropped() {
         let mut cfg = Config::default();
+        cfg.options.system_media_controls = false;
         cfg.options.proxy = "http://x --remote-debugging-port=1".into();
         assert_eq!(browser_args(&cfg), None);
         cfg.options.proxy = "\"http://x\"".into();

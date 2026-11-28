@@ -4,6 +4,10 @@
 
 ### Changed
 
+- The page reports volume, shuffle, repeat, like and fullscreen changes as they happen (a
+  `MutationObserver` on the player bar and the video's `volumechange`), instead of being polled
+  every second. The API and the WebSocket feed see changes at once, and an idle app does less
+  work; a 30-second check remains as a safety net.
 - Renamed the project from `ai_youtube_music` to `perry`. The executable is now `perry.exe`.
 - Settings and WebView2 data now live in `%APPDATA%\perry` and `%LOCALAPPDATA%\perry`.
 - Split the crate into a library (`src/lib.rs`) and a binary (`src/main.rs`). The event loop is
@@ -23,6 +27,20 @@
 
 ### Added
 
+- Song covers are downloaded once and cached on disk (at most 200, least recently used removed
+  first). The tray menu now starts with the song playing and its cover (click it to show the
+  window), and the API serves the cover at `GET /api/v1/song/cover`.
+- OS media controls (`options.systemMediaControls`, on by default, also in the Options menu):
+  perry appears in the Windows volume flyout and lock screen (SMTC; MPRIS on Linux) with the
+  song, cover, play state and position, and its play/pause, next, previous and seek buttons
+  work. Chromium's own entry for the page is switched off, so the song is listed once.
+- config.json is watched while perry runs: hand edits are applied at once where possible (theme,
+  custom CSS, always on top, window title, start at login, link handler) and otherwise offer a
+  restart. perry's own saves and half-written files are recognised and skipped.
+- If the WebView2 profile is still locked after the start-up retries (`0x800700AA`, leftovers of
+  a force-closed perry), a dialog offers to close perry's own leftover WebView2 processes and
+  try again. Start-up failures are also shown in a dialog now, since release builds have no
+  console.
 - A menu bar like the original's: Plugins (a switch per plugin and the main sub-options),
   Options (auto-update, resume, theme, always on top, start at login, link handler, tray,
   advanced), View, Navigation and About. Changes that need a restart ask "Restart now / Later"
@@ -83,17 +101,18 @@
 - On first start, the old `ai_youtube_music` config and WebView2 folders are moved to the new
   `perry` folders, so settings and the Google sign-in carry over. An existing `perry` folder is
   never overwritten.
-- Unit tests for the API routes, window geometry and save debouncing, tray menu and tooltip,
-  single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
-  browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
-  real socket), the release check, the offline page and the `youtubemusic://` registry
-  entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings and the themes: 174 tests
+- Unit tests for the API routes (including queue, search, auth and the WebSocket, over a real
+  socket), window geometry and save debouncing, the tray menu and tooltip, single-instance
+  handoff, media keys, bridge messages, lyrics search (with fake LRCLib and YouTube Music
+  servers), browser switches, the release check, the offline page, the `youtubemusic://`
+  registry entries (against a scratch key), the filter-list engine, SponsorBlock, Discord and
+  the scrobbler (against fakes), the equalizer presets, the menu settings, the themes,
+  profile-lock recovery, config reloading, the media controls and the cover cache: 192 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 80 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 81 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
   highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
   mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is

@@ -207,6 +207,10 @@ pub struct Options {
     /// Turning it off removes the registration, if it points to this app.
     pub register_protocol: bool,
 
+    /// NEW IN THIS PORT: show the song in the OS media controls (Windows
+    /// volume flyout and lock screen, Linux MPRIS), see `media_session`.
+    pub system_media_controls: bool,
+
     /// Restart by itself after a menu change that needs one, instead of
     /// asking. (menu.ts `options.restartOnConfigChanges`)
     pub restart_on_config_changes: bool,
@@ -241,6 +245,7 @@ impl Default for Options {
             start_at_login: false,
             register_protocol: false,
             restart_on_config_changes: false,
+            system_media_controls: true,
             themes: Vec::new(),
             color_theme: crate::themes::ColorTheme::default(),
             extra: Map::new(),
@@ -907,18 +912,35 @@ impl Config {
     /// Write the config to disk. Written to a temp file and then renamed so
     /// a crash mid-write can never leave a half-written config.json.
     ///
+    /// # Returns
+    ///
+    /// The text written, so the app can tell its own saves from edits made
+    /// by hand (see `settings::compare`).
+    ///
     /// # Errors
     ///
     /// Returns the I/O error if the folder or file cannot be written.
-    pub fn save(&self) -> io::Result<()> {
+    pub fn save(&self) -> io::Result<String> {
         let path = Self::path();
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("json.tmp");
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(&tmp, json)?;
-        fs::rename(&tmp, &path)
+        fs::write(&tmp, &json)?;
+        fs::rename(&tmp, &path)?;
+        Ok(json)
+    }
+
+    /// Parse config.json text (used when the file changes while the app
+    /// runs). Unlike [`Config::load`], a bad file is only reported, never
+    /// renamed: it may just be half-saved by an editor.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json` error for invalid JSON or wrong types.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
     }
 
     /// Read `plugins.<name>` as a typed struct, using the struct's defaults

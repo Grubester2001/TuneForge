@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 174 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 192 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 80 tests for the injected scripts (src/*.js)
+npm test             # 81 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -132,8 +132,10 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
-| [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
+| [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
+| [src/covers.rs](src/covers.rs) | song-info's downloaded `image` | song covers, cached on disk |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
+| [src/media_session.rs](src/media_session.rs) | (Chromium's media session) | the entry in the OS media controls |
 | [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
 | [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
@@ -154,6 +156,10 @@ A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.r
 ## 3. Configuration
 
 File: `%APPDATA%\perry\config.json`, created on first exit.
+You can edit it while perry runs: saved changes are picked up within a second or
+two. Themes, custom CSS, always on top, the window title, start at login and the
+`youtubemusic://` handler apply at once. Anything else (plugins, proxy, tray, ...)
+asks whether to restart. A file that is not valid JSON yet is ignored until it is.
 It uses the same key names as the original. Example:
 
 ```json
@@ -234,6 +240,7 @@ CSS is applied after the scheme, so it can override it.
 | `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
 | `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (Windows only, see below) |
 | `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+| `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
 The first two are applied on every start of a **release** build, so they keep
 working if you move the exe. Debug builds (`cargo run`) leave them alone. The
@@ -496,12 +503,15 @@ includes the **queue** (`GET`/`POST`/`PATCH`/`DELETE /api/v1/queue`,
 `/queue/{index}`, `GET /queue/next`), **search** (`POST /api/v1/search`) and a
 **WebSocket** feed (`/api/v1/ws`) that pushes `VIDEO_CHANGED`,
 `PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED`
-and `SHUFFLE_CHANGED` as they happen.
+and `SHUFFLE_CHANGED` as they happen. New in perry: `GET /api/v1/song/cover` returns the
+current song's cover image (`204` until it has been downloaded); `imageSrc` in `/song` still
+has YouTube's URL.
 
 ```powershell
 curl.exe -X POST http://127.0.0.1:26538/api/v1/toggle-play
 curl.exe -X POST -H "Content-Type: application/json" -d '{\"seconds\":30}' http://127.0.0.1:26538/api/v1/seek-to
 curl.exe http://127.0.0.1:26538/api/v1/song
+curl.exe -o cover.jpg http://127.0.0.1:26538/api/v1/song/cover
 curl.exe http://127.0.0.1:26538/api/v1/queue/next
 ```
 
@@ -581,9 +591,12 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Updates come from this project's releases, not pear-desktop's. The offline page also
   retries when the connection comes back, and a crashed page offers Reload instead of Wait.
 - Media keys are on by default, since WebView2 does not reliably receive them.
-- Player state (volume/shuffle/repeat/like) is polled once a second and cached,
+- Player state (volume/shuffle/repeat/like) is pushed to Rust when it changes and cached,
   rather than fetched with request/response IPC round-trips.
-- Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
+- `imageSrc` keeps YouTube's full URL (the original strips the query string after an HTTP
+  HEAD check). Covers are downloaded once into `%LOCALAPPDATA%\perry\covers`
+  (`~/.cache/perry/covers` on Linux, at most 200, least recently used removed first), only
+  when the tray or the API is on.
 - Separate config file (see §3).
 
 **Not ported:** the other optional plugins (the downloader is
@@ -596,6 +609,8 @@ deliberately left out, as it goes against YouTube's terms), the visualizer's But
   actual level. YouTube Music maps one to the other with a curve
   (50 → 20), and the original API behaves the same way.
 - **Hard-killing the app** (Task Manager "End task" on a hung process) can
-  leave the WebView2 profile folder in a state where the next start fails with
-  `0x800700AA` ("resource in use"). Startup retries for 10 s. If it still fails,
-  delete `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).
+  leave WebView2 helper processes holding the profile folder, so the next start
+  fails with `0x800700AA` ("resource in use"). Startup retries for 10 s, then
+  offers to close those leftovers (only perry's own, recognised by their profile
+  folder) and try again. If even that fails, delete
+  `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).
