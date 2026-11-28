@@ -58,6 +58,7 @@ pub mod lyrics;
 pub mod media_keys;
 pub mod offline;
 pub mod player;
+pub mod profile_lock;
 pub mod protocol;
 pub mod scrobbler;
 pub mod session;

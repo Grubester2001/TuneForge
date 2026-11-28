@@ -59,6 +59,19 @@ pub fn create_with_retry(
     }
 }
 
+/// Whether `error` means WebView2's profile folder is still in use
+/// (`0x800700AA`), see `perry::profile_lock`.
+pub fn is_profile_in_use(error: &wry::Error) -> bool {
+    #[cfg(windows)]
+    {
+        if let wry::Error::WebView2Error(webview2_com::Error::WindowsError(e)) = error {
+            return perry::profile_lock::is_profile_in_use(e.code().0);
+        }
+    }
+    let _ = error;
+    false
+}
+
 /// A page script preceded by its settings as a JSON global:
 /// `window.<global> = {...};\n<script>`. serde_json output is always a safe
 /// JS literal, so settings cannot inject code.

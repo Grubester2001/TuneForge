@@ -60,6 +60,8 @@ secrecy = "0.10.3"
 md-5 = "0.11.0"
 # "Copy current URL" in the Navigation menu.
 arboard = { version = "3.7.0", default-features = false }
+# Find leftover WebView2 helpers holding the profile (src/profile_lock.rs).
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 # The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).

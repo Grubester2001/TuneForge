@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 174 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 177 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -596,6 +596,8 @@ deliberately left out, as it goes against YouTube's terms), the visualizer's But
   actual level. YouTube Music maps one to the other with a curve
   (50 → 20), and the original API behaves the same way.
 - **Hard-killing the app** (Task Manager "End task" on a hung process) can
-  leave the WebView2 profile folder in a state where the next start fails with
-  `0x800700AA` ("resource in use"). Startup retries for 10 s. If it still fails,
-  delete `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).
+  leave WebView2 helper processes holding the profile folder, so the next start
+  fails with `0x800700AA` ("resource in use"). Startup retries for 10 s, then
+  offers to close those leftovers (only perry's own, recognised by their profile
+  folder) and try again. If even that fails, delete
+  `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).

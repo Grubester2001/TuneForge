@@ -112,6 +112,8 @@ fn main() {
     // `{e:#}` prints the error with its whole `.context()` chain on one line.
     if let Err(e) = run() {
         eprintln!("[perry] {e:#}");
+        // Release builds have no console: say it in a dialog too.
+        dialogs::startup_failed(&format!("{e:#}"));
         std::process::exit(1);
     }
 }
@@ -153,9 +155,25 @@ fn run() -> anyhow::Result<()> {
         .unwrap_or_else(|| ".".into())
         .join(config::APP_DIR_NAME)
         .join("webview");
-    let mut web_context = WebContext::new(Some(data_dir));
-    let webview = webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
-        .context("cannot create the web view. Is the WebView2 Runtime installed?")?;
+    let mut web_context = WebContext::new(Some(data_dir.clone()));
+    let webview = match webview::create_with_retry(&window, &cfg, &proxy, &mut web_context) {
+        Ok(webview) => webview,
+        // Leftover helpers of a killed perry still hold the profile: offer
+        // to close them (only perry's own) and try once more.
+        Err(e) if webview::is_profile_in_use(&e) => {
+            if !dialogs::profile_in_use() {
+                return Ok(());
+            }
+            let closed = perry::profile_lock::close_stale_helpers(&data_dir);
+            eprintln!("[webview] closed {closed} leftover WebView2 process(es)");
+            webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
+                .context("the web view profile is still in use")?
+        }
+        Err(e) => {
+            return Err(e)
+                .context("cannot create the web view. Is the WebView2 Runtime installed?");
+        }
+    };
     webview::restore_zoom(&webview, &cfg);
 
     // Menu bar and colour scheme (the window frame follows the scheme).
