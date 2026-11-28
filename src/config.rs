@@ -709,6 +709,104 @@ impl Default for ListenBrainzConfig {
     }
 }
 
+/// `plugins.equalizer` — see src/audio.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/equalizer/index.ts):
+/// `{ enabled: false, filters: [], presets: { "bass-booster": false } }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqualizerConfig {
+    /// Apply the filters.
+    pub enabled: bool,
+    /// Your own filters, applied in order.
+    pub filters: Vec<FilterConfig>,
+    /// Built-in presets by name, `true` = on. Known: `"bass-booster"`.
+    pub presets: Map<String, Value>,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One Web Audio `BiquadFilterNode`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilterConfig {
+    /// `"lowshelf"`, `"highshelf"`, `"peaking"`, `"lowpass"`, `"highpass"`,
+    /// `"bandpass"`, `"notch"` or `"allpass"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Frequency in Hz.
+    pub frequency: f64,
+    /// Quality factor (how narrow the band is).
+    #[serde(rename = "Q")]
+    pub q: f64,
+    /// Boost (positive) or cut (negative) in dB.
+    pub gain: f64,
+}
+
+impl Default for EqualizerConfig {
+    fn default() -> Self {
+        let mut presets = Map::new();
+        presets.insert("bass-booster".into(), Value::Bool(false));
+        Self {
+            enabled: false,
+            filters: Vec::new(),
+            presets,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl EqualizerConfig {
+    /// `filters` followed by the filters of every preset that is on (port
+    /// of the original's `filtersToApply`). Unknown presets are ignored.
+    pub fn active_filters(&self) -> Vec<FilterConfig> {
+        let presets = self
+            .presets
+            .iter()
+            .filter(|(_, on)| on.as_bool() == Some(true))
+            .filter_map(|(name, _)| match name.as_str() {
+                "bass-booster" => Some(FilterConfig {
+                    kind: "lowshelf".into(),
+                    frequency: 80.0,
+                    q: 100.0,
+                    gain: 12.0,
+                }),
+                _ => None,
+            });
+        self.filters.iter().cloned().chain(presets).collect()
+    }
+}
+
+/// `plugins.visualizer` — see src/visualizer.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/visualizer/index.ts): `{ enabled: false,
+/// type: "butterchurn", butterchurn: {...}, vudio: {...}, wave: {...} }`
+///
+/// DIFFERENCE: `type` defaults to `"vudio"` (bars), because the Butterchurn
+/// library is not included. The per-type sub-settings are kept but unused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerConfig {
+    /// Draw the visualizer over the player.
+    pub enabled: bool,
+    /// `"vudio"` (bars) or `"wave"`; `"butterchurn"` draws bars.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for VisualizerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: "vudio".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
 /// `plugins.video-toggle` — see src/video_toggle.js.
 ///
 /// ORIGINAL DEFAULTS (dist/main/video-toggle-*.js):
@@ -1058,5 +1156,20 @@ mod tests {
         let first = api.secret.clone();
         assert!(!api.ensure_secret().unwrap());
         assert_eq!(api.secret, first);
+    }
+
+    #[test]
+    fn equalizer_presets_expand_after_own_filters() {
+        let src = r#"{ "plugins": { "equalizer": { "enabled": true,
+            "filters": [ { "type": "peaking", "frequency": 1000, "Q": 1, "gain": -3 } ],
+            "presets": { "bass-booster": true, "unknown": true } } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let eq: EqualizerConfig = cfg.plugin("equalizer");
+        let active = eq.active_filters();
+        let kinds: Vec<&str> = active.iter().map(|f| f.kind.as_str()).collect();
+        assert_eq!(kinds, ["peaking", "lowshelf"]);
+        assert!(EqualizerConfig::default().active_filters().is_empty());
+        let back = serde_json::to_value(&eq).unwrap();
+        assert_eq!(back["filters"][0]["Q"], 1.0);
     }
 }

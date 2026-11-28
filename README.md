@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 161 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 162 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 73 tests for the injected scripts (src/*.js)
+npm test             # 80 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -125,6 +125,8 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/lyrics.rs](src/lyrics.rs) | synced-lyrics (search) | LRCLib search, artist matching, LRC parsing |
 | [src/synced_lyrics.js](src/synced_lyrics.js) | synced-lyrics (display) | lyrics tab, current-line highlight, click-to-seek |
 | [src/video_toggle.js](src/video_toggle.js) | video-toggle plugin | Song/Video switch over the player |
+| [src/audio.js](src/audio.js) | equalizer plugin, renderer audio graph | Web Audio graph and equalizer filters |
+| [src/visualizer.js](src/visualizer.js) | visualizer plugin | bars / wave drawn over the player |
 | [src/bridge.rs](src/bridge.rs) | `peard:*` channels | the JS → Rust message types |
 | [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
@@ -427,6 +429,29 @@ Differences: no built-in API key; approval in your normal browser instead of a
 pop-up window; scrobbles carry the time the song *started* (the original sent
 "now"); ListenBrainz sees the client as perry.
 
+### Equalizer and visualizer (`plugins.equalizer`, `plugins.visualizer`)
+
+Both are off by default, as in the original, and share one Web Audio graph
+([src/audio.js](src/audio.js)): the player's sound goes through the equalizer's
+filters, then to the speakers, and the visualizer reads a copy.
+
+```json
+"equalizer":  { "enabled": true, "presets": { "bass-booster": true },
+                "filters": [ { "type": "peaking", "frequency": 1000, "Q": 1, "gain": -3 } ] },
+"visualizer": { "enabled": true, "type": "vudio" }
+```
+
+* **Equalizer:** `filters` are Web Audio biquad filters (`type`: `lowshelf`,
+  `highshelf`, `peaking`, `lowpass`, `highpass`, `bandpass`, `notch`, `allpass`;
+  `frequency` in Hz, `Q`, `gain` in dB), applied in order. The `bass-booster`
+  preset adds +12 dB below 80 Hz. Unlike the original, the filters are chained,
+  so the song is not also played unfiltered next to them.
+* **Visualizer** ([src/visualizer.js](src/visualizer.js)): drawn over the
+  player. `"vudio"` draws frequency bars and `"wave"` draws the waveform. The
+  original's third type, `"butterchurn"` (Milkdrop presets), needs a large
+  WebGL library that is not included, so it draws bars. Drawing pauses while
+  the music is paused or the window is hidden.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -504,7 +529,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -527,8 +552,8 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (downloader, equalizer,
-visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
+**Not ported:** the other optional plugins (in-app menu, themes, ...; the downloader is
+deliberately left out, as it goes against YouTube's terms), the visualizer's Butterchurn type, the API's HTTPS option and translations
 (English only).
 
 ### Known quirks

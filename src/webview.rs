@@ -5,8 +5,8 @@
 
 use crate::UserEvent;
 use perry::config::{
-    self, AdblockConfig, Config, PreciseVolumeConfig, SponsorBlockConfig, SyncedLyricsConfig,
-    VideoToggleConfig,
+    self, AdblockConfig, Config, EqualizerConfig, PreciseVolumeConfig, SponsorBlockConfig,
+    SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -142,6 +142,30 @@ fn build(
             "__ytmVideoToggleConfig",
             &settings,
             include_str!("video_toggle.js"),
+        ));
+    }
+
+    // The audio graph (equalizer) and the visualizer that reads it. The
+    // graph is only injected when one of them needs it.
+    let equalizer: EqualizerConfig = cfg.plugin("equalizer");
+    let visualizer: VisualizerConfig = cfg.plugin("visualizer");
+    if equalizer.enabled || visualizer.enabled {
+        let filters = if equalizer.enabled {
+            equalizer.active_filters()
+        } else {
+            Vec::new()
+        };
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmEqualizerConfig",
+            &json!({ "filters": filters }),
+            include_str!("audio.js"),
+        ));
+    }
+    if visualizer.enabled {
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmVisualizerConfig",
+            &json!({ "type": visualizer.kind }),
+            include_str!("visualizer.js"),
         ));
     }
 

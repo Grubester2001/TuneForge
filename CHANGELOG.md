@@ -23,6 +23,9 @@
 
 ### Added
 
+- Equalizer (`plugins.equalizer`: `filters`, `presets.bass-booster`) and visualizer
+  (`plugins.visualizer`: `"vudio"` bars or `"wave"`) on a shared Web Audio graph. Filters are
+  chained rather than mixed with the unfiltered sound; Butterchurn is not included.
 - Synced lyrics: YouTube Music's own lyrics as a second provider, used when LRCLib has none
   (or only plain text). The requests go straight to `music.youtube.com`, anonymously, not
   through the original's third-party proxy.
@@ -78,11 +81,11 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) and YouTube Music lyrics: 161 tests in total, up from 32.
+  Last.fm) YouTube Music lyrics and the equalizer presets: 162 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 73 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 80 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
   highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
   mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is
