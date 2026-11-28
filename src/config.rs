@@ -350,33 +350,53 @@ impl Default for ShortcutsConfig {
 /// ORIGINAL DEFAULTS (dist/main/do-not-track-*.js):
 /// `{ enabled: false, cache: true, blocker: "In player", additionalBlockLists: [], disableDefaultLists: false }`
 ///
-/// Only `blocker: "In player"` is implemented. `"With blocklists"` (network
-/// filtering with the Ghostery engine) is not; asking for it logs a warning
-/// and falls back to "In player". `cache`, `additionalBlockLists` and
-/// `disableDefaultLists` only applied to that mode, so they are ignored (but
-/// kept in the file).
+/// Two modes, same strings as the original:
+/// * [`BLOCKER_IN_PLAYER`]: remove ads from YouTube's player data (src/adblock.js).
+/// * [`BLOCKER_WITH_BLOCKLISTS`]: also block ad and tracker requests with
+///   uBlock Origin-style filter lists (src/blocklist.rs). `cache`,
+///   `additionalBlockLists` and `disableDefaultLists` apply to this mode.
+///   An unknown value logs a warning and means "In player".
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AdblockConfig {
-    /// Inject the ad-stripping script.
+    /// Turn ad blocking on.
     pub enabled: bool,
-    /// Blocking mode; only [`BLOCKER_IN_PLAYER`] is implemented.
+    /// Blocking mode: [`BLOCKER_IN_PLAYER`] or [`BLOCKER_WITH_BLOCKLISTS`].
     pub blocker: String,
+    /// Keep the built filter engine on disk so the next start is instant.
+    pub cache: bool,
+    /// Extra filter list URLs, on top of (or instead of) the default lists.
+    pub additional_block_lists: Vec<String>,
+    /// Use only `additionalBlockLists`.
+    pub disable_default_lists: bool,
     /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// The value of `blocker` for the implemented mode (string from the original).
+/// The value of `blocker` for the player-data mode (string from the original).
 pub const BLOCKER_IN_PLAYER: &str = "In player";
+
+/// The value of `blocker` for the filter-list mode (string from the original).
+pub const BLOCKER_WITH_BLOCKLISTS: &str = "With blocklists";
 
 impl Default for AdblockConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             blocker: BLOCKER_IN_PLAYER.into(),
+            cache: true,
+            additional_block_lists: Vec::new(),
+            disable_default_lists: false,
             extra: Map::new(),
         }
+    }
+}
+
+impl AdblockConfig {
+    /// Whether filter lists are in use (the mode is "With blocklists").
+    pub fn uses_blocklists(&self) -> bool {
+        self.enabled && self.blocker == BLOCKER_WITH_BLOCKLISTS
     }
 }
 

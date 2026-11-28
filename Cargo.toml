@@ -51,6 +51,10 @@ auto-launch = "0.6.0"
 open = "5.4.5"
 # Compare release versions for the update check.
 semver = "1.0.28"
+# Network filtering for the ad blocker's "With blocklists" mode (Brave's engine,
+# replacing Ghostery's). Without `single-thread`, so the engine can be built
+# on a background thread and shared with the UI thread.
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 
 [target.'cfg(windows)'.dependencies]
 # The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).

@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 121 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 128 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -295,19 +295,37 @@ Off by default, as in the original. To turn it on, set
 `"do-not-track": { "enabled": true }` and restart. The plugin was called
 `adblocker` before v3.12.0.
 
-The original has two modes. This port implements the default one, **"In player"**
-([src/adblock.js](src/adblock.js), ported from `dist/preload/preload.cjs`).
-YouTube describes ads *inside* the player's JSON data (`playerAds`,
-`adPlacements`, `adSlots`). The script runs before YouTube's own code and
-removes those fields wherever that JSON enters the page (`JSON.parse`,
-`Response.json()`, `window.ytInitialPlayerResponse`), so the player never
-schedules the ads.
+Two modes, as in the original (`"blocker"`):
 
-The other mode, **"With blocklists"** (Ghostery's engine filtering network
-requests against EasyList-style lists), is not ported. Selecting it logs a
-warning and falls back to "In player". A Rust version is possible using
-WebView2's `WebResourceRequested` event (via the `webview2-com` crate)
-together with Brave's `adblock` crate.
+**"In player"** (default; [src/adblock.js](src/adblock.js), ported from
+`dist/preload/preload.cjs`). YouTube describes ads *inside* the player's JSON
+data (`playerAds`, `adPlacements`, `adSlots`). The script runs before YouTube's
+own code and removes those fields wherever that JSON enters the page
+(`JSON.parse`, `Response.json()`, `window.ytInitialPlayerResponse`), so the
+player never schedules the ads.
+
+**"With blocklists"** ([src/blocklist.rs](src/blocklist.rs)) additionally
+blocks ad and tracker requests (`doubleclick.net`, `pagead`, ...) using the same
+uBlock Origin-style filter lists as the original. It uses Brave's `adblock`
+engine instead of Ghostery's, through WebView2's request events (Windows only for now).
+
+```json
+"do-not-track": { "enabled": true, "blocker": "With blocklists",
+                  "cache": true, "additionalBlockLists": [], "disableDefaultLists": false }
+```
+
+| Setting | Meaning |
+|---|---|
+| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin`; later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
+| `additionalBlockLists` | extra list URLs. As in the original, the cache is not used when there are any |
+| `disableDefaultLists` | use only `additionalBlockLists` |
+
+Differences: the default lists come from the same index as the original
+([tb.json](https://raw.githubusercontent.com/organization/tb-list/refs/heads/main/tb.json)).
+The lists' scriptlets (`##+js(...)`) are not run. "In player" pruning runs in
+this mode too, and covers the YouTube ones. Only page-specific element-hiding
+rules are applied. On the very first start, requests made before the lists
+finish downloading are not filtered.
 
 ### The API (`plugins.api-server`)
 
@@ -385,7 +403,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 `youtubemusic://` commands (including the queue ones) and registration, start at login,
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
-the ad blocker's "In player" mode, zoom shortcuts (now also remembered across restarts),
+both ad blocker modes, zoom shortcuts (now also remembered across restarts),
 mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
@@ -409,7 +427,7 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the ad blocker's "With blocklists" mode, the other optional plugins (Discord Rich Presence,
+**Not ported:** the other optional plugins (Discord Rich Presence,
 downloader, SponsorBlock, Last.fm scrobbler, equalizer,
 visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
 (English only).

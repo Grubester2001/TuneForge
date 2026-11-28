@@ -26,7 +26,7 @@
 //! | `tray.ts`                                       | [`tray`]                        |
 //! | "shortcuts" plugin (media keys)                 | [`media_keys`]                  |
 //! | "api-server" plugin (REST API)                  | [`api_server`]                  |
-//! | "do-not-track" (ad blocker), "In player" mode   | `adblock.js`                    |
+//! | "do-not-track" (ad blocker)                     | `adblock.js` + [`blocklist`]    |
 //! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
 //! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
@@ -43,6 +43,7 @@
 //! package, `main.rs` is the `if __name__ == "__main__":` script.
 
 pub mod api_server;
+pub mod blocklist;
 pub mod bridge;
 pub mod config;
 pub mod http;

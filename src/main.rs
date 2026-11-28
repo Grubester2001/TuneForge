@@ -17,7 +17,10 @@ mod webview;
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
-use perry::config::{self, ApiServerConfig, Config, ShortcutsConfig, SyncedLyricsConfig};
+use perry::blocklist::{self, HttpFetcher, LoadOptions};
+use perry::config::{
+    self, AdblockConfig, ApiServerConfig, Config, ShortcutsConfig, SyncedLyricsConfig,
+};
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::MediaKeys;
 use perry::player::PlayerCommand;
@@ -83,6 +86,8 @@ pub enum UserEvent {
     PageFailed(webview::PageFailure),
     /// "Disable updates" was chosen in the update dialog.
     DisableAutoUpdates,
+    /// The ad blocker's filter engine finished loading.
+    BlocklistReady,
 }
 
 fn main() {
@@ -135,6 +140,7 @@ fn run() -> anyhow::Result<()> {
     if let Err(e) = webview::watch_failures(&webview, &proxy) {
         eprintln!("[webview] cannot watch for load failures and crashes: {e}");
     }
+    let blocklist = start_blocklist(&cfg, &webview, &proxy);
 
     // Original: `win.once("ready-to-show", () => appVisible && win.show())`.
     if cfg.options.app_visible {
@@ -179,10 +185,61 @@ fn run() -> anyhow::Result<()> {
         lyrics_cache: LyricsCache::default(),
         page_requests: PageRequests::default(),
         last_failure_prompt: None,
+        blocklist,
         proxy,
     };
     // `move` hands `app` to the closure, which the loop calls once per event.
     event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
+}
+
+/// In the ad blocker's "With blocklists" mode: hook request blocking into
+/// the web view now, and build the filter engine on a background thread
+/// (downloading the lists takes a few seconds; the cache makes it instant).
+/// Returns the engine slot, or `None` in the other modes.
+fn start_blocklist(
+    cfg: &Config,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<webview::SharedBlocklist> {
+    let adblock: AdblockConfig = cfg.plugin("do-not-track");
+    if !adblock.uses_blocklists() {
+        return None;
+    }
+    let slot = webview::SharedBlocklist::default();
+    if let Err(e) = webview::block_requests(webview, slot.clone()) {
+        eprintln!("[adblock] cannot hook request blocking: {e}");
+        return None;
+    }
+    let opts = LoadOptions {
+        index_url: blocklist::DEFAULT_LISTS_INDEX.to_owned(),
+        additional: adblock.additional_block_lists,
+        disable_defaults: adblock.disable_default_lists,
+        // Same file name as the original's cache.
+        cache_file: adblock.cache.then(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(|| ".".into())
+                .join(config::APP_DIR_NAME)
+                .join("tb-engine.bin")
+        }),
+    };
+    let (filled, proxy) = (slot.clone(), proxy.clone());
+    let spawned = std::thread::Builder::new()
+        .name("blocklist".into())
+        .spawn(move || {
+            let started = Instant::now();
+            match blocklist::load(&HttpFetcher, &opts) {
+                Ok(engine) => {
+                    eprintln!("[adblock] filter lists ready in {:.1?}", started.elapsed());
+                    let _ = filled.set(engine);
+                    let _ = proxy.send_event(UserEvent::BlocklistReady);
+                }
+                Err(e) => eprintln!("[adblock] filter lists not loaded, nothing is blocked: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[adblock] could not start loading the filter lists: {e}");
+    }
+    Some(slot)
 }
 
 /// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
@@ -322,6 +379,8 @@ struct App {
     page_requests: PageRequests,
     /// When the crash/hang dialog was last closed (see [`App::on_page_failed`]).
     last_failure_prompt: Option<Instant>,
+    /// The ad blocker's filter engine ("With blocklists" mode only).
+    blocklist: Option<webview::SharedBlocklist>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -382,6 +441,7 @@ impl App {
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
             UserEvent::LoadFailed(status) => self.show_offline_page(status),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
+            UserEvent::BlocklistReady => self.apply_hiding_css(),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -448,6 +508,15 @@ impl App {
             TrayAction::Show => self.show_window(),
             TrayAction::Restart => self.relaunch(control_flow),
             TrayAction::Quit => self.quit(control_flow),
+        }
+    }
+
+    /// Put the filter lists' element-hiding rules for YouTube Music into the
+    /// page (after a page load, and once the lists are ready).
+    fn apply_hiding_css(&self) {
+        let engine = self.blocklist.as_ref().and_then(|slot| slot.get());
+        if let Some(css) = engine.and_then(|b| b.hiding_css(config::DEFAULT_URL)) {
+            webview::apply_hiding_css(&self.webview, &css);
         }
     }
 
@@ -522,6 +591,7 @@ impl App {
                 self.page_requests.resolve(id, data);
             }
             BridgeOutcome::PageReady => {
+                self.apply_hiding_css();
                 // A reloaded page cannot answer what the old one was asked.
                 self.page_requests.cancel_all();
                 let cached = self

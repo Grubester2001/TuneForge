@@ -23,6 +23,10 @@
 
 ### Added
 
+- Ad blocker "With blocklists" mode: blocks ad and tracker requests with the original's
+  uBlock Origin-style filter lists (Brave's `adblock` engine via WebView2's request events),
+  honouring `cache`, `additionalBlockLists` and `disableDefaultLists`. The engine is cached in
+  `tb-engine.bin` and rebuilt weekly. "In player" pruning runs in this mode too.
 - `options.startAtLogin` (the original's key): start perry when you sign in.
 - `options.registerProtocol` (new, off by default): register perry as the `youtubemusic://`
   handler for the current user on Windows; turning it off removes only perry's own registration.
@@ -54,7 +58,7 @@
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
-  entries (against a scratch key): 121 tests in total, up from 32.
+  entries (against a scratch key) and the filter-list engine: 128 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
