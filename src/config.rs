@@ -580,6 +580,114 @@ impl Default for DiscordConfig {
     }
 }
 
+/// `plugins.scrobbler` — Last.fm and ListenBrainz, see src/scrobbler.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/scrobbler/index.ts):
+/// `{ enabled: false, scrobbleOtherMedia: true, alternativeTitles: true,
+///    alternativeArtist: true, scrobblers: { lastfm: { enabled: false, token, sessionKey,
+///    apiRoot, apiKey, secret }, listenbrainz: { enabled: false, token, apiRoot } } }`
+///
+/// DIFFERENCE: the Last.fm API key and secret are **not** stored here (the
+/// original ships its author's). They come from `LASTFM_API_KEY` and
+/// `LASTFM_SECRET` in a `.env` file; see `scrobbler::Credentials`. Any
+/// `apiKey`/`secret` left in the file are ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScrobblerConfig {
+    /// Scrobble at all.
+    pub enabled: bool,
+    /// Also scrobble podcasts and other videos, not only songs and music videos.
+    pub scrobble_other_media: bool,
+    /// Use YouTube's alternative title when it has one (e.g. the original script).
+    pub alternative_titles: bool,
+    /// Use the first YouTube tag as the artist when there is one.
+    pub alternative_artist: bool,
+    /// The services.
+    pub scrobblers: Scrobblers,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ScrobblerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scrobble_other_media: true,
+            alternative_titles: true,
+            alternative_artist: true,
+            scrobblers: Scrobblers::default(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.scrobbler.scrobblers`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scrobblers {
+    /// Last.fm.
+    pub lastfm: LastFmConfig,
+    /// ListenBrainz.
+    pub listenbrainz: ListenBrainzConfig,
+}
+
+/// `plugins.scrobbler.scrobblers.lastfm`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LastFmConfig {
+    /// Scrobble to Last.fm.
+    pub enabled: bool,
+    /// The session key Last.fm gives after you approve the app. Written by
+    /// the app; delete it to sign in again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    /// Last.fm API address.
+    pub api_root: String,
+    /// Other keys (the original's `token`, `apiKey`, `secret`), preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for LastFmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            session_key: None,
+            api_root: "https://ws.audioscrobbler.com/2.0/".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.scrobbler.scrobblers.listenbrainz`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ListenBrainzConfig {
+    /// Submit listens to ListenBrainz.
+    pub enabled: bool,
+    /// Your ListenBrainz user token (as in the original). `LISTENBRAINZ_TOKEN`
+    /// in `.env` takes precedence and keeps it out of this file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// ListenBrainz API address.
+    pub api_root: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ListenBrainzConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            token: None,
+            api_root: "https://api.listenbrainz.org/1/".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
 /// `plugins.video-toggle` — see src/video_toggle.js.
 ///
 /// ORIGINAL DEFAULTS (dist/main/video-toggle-*.js):

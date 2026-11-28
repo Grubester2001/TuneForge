@@ -23,6 +23,11 @@
 
 ### Added
 
+- Scrobbler plugin (`plugins.scrobbler`, the original's keys and timing): Last.fm and
+  ListenBrainz "now playing" and scrobbles. The Last.fm API key and secret are read from
+  `.env` (`LASTFM_API_KEY`, `LASTFM_SECRET`, see `.env.example`) instead of being built in;
+  approval happens in the browser and the session key is saved in config.json.
+  `LISTENBRAINZ_TOKEN` can also come from `.env`. Secrets are held in `secrecy` types.
 - Discord Rich Presence (`plugins.discord`, the original's keys and defaults, plus `clientId`):
   "Listening to" with title, artist, album art, progress and a "Play on YouTube Music" button,
   over Discord's local IPC. Auto-reconnects every 5 s, throttles progress to every 15 s, and
@@ -65,7 +70,8 @@
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
-  entries (against a scratch key) the filter-list engine, SponsorBlock and Discord (against a fake Discord): 140 tests in total, up from 32.
+  entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
+  Last.fm): 151 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.

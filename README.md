@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 140 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 151 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -369,6 +369,39 @@ itself, and reconnects if Discord is started later.
 (a named pipe on Windows, a socket on Linux). Song, pause and seek changes are
 sent at once. Progress is sent at most every 15 s, as in the original.
 
+### Scrobbling to Last.fm / ListenBrainz (`plugins.scrobbler`)
+
+Adds what you listen to to your Last.fm and/or ListenBrainz history. As in
+the original, a song counts once half of it has played (at most 4 minutes),
+and the current song shows as "now playing". Off by default.
+
+```json
+"scrobbler": { "enabled": true, "scrobbleOtherMedia": true,
+               "alternativeTitles": true, "alternativeArtist": true,
+               "scrobblers": { "lastfm": { "enabled": true },
+                               "listenbrainz": { "enabled": false } } }
+```
+
+**Last.fm** needs an API account of your own, because the API key is not built
+into perry:
+
+1. Create one at <https://www.last.fm/api/account/create> (the callback URL can
+   stay empty).
+2. Copy [.env.example](.env.example) to `.env` and fill in `LASTFM_API_KEY` and
+   `LASTFM_SECRET`. perry looks for `.env` next to `perry.exe`, then in
+   `%APPDATA%\perry\`, then in the current folder. `.env` is git-ignored.
+3. Start perry. Last.fm's approval page opens in your browser. Approve it, and
+   perry saves the resulting session key in config.json (`sessionKey`).
+   Delete that key to sign in again.
+
+**ListenBrainz** needs your user token from <https://listenbrainz.org/settings/>,
+either as `LISTENBRAINZ_TOKEN` in `.env` (preferred) or as `token` in config.json
+(as in the original).
+
+Differences: no built-in API key; approval in your normal browser instead of a
+pop-up window; scrobbles carry the time the song *started* (the original sent
+"now"); ListenBrainz sees the client as perry.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -446,7 +479,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle, SponsorBlock and Discord Rich Presence.
+mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -469,7 +502,7 @@ mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle, SponsorBl
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (downloader, Last.fm scrobbler, equalizer,
+**Not ported:** the other optional plugins (downloader, equalizer,
 visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
 (English only).
 

@@ -32,6 +32,7 @@
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
 //! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
 //! | "discord" plugin (Rich Presence)                | [`discord`]                     |
+//! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -56,6 +57,7 @@ pub mod media_keys;
 pub mod offline;
 pub mod player;
 pub mod protocol;
+pub mod scrobbler;
 pub mod session;
 pub mod song_info;
 pub mod sponsorblock;

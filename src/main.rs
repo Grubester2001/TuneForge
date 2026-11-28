@@ -19,13 +19,14 @@ use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, ShortcutsConfig,
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, ScrobblerConfig, ShortcutsConfig,
     SponsorBlockConfig, SyncedLyricsConfig,
 };
 use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::MediaKeys;
 use perry::player::PlayerCommand;
+use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
 use perry::song_info::SongInfo;
 use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
@@ -91,6 +92,9 @@ pub enum UserEvent {
     DisableAutoUpdates,
     /// The ad blocker's filter engine finished loading.
     BlocklistReady,
+    /// Last.fm approved the app (`Some(session key)`) or rejected the saved
+    /// session (`None`): update config.json.
+    LastFmSession(Option<String>),
     /// A SponsorBlock lookup finished (see [`App::start_sponsorblock_fetch`]).
     SegmentsReady {
         /// The video the lookup was for.
@@ -128,6 +132,8 @@ fn run() -> anyhow::Result<()> {
     // Before anything creates the new folders: carry over settings and the
     // login from the old "ai_youtube_music" folders, once.
     config::migrate_legacy_dirs();
+    // API keys for the scrobbler (see `scrobbler::load_env_files`).
+    scrobbler::load_env_files();
     let mut cfg = Config::load();
 
     // ---- 2. Event loop + routing of OS callbacks into it ---------------------
@@ -185,6 +191,7 @@ fn run() -> anyhow::Result<()> {
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
+        scrobbler: start_scrobbler(&cfg, &proxy),
         segments: None,
         window,
         webview,
@@ -264,6 +271,59 @@ fn start_discord(cfg: &Config) -> Option<Presence> {
     }
     Presence::start(discord)
         .map_err(|e| eprintln!("[discord] could not start: {e}"))
+        .ok()
+}
+
+/// Start scrobbling if the plugin is on and at least one service can be used.
+fn start_scrobbler(cfg: &Config, proxy: &EventLoopProxy<UserEvent>) -> Option<Scrobbler> {
+    let settings: ScrobblerConfig = cfg.plugin("scrobbler");
+    if !settings.enabled {
+        return None;
+    }
+    let lastfm = settings
+        .scrobblers
+        .lastfm
+        .enabled
+        .then(scrobbler::Credentials::from_env)
+        .flatten();
+    if settings.scrobblers.lastfm.enabled && lastfm.is_none() {
+        eprintln!(
+            "[scrobbler] Last.fm is enabled but LASTFM_API_KEY / LASTFM_SECRET are not set \
+             (see .env.example); Last.fm is off"
+        );
+    }
+    let listenbrainz = settings
+        .scrobblers
+        .listenbrainz
+        .enabled
+        .then(|| {
+            scrobbler::listenbrainz_token_from_env().or_else(|| {
+                let token = settings.scrobblers.listenbrainz.token.clone()?;
+                Some(token.into())
+            })
+        })
+        .flatten();
+    if lastfm.is_none() && listenbrainz.is_none() {
+        return None;
+    }
+    let lastfm_session = settings
+        .scrobblers
+        .lastfm
+        .session_key
+        .clone()
+        .map(Into::into);
+    let proxy = proxy.clone();
+    let setup = scrobbler::Setup {
+        cfg: settings,
+        lastfm,
+        lastfm_session,
+        listenbrainz_token: listenbrainz,
+        on_session: Box::new(move |session| {
+            let _ = proxy.send_event(UserEvent::LastFmSession(session));
+        }),
+    };
+    Scrobbler::start(setup)
+        .map_err(|e| eprintln!("[scrobbler] could not start: {e}"))
         .ok()
 }
 
@@ -402,6 +462,8 @@ struct App {
     sponsorblock_cfg: SponsorBlockConfig,
     /// Discord Rich Presence, when the plugin is on.
     discord: Option<Presence>,
+    /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
+    scrobbler: Option<Scrobbler>,
     /// The current song's SponsorBlock segments, once looked up, so a page
     /// reload can get them again.
     segments: Option<(String, Vec<Segment>)>,
@@ -473,6 +535,12 @@ impl App {
             UserEvent::LoadFailed(status) => self.show_offline_page(status),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::LastFmSession(session) => {
+                let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
+                settings.scrobblers.lastfm.session_key = session;
+                self.cfg.set_plugin("scrobbler", &settings);
+                self.saver.request_save();
+            }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
@@ -671,10 +739,12 @@ impl App {
             BridgeOutcome::TrayChanged => {
                 self.update_tray();
                 self.update_presence();
+                self.update_scrobbler();
             }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
                 self.update_presence();
+                self.update_scrobbler();
                 if self.lyrics_cfg.enabled {
                     self.start_lyrics_search(&song);
                 }
@@ -736,6 +806,13 @@ impl App {
             is_playing: false,
             position,
         });
+    }
+
+    /// Tell the scrobbler about a song change or play/pause.
+    fn update_scrobbler(&self) {
+        if let (Some(scrobbler), Some(song)) = (&self.scrobbler, &self.now_playing.read().song) {
+            scrobbler.update(song);
+        }
     }
 
     /// Tell Discord what is playing (it decides itself how often to update).
