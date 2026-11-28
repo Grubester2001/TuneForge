@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 151 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 154 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 65 tests for the injected scripts (src/*.js)
+npm test             # 73 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -121,7 +121,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/session.rs](src/session.rs) | `song-info.ts` listeners | what each page message changes; the lyrics cache |
 | [src/bridge.js](src/bridge.js) | renderer bundle | how the page is driven and observed |
 | [src/adblock.js](src/adblock.js) | do-not-track plugin | removing ads from the player data |
-| [src/scroll_volume.js](src/scroll_volume.js) | precise-volume plugin | mouse-wheel volume + "NN%" overlay |
+| [src/scroll_volume.js](src/scroll_volume.js) | precise-volume plugin | wheel and arrow-key volume, "NN%" overlay, saved volume |
 | [src/lyrics.rs](src/lyrics.rs) | synced-lyrics (search) | LRCLib search, artist matching, LRC parsing |
 | [src/synced_lyrics.js](src/synced_lyrics.js) | synced-lyrics (display) | lyrics tab, current-line highlight, click-to-seek |
 | [src/video_toggle.js](src/video_toggle.js) | video-toggle plugin | Song/Video switch over the player |
@@ -131,7 +131,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
-| [src/media_keys.rs](src/media_keys.rs) | shortcuts plugin | global media keys |
+| [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
 | [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
 | [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
@@ -267,27 +267,44 @@ switch hides itself.
 Fixed compared to the original: playing an audio-only track no longer silently
 switches your saved choice to "Song".
 
-### Mouse-wheel volume (`plugins.precise-volume`)
+### Precise volume (`plugins.precise-volume`)
 
-Scroll over the **video / album art** or the **player bar** at the bottom to
-change the volume. A large "NN%" appears for 2 seconds. Each notch changes the
-volume by `steps` percent (default 1, range 1–100):
+Change the volume in exact steps:
+
+* **mouse wheel** over the video / album art or the player bar at the bottom;
+* **Arrow Up / Arrow Down** while the window has focus (not while typing or
+  searching);
+* optional **system-wide shortcuts**, which work even while perry is hidden.
+
+A large "NN%" appears for 2 seconds. The volume you set is **remembered** and
+restored on the next start.
 
 ```json
 {
   "plugins": {
-    "precise-volume": { "enabled": true, "steps": 5 }
+    "precise-volume": { "enabled": true, "steps": 5, "arrowsShortcut": true,
+                        "globalShortcuts": { "volumeUp": "CommandOrControl+Shift+Up",
+                                             "volumeDown": "CommandOrControl+Shift+Down" } }
   }
 }
 ```
+
+| Setting | Meaning |
+|---|---|
+| `steps` | percent per notch or key press (default 1, range 1–100) |
+| `arrowsShortcut` | Arrow Up / Down (default on) |
+| `globalShortcuts` | Electron-style accelerators: modifiers `CommandOrControl`, `Ctrl`, `Alt`, `Shift`, `Super`, joined with `+` to a key such as `Up`, `F9`, `K`, `Plus`. Empty = none. A key another app already owns is skipped with a log message |
+| `savedVolume` | written by perry |
 
 It must be **inside `"plugins"`**. A `precise-volume` block at the top level of
 the file is ignored.
 
 Ported from the original's "precise-volume" plugin
-([src/scroll_volume.js](src/scroll_volume.js)). Differences: it is **on by
-default**, and **Ctrl + wheel still zooms** instead of being swallowed. The
-plugin's Arrow-key and global volume shortcuts are not ported.
+([src/scroll_volume.js](src/scroll_volume.js), shortcuts in
+[src/media_keys.rs](src/media_keys.rs)). Differences: it is **on by default**,
+**Ctrl + wheel still zooms** instead of being swallowed, and the saved volume is
+the player's real level (the original sometimes saved the slider position,
+which is on a different scale).
 
 ### Ad blocking (`plugins.do-not-track`)
 
@@ -479,7 +496,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib provider), the video toggle, SponsorBlock, Discord Rich Presence and the Last.fm/ListenBrainz scrobbler.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

@@ -12,7 +12,7 @@
 
 use crate::api_server::{ApiEvent, SharedNowPlaying};
 use crate::bridge::BridgeMessage;
-use crate::config::{Config, VideoToggleConfig};
+use crate::config::{Config, PreciseVolumeConfig, VideoToggleConfig};
 use crate::lyrics::{Lyrics, LyricsError, LyricsQuery};
 use crate::song_info::SongInfo;
 use crate::window::GeometrySaver;
@@ -139,6 +139,18 @@ pub fn on_bridge_message(
                 now_playing.publish(&ApiEvent::ShuffleChanged {
                     shuffle: state.shuffle,
                 });
+            }
+            BridgeOutcome::Nothing
+        }
+
+        // A volume the user chose: restored on the next start.
+        BridgeMessage::PreciseVolumeSaved { volume } => {
+            let mut pv: PreciseVolumeConfig = cfg.plugin("precise-volume");
+            let volume = volume.clamp(0.0, 100.0);
+            if pv.saved_volume != Some(volume) {
+                pv.saved_volume = Some(volume);
+                cfg.set_plugin("precise-volume", &pv);
+                saver.request_save();
             }
             BridgeOutcome::Nothing
         }
@@ -416,6 +428,24 @@ mod tests {
 
         s.send(&snapshot(50, true, "null"));
         assert!(drain(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn chosen_volume_is_saved() {
+        let mut s = Setup::new();
+        s.send(r#"{"type":"precise-volume-saved","volume":37}"#);
+        let pv: PreciseVolumeConfig = s.cfg.plugin("precise-volume");
+        assert_eq!(pv.saved_volume, Some(37.0));
+        assert!(s.saver.deadline().is_some());
+
+        let mut fresh = GeometrySaver::default();
+        on_bridge_message(
+            r#"{"type":"precise-volume-saved","volume":37}"#,
+            &mut s.cfg,
+            &s.now,
+            &mut fresh,
+        );
+        assert!(fresh.deadline().is_none(), "same value: no new save");
     }
 
     #[test]

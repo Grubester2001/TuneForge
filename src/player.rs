@@ -130,6 +130,9 @@ pub enum PlayerCommand {
     SetQueueIndex(u32),
     /// `clearQueue()` → `peard:clear-queue`
     ClearQueue,
+    /// One precise-volume step up (`true`) or down: the plugin's global
+    /// shortcuts (`changeVolume` IPC in the original).
+    ChangeVolume(bool),
 }
 
 impl PlayerCommand {
@@ -161,6 +164,7 @@ impl PlayerCommand {
             PlayerCommand::RemoveFromQueue(i) => ("removeFromQueue", json!([i])),
             PlayerCommand::SetQueueIndex(i) => ("setQueueIndex", json!([i])),
             PlayerCommand::ClearQueue => ("clearQueue", json!([])),
+            PlayerCommand::ChangeVolume(up) => ("changeVolume", json!([up])),
         };
         // `run(name, ...args)` — spread the JSON array into arguments.
         format!("window.__ytmBridge?.run({}, ...{args});", json!(name))

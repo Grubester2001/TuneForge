@@ -400,25 +400,43 @@ impl AdblockConfig {
     }
 }
 
-/// `plugins.precise-volume` — mouse-wheel volume (see src/scroll_volume.js).
+/// `plugins.precise-volume` — exact volume steps (see src/scroll_volume.js).
 ///
-/// ORIGINAL DEFAULTS (dist/main/precise-volume-*.js):
-/// `{ enabled: false, steps: 1, arrowsShortcut: true, globalShortcuts: {...}, savedVolume: undefined }`
+/// ORIGINAL DEFAULTS (src/plugins/precise-volume/index.ts):
+/// `{ enabled: false, steps: 1, arrowsShortcut: true,
+///    globalShortcuts: { volumeUp: "", volumeDown: "" }, savedVolume: undefined }`
 ///
 /// DIFFERENCE: enabled by default here (it was asked for as standard
-/// behaviour of this port). Only the wheel part is implemented; the other
-/// original keys are kept in `extra` but unused.
+/// behaviour of this port).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PreciseVolumeConfig {
-    /// Inject the wheel-volume script.
+    /// Turn the plugin on.
     pub enabled: bool,
-    /// Volume change per wheel notch, in percent. Read it with
+    /// Volume change per wheel notch or key press, in percent. Read it with
     /// [`PreciseVolumeConfig::steps`], which clamps it.
     pub steps: u32,
+    /// Arrow Up / Arrow Down change the volume while the window has focus.
+    pub arrows_shortcut: bool,
+    /// System-wide volume keys, as Electron accelerators (e.g.
+    /// `"CommandOrControl+Shift+Up"`); empty = none.
+    pub global_shortcuts: VolumeShortcuts,
+    /// The volume you last set, restored on start. Written by the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_volume: Option<f64>,
     /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// `plugins.precise-volume.globalShortcuts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VolumeShortcuts {
+    /// Louder.
+    pub volume_up: String,
+    /// Quieter.
+    pub volume_down: String,
 }
 
 impl Default for PreciseVolumeConfig {
@@ -426,6 +444,9 @@ impl Default for PreciseVolumeConfig {
         Self {
             enabled: true,
             steps: 1,
+            arrows_shortcut: true,
+            global_shortcuts: VolumeShortcuts::default(),
+            saved_volume: None,
             extra: Map::new(),
         }
     }
@@ -982,13 +1003,13 @@ mod tests {
         assert!(pv.enabled);
         assert_eq!(pv.steps(), 1);
 
-        let src =
-            r#"{ "plugins": { "precise-volume": { "steps": 500, "arrowsShortcut": false } } }"#;
+        let src = r#"{ "plugins": { "precise-volume": { "steps": 500, "arrowsShortcut": false, "x": 1 } } }"#;
         let cfg: Config = serde_json::from_str(src).unwrap();
         let pv: PreciseVolumeConfig = cfg.plugin("precise-volume");
         assert!(pv.enabled); // missing key -> default
         assert_eq!(pv.steps(), 100);
-        assert_eq!(pv.extra["arrowsShortcut"], false); // unknown keys kept
+        assert!(!pv.arrows_shortcut);
+        assert_eq!(pv.extra["x"], 1); // unknown keys kept
     }
 
     #[test]

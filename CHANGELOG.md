@@ -23,6 +23,10 @@
 
 ### Added
 
+- Precise volume: Arrow Up / Arrow Down (`arrowsShortcut`), system-wide volume shortcuts
+  (`globalShortcuts`, Electron accelerator syntax) and a remembered volume (`savedVolume`),
+  as in the original. The media keys and these shortcuts share one registration
+  (`media_keys::GlobalKeys`).
 - Scrobbler plugin (`plugins.scrobbler`, the original's keys and timing): Last.fm and
   ListenBrainz "now playing" and scrobbles. The Last.fm API key and secret are read from
   `.env` (`LASTFM_API_KEY`, `LASTFM_SECRET`, see `.env.example`) instead of being built in;
@@ -71,11 +75,11 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm): 151 tests in total, up from 32.
+  Last.fm): 154 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 65 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 73 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
   highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
   mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is

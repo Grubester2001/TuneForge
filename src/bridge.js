@@ -107,6 +107,10 @@
       document.querySelector(isFs ? '.exit-fullscreen-button' : '.fullscreen-button')?.click();
     },
 
+    // precise-volume's `changeVolume`: one step, done by scroll_volume.js
+    // (a no-op if that plugin is off).
+    changeVolume: (up) => window.__ytmScrollVolume?.change(up),
+
     // ---- Queue: ports of the `peard:*-queue` handlers in renderer.ts ----
 
     // peard:add-to-queue — ask YouTube for the song's queue entry, then add

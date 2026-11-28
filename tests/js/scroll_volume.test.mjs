@@ -12,11 +12,11 @@ const PAGE = `
   <div id="elsewhere"></div>
   <div id="movie_player"></div>`;
 
-function setup({ steps, volume = 50 } = {}) {
+function setup({ volume = 50, ...config } = {}) {
   const state = { volume, sets: [] };
   const page = load(['scroll_volume.js'], {
     html: PAGE,
-    globals: steps === undefined ? {} : { __ytmScrollVolumeSteps: steps },
+    globals: { __ytmPreciseVolumeConfig: config },
     before: (win) => {
       const p = win.document.querySelector('#movie_player');
       p.getVolume = () => state.volume;
@@ -105,4 +105,76 @@ test('nothing happens before the player exists', () => {
   const { wheel, doc } = setup();
   doc.querySelector('#movie_player').remove();
   assert.equal(wheel('#art', -1).defaultPrevented, false);
+});
+
+// ---- arrow keys, global shortcut hook, saving and restoring ------------------
+
+/** Press a key on `target` (default: the page body). */
+function press(page, code, { target, ...mods } = {}) {
+  const event = new page.win.KeyboardEvent('keydown', { code, bubbles: true, cancelable: true, ...mods });
+  (target ?? page.doc.body).dispatchEvent(event);
+  return event;
+}
+
+const saves = (messages) => messages.filter((m) => m.type === 'precise-volume-saved').map((m) => m.volume);
+
+test('arrow keys change the volume and are saved', () => {
+  const page = setup({ steps: 2 });
+  assert.equal(press(page, 'ArrowUp').defaultPrevented, true);
+  press(page, 'ArrowDown');
+  press(page, 'ArrowDown');
+  assert.deepEqual(page.state.sets, [52, 50, 48]);
+  assert.deepEqual(saves(page.messages), [52, 50, 48]);
+});
+
+test('arrow keys are left alone while typing, searching, with modifiers, or when off', () => {
+  const page = setup();
+  const input = page.doc.createElement('input');
+  page.doc.body.append(input);
+  assert.equal(press(page, 'ArrowUp', { target: input }).defaultPrevented, false);
+  assert.equal(press(page, 'ArrowUp', { shiftKey: true }).defaultPrevented, false);
+  const search = page.doc.createElement('ytmusic-search-box');
+  search.opened = true;
+  page.doc.body.append(search);
+  assert.equal(press(page, 'ArrowUp').defaultPrevented, false);
+  assert.deepEqual(page.state.sets, []);
+
+  const off = setup({ arrowsShortcut: false });
+  press(off, 'ArrowUp');
+  assert.deepEqual(off.state.sets, []);
+});
+
+test('the global-shortcut hook steps the volume', () => {
+  const { win, state } = setup({ steps: 5 });
+  assert.equal(win.__ytmScrollVolume.change(true), true);
+  assert.equal(win.__ytmScrollVolume.change(false), true);
+  assert.deepEqual(state.sets, [55, 50]);
+});
+
+test('wheel changes are saved, limits are not', () => {
+  const { wheel, messages } = setup({ volume: 100 });
+  wheel('#art', -1); // already 100: nothing new to save
+  wheel('#art', 1);
+  assert.deepEqual(saves(messages), [99]);
+});
+
+test('dragging the slider saves the real level', () => {
+  const { win, doc, state, messages } = setup({ volume: 20 });
+  state.volume = 33; // what the player reports after the drag
+  doc.querySelector('#volume-slider').dispatchEvent(new win.Event('change', { bubbles: true }));
+  assert.deepEqual(saves(messages), [33]);
+});
+
+test('the saved volume is restored once the player exists', () => {
+  const { state, clock } = setup({ volume: 100, savedVolume: 42 });
+  clock.advance(250);
+  assert.deepEqual(state.sets, [42]);
+  clock.advance(1000);
+  assert.deepEqual(state.sets, [42]); // only once
+});
+
+test('a saved volume equal to the current one is not re-applied', () => {
+  const { state, clock } = setup({ volume: 42, savedVolume: 42 });
+  clock.advance(250);
+  assert.deepEqual(state.sets, []);
 });

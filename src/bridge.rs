@@ -56,6 +56,13 @@ pub enum BridgeMessage {
         hide_video: bool,
     },
 
+    /// The user changed the volume (sent by src/scroll_volume.js); remember
+    /// it as `plugins.precise-volume.savedVolume`.
+    PreciseVolumeSaved {
+        /// The new volume, 0-100.
+        volume: f64,
+    },
+
     /// The answer to a page request (queue info, search) that Rust sent with
     /// `window.__ytmBridge.request(id, ...)`. Replaces the original's
     /// `peard:get-queue-response` and `peard:search-results` channels.

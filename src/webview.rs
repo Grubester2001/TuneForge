@@ -98,13 +98,17 @@ fn build(
         builder = builder.with_initialization_script(include_str!("adblock.js"));
     }
 
-    // Mouse-wheel volume ("precise-volume" plugin). `steps()` is a clamped
-    // integer, so the generated JS is always a plain number literal.
+    // Exact volume steps ("precise-volume" plugin): settings as a JSON global.
     let precise_volume: PreciseVolumeConfig = cfg.plugin("precise-volume");
     if precise_volume.enabled {
+        let settings = json!({
+            "steps": precise_volume.steps(),
+            "arrowsShortcut": precise_volume.arrows_shortcut,
+            "savedVolume": precise_volume.saved_volume,
+        });
         builder = builder.with_initialization_script(with_settings(
-            "__ytmScrollVolumeSteps",
-            &json!(precise_volume.steps()),
+            "__ytmPreciseVolumeConfig",
+            &settings,
             include_str!("scroll_volume.js"),
         ));
     }

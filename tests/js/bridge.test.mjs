@@ -380,3 +380,12 @@ test('a failing async command is logged', async () => {
   await flush();
   assert.ok(page.logs.some((l) => l.level === 'error' && l.text.includes('command failed')));
 });
+
+test('changeVolume hands the step to the precise-volume script', () => {
+  const page = setup();
+  const calls = [];
+  page.win.__ytmScrollVolume = { change: (up) => calls.push(up) };
+  page.win.__ytmBridge.run('changeVolume', true);
+  page.win.__ytmBridge.run('changeVolume', false);
+  assert.deepEqual(calls, [true, false]);
+});

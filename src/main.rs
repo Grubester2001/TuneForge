@@ -19,12 +19,12 @@ use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, ScrobblerConfig, ShortcutsConfig,
-    SponsorBlockConfig, SyncedLyricsConfig,
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, PreciseVolumeConfig,
+    ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
 use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
-use perry::media_keys::MediaKeys;
+use perry::media_keys::{self, GlobalKeys};
 use perry::player::PlayerCommand;
 use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
@@ -170,13 +170,7 @@ fn run() -> anyhow::Result<()> {
         None
     };
 
-    let media_keys = if cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
-        MediaKeys::register()
-            .map_err(|e| eprintln!("[media-keys] {e}"))
-            .ok()
-    } else {
-        None
-    };
+    let global_keys = register_global_keys(&cfg);
 
     // Shared with the HTTP API thread.
     let now_playing = SharedNowPlaying::default();
@@ -198,7 +192,7 @@ fn run() -> anyhow::Result<()> {
         _web_context: web_context,
         cfg,
         tray,
-        media_keys,
+        global_keys,
         now_playing,
         saver: GeometrySaver::default(),
         quitting: false,
@@ -260,6 +254,27 @@ fn start_blocklist(
         eprintln!("[adblock] could not start loading the filter lists: {e}");
     }
     Some(slot)
+}
+
+/// Register the system-wide keys: the media keys (`shortcuts.mediaKeys`) and
+/// precise-volume's `globalShortcuts`.
+fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
+    let mut wanted = Vec::new();
+    if cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
+        wanted.extend(media_keys::media_key_bindings());
+    }
+    let precise_volume: PreciseVolumeConfig = cfg.plugin("precise-volume");
+    if precise_volume.enabled {
+        wanted.extend(media_keys::volume_bindings(
+            &precise_volume.global_shortcuts,
+        ));
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+    GlobalKeys::register(wanted)
+        .map_err(|e| eprintln!("[global-keys] {e}"))
+        .ok()
 }
 
 /// Start Discord Rich Presence if the plugin is on. Its thread connects
@@ -451,7 +466,8 @@ struct App {
     _web_context: WebContext,
     cfg: Config,
     tray: Option<Tray>,
-    media_keys: Option<MediaKeys>,
+    /// Media keys and volume shortcuts, while registered.
+    global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
     now_playing: SharedNowPlaying,
     saver: GeometrySaver,
@@ -571,7 +587,10 @@ impl App {
             }
 
             UserEvent::HotKey(event) => {
-                let cmd = self.media_keys.as_ref().and_then(|m| m.command_for(&event));
+                let cmd = self
+                    .global_keys
+                    .as_ref()
+                    .and_then(|k| k.command_for(&event));
                 if let Some(cmd) = cmd {
                     self.run_command(&cmd);
                 }
