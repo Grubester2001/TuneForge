@@ -5,7 +5,8 @@
 
 use crate::UserEvent;
 use perry::config::{
-    self, AdblockConfig, Config, PreciseVolumeConfig, SyncedLyricsConfig, VideoToggleConfig,
+    self, AdblockConfig, Config, EqualizerConfig, PreciseVolumeConfig, SponsorBlockConfig,
+    SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -80,11 +81,16 @@ fn build(
 
     // Ad blocking ("do-not-track" plugin). Registered first so it is in
     // place before YouTube's scripts parse any player data.
+    // In "With blocklists" mode it runs as well: it does the job of the
+    // lists' YouTube scriptlets (`json-prune`), which the engine cannot run
+    // (see src/blocklist.rs).
     let adblock: AdblockConfig = cfg.plugin("do-not-track");
     if adblock.enabled {
-        if adblock.blocker != config::BLOCKER_IN_PLAYER {
+        if adblock.blocker != config::BLOCKER_IN_PLAYER
+            && adblock.blocker != config::BLOCKER_WITH_BLOCKLISTS
+        {
             eprintln!(
-                "[adblock] blocker mode {:?} is not implemented; using {:?}",
+                "[adblock] unknown blocker mode {:?}; using {:?}",
                 adblock.blocker,
                 config::BLOCKER_IN_PLAYER
             );
@@ -92,13 +98,17 @@ fn build(
         builder = builder.with_initialization_script(include_str!("adblock.js"));
     }
 
-    // Mouse-wheel volume ("precise-volume" plugin). `steps()` is a clamped
-    // integer, so the generated JS is always a plain number literal.
+    // Exact volume steps ("precise-volume" plugin): settings as a JSON global.
     let precise_volume: PreciseVolumeConfig = cfg.plugin("precise-volume");
     if precise_volume.enabled {
+        let settings = json!({
+            "steps": precise_volume.steps(),
+            "arrowsShortcut": precise_volume.arrows_shortcut,
+            "savedVolume": precise_volume.saved_volume,
+        });
         builder = builder.with_initialization_script(with_settings(
-            "__ytmScrollVolumeSteps",
-            &json!(precise_volume.steps()),
+            "__ytmPreciseVolumeConfig",
+            &settings,
             include_str!("scroll_volume.js"),
         ));
     }
@@ -133,6 +143,42 @@ fn build(
             &settings,
             include_str!("video_toggle.js"),
         ));
+    }
+
+    // The audio graph (equalizer) and the visualizer that reads it. The
+    // graph is only injected when one of them needs it.
+    let equalizer: EqualizerConfig = cfg.plugin("equalizer");
+    let visualizer: VisualizerConfig = cfg.plugin("visualizer");
+    if equalizer.enabled || visualizer.enabled {
+        let filters = if equalizer.enabled {
+            equalizer.active_filters()
+        } else {
+            Vec::new()
+        };
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmEqualizerConfig",
+            &json!({ "filters": filters }),
+            include_str!("audio.js"),
+        ));
+    }
+    if visualizer.enabled {
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmVisualizerConfig",
+            &json!({ "type": visualizer.kind }),
+            include_str!("visualizer.js"),
+        ));
+    }
+
+    // SponsorBlock: the skipping half; Rust looks the segments up.
+    if cfg.plugin::<SponsorBlockConfig>("sponsorblock").enabled {
+        builder = builder.with_initialization_script(include_str!("sponsorblock.js"));
+    }
+
+    // Colour scheme and custom CSS themes, from the first paint. Menu changes
+    // are applied live by main.rs (`App::apply_theme`).
+    let css = perry::themes::page_css(cfg.options.color_theme, &cfg.options.themes);
+    if !css.is_empty() {
+        builder = builder.with_initialization_script(perry::themes::style_script(&css));
     }
 
     builder = builder
@@ -249,6 +295,232 @@ pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
 /// Other platforms: wry cannot read the zoom there, so keep the saved value.
 #[cfg(not(windows))]
 pub fn capture_zoom(_webview: &WebView, _cfg: &mut Config) {}
+
+/// Why the page stopped working (WebView2's `ProcessFailed` event).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageFailure {
+    /// The page's process hangs. It may still recover.
+    Unresponsive,
+    /// The page's process crashed or was killed. A reload brings it back.
+    Crashed,
+    /// WebView2's main process exited. The web view is dead; only a
+    /// relaunch helps.
+    BrowserGone,
+}
+
+/// Report failed page loads ([`UserEvent::LoadFailed`]) and crashed or hung
+/// page processes ([`UserEvent::PageFailed`]) to the event loop.
+///
+/// ORIGIN: the original's `did-fail-load` and `render-process-gone`
+/// handlers. wry has no callbacks for these, so this subscribes to the
+/// WebView2 events directly.
+///
+/// # Errors
+///
+/// Returns the COM error if WebView2 refuses the subscription.
+#[cfg(windows)]
+pub fn watch_failures(
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+    };
+    use webview2_com::{NavigationCompletedEventHandler, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+
+    let core = webview.webview();
+    // WebView2 hands back a token for unsubscribing; we never unsubscribe.
+    let mut token = 0_i64;
+
+    let load_proxy = proxy.clone();
+    let on_navigation = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut ok = windows_core::BOOL::default();
+        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+        // SAFETY: both are valid, writable locals for the duration of each
+        // call, and WebView2 calls this handler on the UI thread that owns
+        // `args`.
+        unsafe {
+            args.IsSuccess(&mut ok)?;
+            args.WebErrorStatus(&mut status)?;
+        }
+        // "Canceled" is not a failure: our own Premium redirect and an
+        // interrupted navigation report it (the original skips code -3,
+        // ERR_ABORTED, for the same reason).
+        if !ok.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+            let _ = load_proxy.send_event(UserEvent::LoadFailed(status.0));
+        }
+        Ok(())
+    }));
+
+    let fail_proxy = proxy.clone();
+    let on_process_failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: as above.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        let failure = match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
+                PageFailure::Unresponsive
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => PageFailure::Crashed,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => PageFailure::BrowserGone,
+            // GPU, utility and frame processes: WebView2 restarts those itself.
+            _ => return Ok(()),
+        };
+        let _ = fail_proxy.send_event(UserEvent::PageFailed(failure));
+        Ok(())
+    }));
+
+    // SAFETY: `core` is the live ICoreWebView2 owned by wry, we are on its UI
+    // thread, and `token` is a valid out-pointer for each call.
+    unsafe {
+        core.add_NavigationCompleted(&on_navigation, &mut token)?;
+        core.add_ProcessFailed(&on_process_failed, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Other systems: not hooked up yet, so failures show WebKit's own pages.
+#[cfg(not(windows))]
+pub fn watch_failures(
+    _webview: &WebView,
+    _proxy: &EventLoopProxy<UserEvent>,
+) -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
+/// The filter engine, once a background thread has built it. Until then
+/// (and if building fails) nothing is blocked.
+pub type SharedBlocklist = std::sync::Arc<std::sync::OnceLock<perry::blocklist::Blocklist>>;
+
+/// Block ad and tracker requests matching the filter lists
+/// ("With blocklists" mode of the ad blocker).
+///
+/// ORIGIN: Ghostery's `enableBlockingInSession`, which hooks Electron's
+/// `webRequest`. Here WebView2 reports every request (`WebResourceRequested`)
+/// and a blocked one gets an empty 403 answer instead of reaching the network.
+/// Page loads themselves are never blocked.
+///
+/// # Errors
+///
+/// Returns the COM error if WebView2 refuses the subscription.
+#[cfg(windows)]
+pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_core::Result<()> {
+    use perry::blocklist::ResourceKind;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2_22,
+    };
+    use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
+    use windows_core::{HSTRING, Interface, PWSTR};
+    use wry::WebViewExtWindows;
+
+    let kind = |context: COREWEBVIEW2_WEB_RESOURCE_CONTEXT| match context {
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => ResourceKind::Document,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => ResourceKind::Script,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => ResourceKind::Stylesheet,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => ResourceKind::Image,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => ResourceKind::Font,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => ResourceKind::Media,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST => ResourceKind::Xhr,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => ResourceKind::Fetch,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => ResourceKind::WebSocket,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => ResourceKind::Ping,
+        _ => ResourceKind::Other,
+    };
+
+    let core = webview.webview();
+    let environment = webview.environment();
+    let everything = HSTRING::from("*");
+    let reason = HSTRING::from("Blocked by perry");
+    let no_headers = HSTRING::new();
+
+    let handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
+        let (Some(args), Some(blocklist)) = (args, blocklist.get()) else {
+            return Ok(());
+        };
+        let mut uri = PWSTR::null();
+        let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+        let mut page = PWSTR::null();
+        // SAFETY: the out-pointers are valid locals; WebView2 calls this on
+        // the UI thread that owns `args` and `sender`; `take_pwstr` frees the
+        // strings WebView2 allocated.
+        let (uri, context, page) = unsafe {
+            args.Request()?.Uri(&mut uri)?;
+            args.ResourceContext(&mut context)?;
+            if let Some(sender) = &sender {
+                sender.Source(&mut page)?;
+            }
+            (take_pwstr(uri), context, take_pwstr(page))
+        };
+        let kind = kind(context);
+        if kind != ResourceKind::Document && blocklist.should_block(&uri, &page, kind) {
+            if cfg!(debug_assertions) {
+                eprintln!("[adblock] blocked {kind:?} {uri:.120}");
+            }
+            // SAFETY: as above; the HSTRINGs outlive the call.
+            unsafe {
+                let response =
+                    environment.CreateWebResourceResponse(None, 403, &reason, &no_headers)?;
+                args.SetResponse(&response)?;
+            }
+        }
+        Ok(())
+    }));
+
+    let mut token = 0_i64;
+    // SAFETY: `core` is the live ICoreWebView2 owned by wry, we are on its
+    // UI thread, and `token` is a valid out-pointer.
+    unsafe {
+        // Newer WebView2 can also report requests from frames and workers.
+        if let Ok(core22) = core.cast::<ICoreWebView2_22>() {
+            core22.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &everything,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?;
+        } else {
+            core.AddWebResourceRequestedFilter(&everything, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        }
+        core.add_WebResourceRequested(&handler, &mut token)?;
+    }
+    Ok(())
+}
+
+/// Other systems: request blocking is not hooked up yet.
+#[cfg(not(windows))]
+pub fn block_requests(
+    _webview: &WebView,
+    _blocklist: SharedBlocklist,
+) -> Result<(), std::convert::Infallible> {
+    eprintln!("[adblock] \"With blocklists\" is not available on this system yet");
+    Ok(())
+}
+
+/// Add the lists' element-hiding CSS to the page (replacing earlier CSS).
+pub fn apply_hiding_css(webview: &WebView, css: &str) {
+    // serde_json output is a safe JS string literal.
+    let js = format!(
+        "(() => {{ const id = 'perry-adblock-hide'; \
+         const s = document.getElementById(id) ?? document.head.appendChild(Object.assign(\
+         document.createElement('style'), {{ id }})); s.textContent = {}; }})();",
+        serde_json::Value::from(css)
+    );
+    if let Err(e) = webview.evaluate_script(&js) {
+        eprintln!("[adblock] cannot add the hiding CSS: {e}");
+    }
+}
 
 /// Apply the saved zoom right after the web view is created.
 pub fn restore_zoom(webview: &WebView, cfg: &Config) {

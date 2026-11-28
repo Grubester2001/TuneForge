@@ -14,23 +14,87 @@
   deep inside the code.
 - The shared now-playing cache is an `RwLock` instead of a `Mutex`, and a poisoned lock no
   longer panics.
-- The API server builds its `Content-Type` header once instead of on every request, and reads
-  request bodies without an intermediate `String`.
-- `GET`/`POST` to `/api/v1/search` and `/api/v1/ws` now always reply `501` (some verbs used to
-  reply `404`).
+- The API server runs on `axum` + `tokio` instead of `tiny_http`, so slow page requests (queue,
+  search) no longer hold up other clients, and WebSocket clients are served alongside HTTP.
+- API: programs on this PC still need no token, but requests from the network, or from web
+  pages of other sites, now need one (see "API tokens" below).
+- API: CORS headers (any origin, plus `Access-Control-Allow-Private-Network`) like the original,
+  so browser-based remotes can call it.
 
 ### Added
 
+- A menu bar like the original's: Plugins (a switch per plugin and the main sub-options),
+  Options (auto-update, resume, theme, always on top, start at login, link handler, tray,
+  advanced), View, Navigation and About. Changes that need a restart ask "Restart now / Later"
+  (or restart by themselves with `restartOnConfigChanges`).
+- Colour schemes (`options.colorTheme`: dark, light, dark blue, gray) that also restyle the
+  window frame and menu bar, and the original's custom CSS themes (`options.themes`, import and
+  remove from the menu). Theme changes apply without a restart.
+- Equalizer (`plugins.equalizer`: `filters`, `presets.bass-booster`) and visualizer
+  (`plugins.visualizer`: `"vudio"` bars or `"wave"`) on a shared Web Audio graph. Filters are
+  chained rather than mixed with the unfiltered sound; Butterchurn is not included.
+- Synced lyrics: YouTube Music's own lyrics as a second provider, used when LRCLib has none
+  (or only plain text). The requests go straight to `music.youtube.com`, anonymously, not
+  through the original's third-party proxy.
+- Precise volume: Arrow Up / Arrow Down (`arrowsShortcut`), system-wide volume shortcuts
+  (`globalShortcuts`, Electron accelerator syntax) and a remembered volume (`savedVolume`),
+  as in the original. The media keys and these shortcuts share one registration
+  (`media_keys::GlobalKeys`).
+- Scrobbler plugin (`plugins.scrobbler`, the original's keys and timing): Last.fm and
+  ListenBrainz "now playing" and scrobbles. The Last.fm API key and secret are read from
+  `.env` (`LASTFM_API_KEY`, `LASTFM_SECRET`, see `.env.example`) instead of being built in;
+  approval happens in the browser and the session key is saved in config.json.
+  `LISTENBRAINZ_TOKEN` can also come from `.env`. Secrets are held in `secrecy` types.
+- Discord Rich Presence (`plugins.discord`, the original's keys and defaults, plus `clientId`):
+  "Listening to" with title, artist, album art, progress and a "Play on YouTube Music" button,
+  over Discord's local IPC. Auto-reconnects every 5 s, throttles progress to every 15 s, and
+  clears the status after a long pause. `hideGitHubButton` defaults to `true`.
+- SponsorBlock plugin (`plugins.sponsorblock`, same keys and defaults as the original): looks
+  up a song's segments when it starts, merges overlapping ones, and skips them during
+  playback. Segments are tied to their video, so a late answer never affects the next song.
+- Ad blocker "With blocklists" mode: blocks ad and tracker requests with the original's
+  uBlock Origin-style filter lists (Brave's `adblock` engine via WebView2's request events),
+  honouring `cache`, `additionalBlockLists` and `disableDefaultLists`. The engine is cached in
+  `tb-engine.bin` and rebuilt weekly. "In player" pruning runs in this mode too.
+- `options.startAtLogin` (the original's key): start perry when you sign in.
+- `options.registerProtocol` (new, off by default): register perry as the `youtubemusic://`
+  handler for the current user on Windows; turning it off removes only perry's own registration.
+- Update check (`options.autoUpdates`, on by default, release builds only): 2 s after start,
+  look for a newer GitHub release of this project and offer OK / Download / Disable updates.
+- "Cannot load YouTube Music" page when the main page fails to load, with Retry, which also
+  retries by itself when the connection comes back.
+- A dialog when the page hangs (Wait / Relaunch / Quit), crashes (Reload / Relaunch / Quit) or
+  WebView2 stops (Relaunch / Quit).
+- An application manifest (Common Controls v6), so dialogs can have their own button labels.
+- API queue routes, as in the original: `GET /api/v1/queue` (and `/queue-info`),
+  `GET /queue/next`, `POST /queue` (add, at the end or after the playing song), `PATCH /queue`
+  (play an index), `DELETE /queue` (clear), `PATCH /queue/{index}` (move) and
+  `DELETE /queue/{index}` (remove). The matching `youtubemusic://` commands (`addSongToQueue`,
+  `moveSongInQueue`, `removeSongFromQueue`, `setQueueIndex`, `clearQueue`) work too.
+- API search: `POST /api/v1/search` with `query`, `params` and `continuation`, answered with
+  YouTube Music's own search results.
+- API WebSocket feed at `/api/v1/ws`: `PLAYER_INFO` on connect, then `VIDEO_CHANGED`,
+  `PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED` and
+  `SHUFFLE_CHANGED` as they happen.
+- API tokens: `POST /auth/{id}` asks you (a dialog on Windows) whether to allow a client, then
+  returns an HS256 `accessToken`, sent as `Authorization: Bearer` or `?token=`. Approved ids are
+  kept in `authorizedClients`; `authStrategy: "NONE"` turns tokens off. The signing `secret` is
+  generated randomly on first start.
 - On first start, the old `ai_youtube_music` config and WebView2 folders are moved to the new
   `perry` folders, so settings and the Google sign-in carry over. An existing `perry` folder is
   never overwritten.
 - Unit tests for the API routes, window geometry and save debouncing, tray menu and tooltip,
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
-  browser switches: 79 tests in total, up from 32.
+  browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
+  real socket), the release check, the offline page and the `youtubemusic://` registry
+  entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
+  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings and the themes: 174 tests
+  in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 54 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 80 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
-  highlighting, auto-scroll and seeking, wheel volume and its overlay, and every video-toggle
-  mode. They run in jsdom with a fake clock; jsdom is a dev-only dependency.
+  highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
+  mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is
+  a dev-only dependency.

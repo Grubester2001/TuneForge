@@ -10,24 +10,41 @@
 // In release builds, do not open a console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api_backend;
+mod dialogs;
+mod menu;
 mod webview;
 
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
-use perry::api_server::{self, SharedNowPlaying};
-use perry::config::{self, ApiServerConfig, Config, ShortcutsConfig, SyncedLyricsConfig};
+use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
+use perry::blocklist::{self, HttpFetcher, LoadOptions};
+use perry::config::{
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, PreciseVolumeConfig,
+    ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
+};
+use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
-use perry::media_keys::MediaKeys;
+use perry::media_keys::{self, GlobalKeys};
 use perry::player::PlayerCommand;
+use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
+use perry::settings::{self, Effect, MenuAction};
 use perry::song_info::SongInfo;
+use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
+use perry::themes;
 use perry::tray::{Tray, TrayAction};
+use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
-use perry::{instance, protocol};
+use perry::youtube_lyrics::{self, HttpYouTube};
+use perry::{instance, offline, protocol, system};
 use serde_json::Value;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{Fullscreen, Window};
+use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use wry::{WebContext, WebView};
@@ -61,6 +78,34 @@ pub enum UserEvent {
         /// What the search found.
         result: Result<Option<lyrics::Lyrics>, LyricsError>,
     },
+    /// The API server needs the page to answer something (queue, search).
+    PageRequest {
+        /// What to ask.
+        request: PageRequest,
+        /// Where the answer goes.
+        reply: oneshot::Sender<Value>,
+    },
+    /// The user approved an API client: save it in `authorizedClients`.
+    ApiClientAuthorized(String),
+    /// The main page failed to load (WebView2 error status); show the
+    /// offline page.
+    LoadFailed(i32),
+    /// The page's process crashed or hung.
+    PageFailed(webview::PageFailure),
+    /// "Disable updates" was chosen in the update dialog.
+    DisableAutoUpdates,
+    /// The ad blocker's filter engine finished loading.
+    BlocklistReady,
+    /// Last.fm approved the app (`Some(session key)`) or rejected the saved
+    /// session (`None`): update config.json.
+    LastFmSession(Option<String>),
+    /// A SponsorBlock lookup finished (see [`App::start_sponsorblock_fetch`]).
+    SegmentsReady {
+        /// The video the lookup was for.
+        video_id: String,
+        /// The segments to skip.
+        result: Result<Vec<Segment>, SponsorBlockError>,
+    },
 }
 
 fn main() {
@@ -91,7 +136,9 @@ fn run() -> anyhow::Result<()> {
     // Before anything creates the new folders: carry over settings and the
     // login from the old "ai_youtube_music" folders, once.
     config::migrate_legacy_dirs();
-    let cfg = Config::load();
+    // API keys for the scrobbler (see `scrobbler::load_env_files`).
+    scrobbler::load_env_files();
+    let mut cfg = Config::load();
 
     // ---- 2. Event loop + routing of OS callbacks into it ---------------------
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -111,6 +158,20 @@ fn run() -> anyhow::Result<()> {
         .context("cannot create the web view. Is the WebView2 Runtime installed?")?;
     webview::restore_zoom(&webview, &cfg);
 
+    // Menu bar and colour scheme (the window frame follows the scheme).
+    let app_menu = menu::AppMenu::build(&cfg);
+    let dark = cfg.options.color_theme.is_dark();
+    app_menu.attach(&window, dark);
+    window.set_theme(Some(if dark {
+        tao::window::Theme::Dark
+    } else {
+        tao::window::Theme::Light
+    }));
+    if let Err(e) = webview::watch_failures(&webview, &proxy) {
+        eprintln!("[webview] cannot watch for load failures and crashes: {e}");
+    }
+    let blocklist = start_blocklist(&cfg, &webview, &proxy);
+
     // Original: `win.once("ready-to-show", () => appVisible && win.show())`.
     if cfg.options.app_visible {
         window.set_visible(true);
@@ -123,44 +184,268 @@ fn run() -> anyhow::Result<()> {
         None
     };
 
-    let media_keys = if cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
-        MediaKeys::register()
-            .map_err(|e| eprintln!("[media-keys] {e}"))
-            .ok()
-    } else {
-        None
-    };
+    let global_keys = register_global_keys(&cfg);
 
     // Shared with the HTTP API thread.
     let now_playing = SharedNowPlaying::default();
-    let api_cfg: ApiServerConfig = cfg.plugin("api-server");
-    if api_cfg.enabled {
-        let p = proxy.clone();
-        let started = api_server::start(&api_cfg, now_playing.clone(), move |cmd| {
-            let _ = p.send_event(UserEvent::Player(cmd));
-        });
-        if let Err(e) = started {
-            eprintln!("[api-server] {e}");
-        }
+    start_api_server(&mut cfg, &now_playing, &proxy);
+    apply_system_settings(&cfg);
+    if cfg.options.auto_updates && !cfg!(debug_assertions) {
+        spawn_update_check(proxy.clone());
     }
 
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
         lyrics_cfg: cfg.plugin("synced-lyrics"),
+        sponsorblock_cfg: cfg.plugin("sponsorblock"),
+        discord: start_discord(&cfg),
+        scrobbler: start_scrobbler(&cfg, &proxy),
+        segments: None,
         window,
         webview,
         _web_context: web_context,
         cfg,
         tray,
-        media_keys,
+        app_menu,
+        global_keys,
         now_playing,
         saver: GeometrySaver::default(),
         quitting: false,
         lyrics_cache: LyricsCache::default(),
+        page_requests: PageRequests::default(),
+        last_failure_prompt: None,
+        blocklist,
         proxy,
     };
     // `move` hands `app` to the closure, which the loop calls once per event.
     event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
+}
+
+/// In the ad blocker's "With blocklists" mode: hook request blocking into
+/// the web view now, and build the filter engine on a background thread
+/// (downloading the lists takes a few seconds; the cache makes it instant).
+/// Returns the engine slot, or `None` in the other modes.
+fn start_blocklist(
+    cfg: &Config,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<webview::SharedBlocklist> {
+    let adblock: AdblockConfig = cfg.plugin("do-not-track");
+    if !adblock.uses_blocklists() {
+        return None;
+    }
+    let slot = webview::SharedBlocklist::default();
+    if let Err(e) = webview::block_requests(webview, slot.clone()) {
+        eprintln!("[adblock] cannot hook request blocking: {e}");
+        return None;
+    }
+    let opts = LoadOptions {
+        index_url: blocklist::DEFAULT_LISTS_INDEX.to_owned(),
+        additional: adblock.additional_block_lists,
+        disable_defaults: adblock.disable_default_lists,
+        // Same file name as the original's cache.
+        cache_file: adblock.cache.then(|| {
+            dirs::data_local_dir()
+                .unwrap_or_else(|| ".".into())
+                .join(config::APP_DIR_NAME)
+                .join("tb-engine.bin")
+        }),
+    };
+    let (filled, proxy) = (slot.clone(), proxy.clone());
+    let spawned = std::thread::Builder::new()
+        .name("blocklist".into())
+        .spawn(move || {
+            let started = Instant::now();
+            match blocklist::load(&HttpFetcher, &opts) {
+                Ok(engine) => {
+                    eprintln!("[adblock] filter lists ready in {:.1?}", started.elapsed());
+                    let _ = filled.set(engine);
+                    let _ = proxy.send_event(UserEvent::BlocklistReady);
+                }
+                Err(e) => eprintln!("[adblock] filter lists not loaded, nothing is blocked: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[adblock] could not start loading the filter lists: {e}");
+    }
+    Some(slot)
+}
+
+/// Register the system-wide keys: the media keys (`shortcuts.mediaKeys`) and
+/// precise-volume's `globalShortcuts`.
+fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
+    let mut wanted = Vec::new();
+    if cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
+        wanted.extend(media_keys::media_key_bindings());
+    }
+    let precise_volume: PreciseVolumeConfig = cfg.plugin("precise-volume");
+    if precise_volume.enabled {
+        wanted.extend(media_keys::volume_bindings(
+            &precise_volume.global_shortcuts,
+        ));
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+    GlobalKeys::register(wanted)
+        .map_err(|e| eprintln!("[global-keys] {e}"))
+        .ok()
+}
+
+/// Start Discord Rich Presence if the plugin is on. Its thread connects
+/// (and reconnects) by itself, so a closed Discord is not an error.
+fn start_discord(cfg: &Config) -> Option<Presence> {
+    let discord: DiscordConfig = cfg.plugin("discord");
+    if !discord.enabled {
+        return None;
+    }
+    Presence::start(discord)
+        .map_err(|e| eprintln!("[discord] could not start: {e}"))
+        .ok()
+}
+
+/// Start scrobbling if the plugin is on and at least one service can be used.
+fn start_scrobbler(cfg: &Config, proxy: &EventLoopProxy<UserEvent>) -> Option<Scrobbler> {
+    let settings: ScrobblerConfig = cfg.plugin("scrobbler");
+    if !settings.enabled {
+        return None;
+    }
+    let lastfm = settings
+        .scrobblers
+        .lastfm
+        .enabled
+        .then(scrobbler::Credentials::from_env)
+        .flatten();
+    if settings.scrobblers.lastfm.enabled && lastfm.is_none() {
+        eprintln!(
+            "[scrobbler] Last.fm is enabled but LASTFM_API_KEY / LASTFM_SECRET are not set \
+             (see .env.example); Last.fm is off"
+        );
+    }
+    let listenbrainz = settings
+        .scrobblers
+        .listenbrainz
+        .enabled
+        .then(|| {
+            scrobbler::listenbrainz_token_from_env().or_else(|| {
+                let token = settings.scrobblers.listenbrainz.token.clone()?;
+                Some(token.into())
+            })
+        })
+        .flatten();
+    if lastfm.is_none() && listenbrainz.is_none() {
+        return None;
+    }
+    let lastfm_session = settings
+        .scrobblers
+        .lastfm
+        .session_key
+        .clone()
+        .map(Into::into);
+    let proxy = proxy.clone();
+    let setup = scrobbler::Setup {
+        cfg: settings,
+        lastfm,
+        lastfm_session,
+        listenbrainz_token: listenbrainz,
+        on_session: Box::new(move |session| {
+            let _ = proxy.send_event(UserEvent::LastFmSession(session));
+        }),
+    };
+    Scrobbler::start(setup)
+        .map_err(|e| eprintln!("[scrobbler] could not start: {e}"))
+        .ok()
+}
+
+/// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
+/// the original does on every start (so they follow a moved exe).
+///
+/// Skipped in debug builds: `cargo run` would otherwise point Windows at
+/// `target\debug\perry.exe`.
+fn apply_system_settings(cfg: &Config) {
+    if cfg!(debug_assertions) {
+        eprintln!("[system] debug build: start-at-login and youtubemusic:// left unchanged");
+        return;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => return eprintln!("[system] cannot find this program's path: {e}"),
+    };
+    let settings = [
+        (
+            "start at login",
+            system::set_start_at_login(cfg.options.start_at_login, &exe),
+        ),
+        (
+            "youtubemusic:// handler",
+            system::set_protocol_handler(cfg.options.register_protocol, &exe),
+        ),
+    ];
+    for (name, result) in settings {
+        match result {
+            Ok(system::Change::Unchanged) => {}
+            Ok(change) => eprintln!("[system] {name}: {change:?}"),
+            Err(e) => eprintln!("[system] {name}: {e}"),
+        }
+    }
+}
+
+/// Check for a newer release in the background, 2 s after start like the
+/// original, and show the update dialog if there is one.
+fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
+    let spawned = std::thread::Builder::new()
+        .name("update-check".into())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            let found = GitHubReleases::from_repository(env!("CARGO_PKG_REPOSITORY"))
+                .and_then(|source| updates::check(&source));
+            let release = match found {
+                Ok(Some(release)) => release,
+                Ok(None) => return eprintln!("[updates] up to date"),
+                Err(e) => return eprintln!("[updates] {e}"),
+            };
+            match dialogs::update_available(&release) {
+                dialogs::UpdateChoice::Download => {
+                    if let Err(e) = open::that_detached(&release.page_url) {
+                        eprintln!("[updates] cannot open {}: {e}", release.page_url);
+                    }
+                }
+                dialogs::UpdateChoice::Disable => {
+                    let _ = proxy.send_event(UserEvent::DisableAutoUpdates);
+                }
+                dialogs::UpdateChoice::Later => {}
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[updates] could not start the update check: {e}");
+    }
+}
+
+/// Start the API server if it is enabled. Creates (and saves) the token
+/// secret on first use.
+fn start_api_server(
+    cfg: &mut Config,
+    now_playing: &SharedNowPlaying,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let mut api_cfg: ApiServerConfig = cfg.plugin("api-server");
+    if !api_cfg.enabled {
+        return;
+    }
+    match api_cfg.ensure_secret() {
+        Ok(true) => {
+            cfg.set_plugin("api-server", &api_cfg);
+            if let Err(e) = cfg.save() {
+                eprintln!("[config] failed to save the new API secret: {e}");
+            }
+        }
+        Ok(false) => {}
+        Err(e) => return eprintln!("[api-server] cannot create a token secret: {e}"),
+    }
+    let backend = Arc::new(api_backend::EventLoopBackend::new(proxy.clone()));
+    if let Err(e) = api_server::start(&api_cfg, now_playing.clone(), backend) {
+        eprintln!("[api-server] {e}");
+    }
 }
 
 /// tray-icon, muda, global-hotkey and the single-instance listener report
@@ -196,7 +481,10 @@ struct App {
     _web_context: WebContext,
     cfg: Config,
     tray: Option<Tray>,
-    media_keys: Option<MediaKeys>,
+    /// The window's menu bar.
+    app_menu: menu::AppMenu,
+    /// Media keys and volume shortcuts, while registered.
+    global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
     now_playing: SharedNowPlaying,
     saver: GeometrySaver,
@@ -204,7 +492,21 @@ struct App {
     /// handler does not just hide the window.
     quitting: bool,
     lyrics_cfg: SyncedLyricsConfig,
+    sponsorblock_cfg: SponsorBlockConfig,
+    /// Discord Rich Presence, when the plugin is on.
+    discord: Option<Presence>,
+    /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
+    scrobbler: Option<Scrobbler>,
+    /// The current song's SponsorBlock segments, once looked up, so a page
+    /// reload can get them again.
+    segments: Option<(String, Vec<Segment>)>,
     lyrics_cache: LyricsCache,
+    /// API requests waiting for the page to answer.
+    page_requests: PageRequests,
+    /// When the crash/hang dialog was last closed (see [`App::on_page_failed`]).
+    last_failure_prompt: Option<Instant>,
+    /// The ad blocker's filter engine ("With blocklists" mode only).
+    blocklist: Option<webview::SharedBlocklist>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -241,6 +543,7 @@ impl App {
                 if self.tray.is_some() && !self.quitting {
                     self.window.set_visible(false);
                 } else {
+                    self.announce_stop();
                     self.save_now();
                     *control_flow = ControlFlow::Exit;
                 }
@@ -260,6 +563,22 @@ impl App {
             UserEvent::Player(cmd) => self.run_command(&cmd),
             UserEvent::Bridge(raw) => self.on_bridge(&raw),
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
+            UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
+            UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
+            UserEvent::LoadFailed(status) => self.show_offline_page(status),
+            UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
+            UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::LastFmSession(session) => {
+                let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
+                settings.scrobblers.lastfm.session_key = session;
+                self.cfg.set_plugin("scrobbler", &settings);
+                self.saver.request_save();
+            }
+            UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
+            UserEvent::DisableAutoUpdates => {
+                self.cfg.options.auto_updates = false;
+                self.saver.request_save();
+            }
 
             UserEvent::TrayIcon(TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -277,15 +596,20 @@ impl App {
             }
             UserEvent::TrayIcon(_) => {}
 
+            // The tray menu and the menu bar share this event.
             UserEvent::Menu(event) => {
-                let action = self.tray.as_ref().and_then(|t| t.action_for_menu(&event));
-                if let Some(action) = action {
+                if let Some(action) = self.tray.as_ref().and_then(|t| t.action_for_menu(&event)) {
                     self.on_tray_action(action, control_flow);
+                } else if let Some(action) = self.app_menu.action_for(&event) {
+                    self.on_menu_action(action, control_flow);
                 }
             }
 
             UserEvent::HotKey(event) => {
-                let cmd = self.media_keys.as_ref().and_then(|m| m.command_for(&event));
+                let cmd = self
+                    .global_keys
+                    .as_ref()
+                    .and_then(|k| k.command_for(&event));
                 if let Some(cmd) = cmd {
                     self.run_command(&cmd);
                 }
@@ -320,16 +644,231 @@ impl App {
             TrayAction::Next => self.run_command(&PlayerCommand::Next),
             TrayAction::Previous => self.run_command(&PlayerCommand::Previous),
             TrayAction::Show => self.show_window(),
-            TrayAction::Restart => {
-                self.save_now();
-                restart();
-                *control_flow = ControlFlow::Exit;
+            TrayAction::Restart => self.relaunch(control_flow),
+            TrayAction::Quit => self.quit(control_flow),
+        }
+    }
+
+    /// Look up SponsorBlock segments for a new song on a background thread;
+    /// the result comes back as [`UserEvent::SegmentsReady`].
+    fn start_sponsorblock_fetch(&mut self, video_id: &str) {
+        self.segments = None;
+        if video_id.is_empty() {
+            return;
+        }
+        let (api_url, categories) = (
+            self.sponsorblock_cfg.api_url.clone(),
+            self.sponsorblock_cfg.categories.clone(),
+        );
+        let video_id = video_id.to_owned();
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sponsorblock".into())
+            .spawn(move || {
+                let result = sponsorblock::fetch(&HttpSegments, &api_url, &categories, &video_id);
+                let _ = proxy.send_event(UserEvent::SegmentsReady { video_id, result });
+            });
+        if let Err(e) = spawned {
+            eprintln!("[sponsorblock] could not start the lookup: {e}");
+        }
+    }
+
+    fn on_segments(&mut self, video_id: String, result: Result<Vec<Segment>, SponsorBlockError>) {
+        // A late answer for a song that is no longer playing is dropped.
+        if !self.now_playing.is_current(&video_id) {
+            return;
+        }
+        match result {
+            Ok(segments) => {
+                eprintln!("[sponsorblock] {video_id}: {} segment(s)", segments.len());
+                self.segments = Some((video_id, segments));
+                self.push_segments();
             }
-            TrayAction::Quit => {
-                self.quitting = true;
-                self.save_now();
-                *control_flow = ControlFlow::Exit;
+            Err(e) => eprintln!("[sponsorblock] {video_id}: {e}"),
+        }
+    }
+
+    /// Hand the current song's segments to sponsorblock.js.
+    fn push_segments(&self) {
+        let Some((video_id, segments)) = &self.segments else {
+            return;
+        };
+        // serde_json output is always a safe JS literal.
+        let js = format!(
+            "window.__ytmSponsorBlock?.set({}, {});",
+            serde_json::Value::from(video_id.as_str()),
+            serde_json::json!(segments)
+        );
+        if let Err(e) = self.webview.evaluate_script(&js) {
+            eprintln!("[sponsorblock] evaluate_script failed: {e}");
+        }
+    }
+
+    /// Put the filter lists' element-hiding rules for YouTube Music into the
+    /// page (after a page load, and once the lists are ready).
+    fn apply_hiding_css(&self) {
+        let engine = self.blocklist.as_ref().and_then(|slot| slot.get());
+        if let Some(css) = engine.and_then(|b| b.hiding_css(config::DEFAULT_URL)) {
+            webview::apply_hiding_css(&self.webview, &css);
+        }
+    }
+
+    /// A menu bar click (see src/menu.rs and `perry::settings`).
+    fn on_menu_action(&mut self, action: MenuAction, control_flow: &mut ControlFlow) {
+        if let Some(effect) = settings::apply(action, &mut self.cfg) {
+            self.save_now();
+            match effect {
+                Effect::Save => {}
+                Effect::Restart => {
+                    if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
+                        self.relaunch(control_flow);
+                    }
+                }
+                Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
+                Effect::Theme => {
+                    self.app_menu.set_css_files(&self.cfg.options.themes);
+                    self.apply_theme();
+                }
+                Effect::System => apply_system_settings(&self.cfg),
             }
+            self.app_menu.refresh(&self.cfg);
+            return;
+        }
+        match action {
+            MenuAction::ImportCss => {
+                let picked = dialogs::pick_css_file();
+                let added = picked
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .is_some_and(|p| settings::add_css(&mut self.cfg, p));
+                if added {
+                    self.save_now();
+                    self.app_menu.set_css_files(&self.cfg.options.themes);
+                    self.apply_theme();
+                }
+            }
+            MenuAction::EditConfig => {
+                self.save_now();
+                if let Err(e) = open::that_detached(Config::path()) {
+                    eprintln!("[menu] cannot open config.json: {e}");
+                }
+            }
+            MenuAction::Reload => {
+                if let Err(e) = self.webview.reload() {
+                    eprintln!("[webview] reload failed: {e}");
+                }
+            }
+            MenuAction::ZoomIn => self.zoom_by(Some(1.1)),
+            MenuAction::ZoomOut => self.zoom_by(Some(1.0 / 1.1)),
+            MenuAction::ZoomReset => self.zoom_by(None),
+            MenuAction::ToggleFullscreen => {
+                let on = self.window.fullscreen().is_none();
+                self.window
+                    .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+            }
+            MenuAction::GoBack => self.eval("history.back();"),
+            MenuAction::GoForward => self.eval("history.forward();"),
+            MenuAction::CopyUrl => {
+                let url = self.webview.url().unwrap_or_default();
+                let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(url));
+                if let Err(e) = copied {
+                    eprintln!("[menu] cannot copy the URL: {e}");
+                }
+            }
+            MenuAction::Restart => self.relaunch(control_flow),
+            MenuAction::Quit => self.quit(control_flow),
+            // Settings: handled by `settings::apply` above.
+            _ => {}
+        }
+    }
+
+    fn eval(&self, js: &str) {
+        if let Err(e) = self.webview.evaluate_script(js) {
+            eprintln!("[webview] evaluate_script failed: {e}");
+        }
+    }
+
+    /// Multiply the zoom by `factor`, or reset it to 100 % (`None`), within
+    /// the range WebView2 accepts. Same steps as Ctrl+= / Ctrl+-.
+    fn zoom_by(&mut self, factor: Option<f64>) {
+        webview::capture_zoom(&self.webview, &mut self.cfg);
+        let zoom = factor.map_or(1.0, |f| {
+            (self.cfg.zoom() * f).clamp(*config::ZOOM_RANGE.start(), *config::ZOOM_RANGE.end())
+        });
+        self.cfg.options.zoom_factor = zoom;
+        if let Err(e) = self.webview.zoom(zoom) {
+            eprintln!("[webview] cannot zoom: {e}");
+        }
+        self.saver.request_save();
+    }
+
+    /// Put the current colour scheme and custom CSS into the page, and
+    /// match the window frame and menu bar to it.
+    fn apply_theme(&self) {
+        let theme = self.cfg.options.color_theme;
+        let css = themes::page_css(theme, &self.cfg.options.themes);
+        self.eval(&themes::style_script(&css));
+        let dark = theme.is_dark();
+        self.window.set_theme(Some(if dark {
+            tao::window::Theme::Dark
+        } else {
+            tao::window::Theme::Light
+        }));
+        self.app_menu.set_dark(&self.window, dark);
+    }
+
+    /// Save, start a fresh copy, and exit this one.
+    fn relaunch(&mut self, control_flow: &mut ControlFlow) {
+        self.save_now();
+        restart();
+        *control_flow = ControlFlow::Exit;
+    }
+
+    /// Save and exit (even with a tray, where closing the window only hides it).
+    fn quit(&mut self, control_flow: &mut ControlFlow) {
+        self.quitting = true;
+        self.announce_stop();
+        self.save_now();
+        *control_flow = ControlFlow::Exit;
+    }
+
+    /// Replace a page that failed to load with the "Cannot load" page, whose
+    /// Retry goes back to the page that failed.
+    fn show_offline_page(&self, status: i32) {
+        let failed = self.webview.url().unwrap_or_default();
+        eprintln!("[webview] loading {failed} failed (WebView2 error status {status})");
+        let html = offline::page(&failed, self.cfg.start_url());
+        if let Err(e) = self.webview.load_html(&html) {
+            eprintln!("[webview] cannot show the offline page: {e}");
+        }
+    }
+
+    /// Ask what to do about a crashed or hung page.
+    ///
+    /// The dialog is modal and blocks the event loop, so WebView2 may report
+    /// the same failure again meanwhile; reports arriving within 5 s of the
+    /// dialog closing are ignored, so it does not pop straight back up.
+    fn on_page_failed(&mut self, failure: webview::PageFailure, control_flow: &mut ControlFlow) {
+        const QUIET: Duration = Duration::from_secs(5);
+        if self
+            .last_failure_prompt
+            .is_some_and(|at| at.elapsed() < QUIET)
+        {
+            return;
+        }
+        eprintln!("[webview] page failure: {failure:?}");
+        self.show_window();
+        let choice = dialogs::page_failed(failure);
+        self.last_failure_prompt = Some(Instant::now());
+        match choice {
+            dialogs::FailureChoice::Wait => {}
+            dialogs::FailureChoice::Reload => {
+                if let Err(e) = self.webview.reload() {
+                    eprintln!("[webview] reload failed: {e}");
+                }
+            }
+            dialogs::FailureChoice::Relaunch => self.relaunch(control_flow),
+            dialogs::FailureChoice::Quit => self.quit(control_flow),
         }
     }
 
@@ -338,14 +877,33 @@ impl App {
             session::on_bridge_message(raw, &mut self.cfg, &self.now_playing, &mut self.saver);
         match outcome {
             BridgeOutcome::Nothing => {}
-            BridgeOutcome::TrayChanged => self.update_tray(),
+            BridgeOutcome::Progress => self.update_presence(),
+            BridgeOutcome::TrayChanged => {
+                self.update_tray();
+                self.update_presence();
+                self.update_scrobbler();
+            }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
+                self.update_presence();
+                self.update_scrobbler();
                 if self.lyrics_cfg.enabled {
                     self.start_lyrics_search(&song);
                 }
+                if self.sponsorblock_cfg.enabled {
+                    self.start_sponsorblock_fetch(&song.video_id);
+                }
+            }
+            BridgeOutcome::PageResponse { id, data } => {
+                self.page_requests.resolve(id, data);
             }
             BridgeOutcome::PageReady => {
+                self.apply_hiding_css();
+                // A reload runs the start-up theme script; re-apply the current one.
+                self.apply_theme();
+                self.push_segments();
+                // A reloaded page cannot answer what the old one was asked.
+                self.page_requests.cancel_all();
                 let cached = self
                     .now_playing
                     .current_video_id()
@@ -354,6 +912,57 @@ impl App {
                     push_lyrics(&self.webview, payload);
                 }
             }
+        }
+    }
+
+    /// Forward an API page request to bridge.js; its answer comes back as a
+    /// [`BridgeOutcome::PageResponse`].
+    fn ask_page(&mut self, request: &PageRequest, reply: oneshot::Sender<Value>) {
+        let id = self.page_requests.insert(reply);
+        if let Err(e) = self.webview.evaluate_script(&request.to_js(id)) {
+            eprintln!("[webview] evaluate_script failed: {e}");
+            // Dropping the sender tells the API caller right away.
+            self.page_requests.cancel(id);
+        }
+    }
+
+    /// Save a newly approved API client in the config.
+    fn remember_api_client(&mut self, id: String) {
+        let mut api: ApiServerConfig = self.cfg.plugin("api-server");
+        if !api.authorized_clients.contains(&id) {
+            eprintln!("[api-server] allowed client {id:?}");
+            api.authorized_clients.push(id);
+            self.cfg.set_plugin("api-server", &api);
+            self.saver.request_save();
+        }
+    }
+
+    /// Tell WebSocket clients that playback stops, as the original does on
+    /// `before-quit`. Best effort: the process may exit before it is sent.
+    fn announce_stop(&self) {
+        let position = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .map_or(0.0, |s| s.elapsed_seconds);
+        self.now_playing.publish(&ApiEvent::PlayerStateChanged {
+            is_playing: false,
+            position,
+        });
+    }
+
+    /// Tell the scrobbler about a song change or play/pause.
+    fn update_scrobbler(&self) {
+        if let (Some(scrobbler), Some(song)) = (&self.scrobbler, &self.now_playing.read().song) {
+            scrobbler.update(song);
+        }
+    }
+
+    /// Tell Discord what is playing (it decides itself how often to update).
+    fn update_presence(&self) {
+        if let (Some(discord), Some(song)) = (&self.discord, &self.now_playing.read().song) {
+            discord.update(song);
         }
     }
 
@@ -388,7 +997,13 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("lyrics".into())
             .spawn(move || {
-                let result = lyrics::search(&HttpLrcLib, &query, show_inexact);
+                let result = youtube_lyrics::search_all(
+                    &HttpLrcLib,
+                    &HttpYouTube,
+                    &query,
+                    &video_id,
+                    show_inexact,
+                );
                 let _ = proxy.send_event(UserEvent::LyricsReady { video_id, result });
             });
         if let Err(e) = spawned {

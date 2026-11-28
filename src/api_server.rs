@@ -1,34 +1,34 @@
-//! Local HTTP API for remote control (Stream Deck, scripts, ...).
+//! Local HTTP + WebSocket API for remote control (Stream Deck, scripts, web
+//! remotes, ...).
 //!
-//! ORIGIN: the "api-server" plugin (`dist/main/api-server-*.js`). The
-//! original is a Hono + OpenAPI server on port 26538 with ~30 routes,
-//! a WebSocket feed and token auth. This port keeps the **same paths, verbs,
-//! JSON bodies and status codes** for the player-control routes, so existing
-//! clients of the original API work with it:
+//! ORIGIN: the "api-server" plugin (`src/plugins/api-server/` in
+//! pear-desktop). The original is a Hono + OpenAPI server on port 26538.
+//! This port keeps the **same paths, verbs, JSON bodies and status codes**,
+//! so clients of the original API work with it:
 //!
-//! | Method | Path                     | Body                  | Reply |
-//! |--------|--------------------------|-----------------------|-------|
-//! | POST   | /api/v1/previous         |                       | 204   |
-//! | POST   | /api/v1/next             |                       | 204   |
-//! | POST   | /api/v1/play             |                       | 204   |
-//! | POST   | /api/v1/pause            |                       | 204   |
-//! | POST   | /api/v1/toggle-play      |                       | 204   |
-//! | POST   | /api/v1/like             |                       | 204   |
-//! | POST   | /api/v1/dislike          |                       | 204   |
-//! | POST   | /api/v1/shuffle          |                       | 204   |
-//! | POST   | /api/v1/toggle-mute      |                       | 204   |
-//! | POST   | /api/v1/seek-to          | `{"seconds": n}`      | 204   |
-//! | POST   | /api/v1/go-back          | `{"seconds": n}`      | 204   |
-//! | POST   | /api/v1/go-forward       | `{"seconds": n}`      | 204   |
-//! | POST   | /api/v1/switch-repeat    | `{"iteration": n}`    | 204   |
-//! | POST   | /api/v1/volume           | `{"volume": n}`       | 204   |
-//! | POST   | /api/v1/fullscreen       | `{"state": bool}`     | 204   |
-//! | GET    | /api/v1/song (+ /song-info) |                    | 200 SongInfo / 204 if nothing |
-//! | GET    | /api/v1/like-state       |                       | `{"state": "LIKE"\|...\|null}` |
-//! | GET    | /api/v1/shuffle          |                       | `{"state": bool}` |
-//! | GET    | /api/v1/repeat-mode      |                       | `{"mode": "NONE"\|"ALL"\|"ONE"\|null}` |
-//! | GET    | /api/v1/volume           |                       | `{"state": n, "isMuted": bool}` |
-//! | GET    | /api/v1/fullscreen       |                       | `{"state": bool}` |
+//! | Method | Path                        | Body                                   | Reply |
+//! |--------|-----------------------------|----------------------------------------|-------|
+//! | POST   | /api/v1/previous, /next, /play, /pause, /toggle-play | | 204 |
+//! | POST   | /api/v1/like, /dislike, /shuffle, /toggle-mute | | 204 |
+//! | POST   | /api/v1/seek-to, /go-back, /go-forward | `{"seconds": n}`        | 204   |
+//! | POST   | /api/v1/switch-repeat       | `{"iteration": n}`                     | 204   |
+//! | POST   | /api/v1/volume              | `{"volume": n}`                        | 204   |
+//! | POST   | /api/v1/fullscreen          | `{"state": bool}`                      | 204   |
+//! | GET    | /api/v1/song (+ /song-info) |                                        | 200 SongInfo / 204 |
+//! | GET    | /api/v1/like-state, /shuffle, /repeat-mode, /volume, /fullscreen | | 200 |
+//! | GET    | /api/v1/queue (+ /queue-info) |                                      | 200 queue / 204 |
+//! | GET    | /api/v1/queue/next          |                                        | 200 song / 204 |
+//! | POST   | /api/v1/queue               | `{"videoId", "insertPosition"?}`       | 204   |
+//! | PATCH  | /api/v1/queue               | `{"index": n}` (play that song)        | 204   |
+//! | DELETE | /api/v1/queue               |                                        | 204   |
+//! | PATCH  | /api/v1/queue/{index}       | `{"toIndex": n}`                       | 204   |
+//! | DELETE | /api/v1/queue/{index}       |                                        | 204   |
+//! | POST   | /api/v1/search              | `{"query", "params"?, "continuation"?}` | 200 results |
+//! | GET    | /api/v1/ws                  | `?token=...` (WebSocket)               | 101   |
+//! | POST   | /auth/{id}                  |                                        | 200 `{"accessToken"}` / 403 |
+//!
+//! Modules: `routes` (everything under `/api/v1` except the WebSocket),
+//! `ws` (the WebSocket feed) and `auth` (tokens and who needs one).
 //!
 //! VOLUME QUIRK (inherited from the original, kept on purpose): `POST
 //! /volume` sets the volume **slider** (`updateVolume()`), while `GET
@@ -36,36 +36,33 @@
 //! Music maps one to the other with a curve, so they differ. Measured: slider
 //! 100 → 100, 50 → 20, 37 → 12.
 //!
-//! NOT PORTED (they reply `501 Not Implemented`): the queue routes, search,
-//! the WebSocket feed (`/api/v1/ws`) and the auth/token routes (`/auth/{id}`).
+//! SECURITY: see `auth`. In short, programs on this PC need no token, and
+//! anything else needs one, which the user approves once per client.
 //!
-//! SECURITY: there is **no authentication**, so the default host is
-//! `127.0.0.1`, meaning only programs on this PC can connect. Do not
-//! change `hostname` to `0.0.0.0` unless you trust everyone on your network.
-//!
-//! THREADING: the server runs on its own thread. It never touches the
-//! window or web view directly. Commands go to the main thread through
-//! the `send_command` callback (an event-loop proxy in main.rs), and GET
-//! requests are answered from the [`NowPlaying`] cache the main thread keeps
-//! up to date.
-//!
-//! TESTING: the private `route()` function holds all the routing logic and
-//! takes plain values (method, URL, body reader), so the tests below
-//! exercise every route without opening a socket.
+//! THREADING: the server runs a single-threaded `tokio` runtime on its own
+//! thread. It never touches the window or web view. It reaches them through
+//! the [`PlayerBackend`] trait (an event-loop proxy in main.rs), and answers
+//! most GET requests from the [`NowPlaying`] cache the main thread keeps up
+//! to date. Queue info and search need the page itself: they are
+//! [`PageRequest`]s, answered asynchronously through [`PageRequests`].
+
+mod auth;
+mod routes;
+mod ws;
 
 use crate::bridge::PlayerState;
-use crate::config::ApiServerConfig;
-use crate::player::{LikeStatus, PlayerCommand};
+use crate::config::{ApiServerConfig, AuthStrategy};
+use crate::player::PlayerCommand;
 use crate::song_info::SongInfo;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{Value, json};
-use std::io::Read;
+use std::collections::{HashMap, HashSet};
+use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
-use tiny_http::{Header, Method, Request, Response, Server};
+use tokio::sync::{broadcast, oneshot};
 
-/// Everything the GET routes can report. Written by the main thread,
+/// Everything the cached GET routes can report. Written by the main thread,
 /// read by the API thread.
 #[derive(Debug, Default)]
 pub struct NowPlaying {
@@ -75,15 +72,32 @@ pub struct NowPlaying {
     pub player: PlayerState,
 }
 
+/// How many WebSocket events may queue up for a slow client before it
+/// starts skipping old ones.
+const EVENT_BUFFER: usize = 64;
+
 /// [`NowPlaying`] shared between the main thread (the only writer) and the
-/// API thread (a reader).
+/// API thread, plus the feed of [`ApiEvent`]s for WebSocket clients.
 ///
 /// An `RwLock` lets the API thread read without waiting on other readers.
 /// `Arc` is a thread-safe reference count, so `clone()` hands out another
 /// handle to the **same** data (like passing a Python object reference),
 /// not a copy.
-#[derive(Debug, Clone, Default)]
-pub struct SharedNowPlaying(Arc<RwLock<NowPlaying>>);
+#[derive(Debug, Clone)]
+pub struct SharedNowPlaying {
+    state: Arc<RwLock<NowPlaying>>,
+    /// Each event is serialised once and shared (`Arc<str>`) by every client.
+    events: broadcast::Sender<Arc<str>>,
+}
+
+impl Default for SharedNowPlaying {
+    fn default() -> Self {
+        Self {
+            state: Arc::default(),
+            events: broadcast::channel(EVENT_BUFFER).0,
+        }
+    }
+}
 
 impl SharedNowPlaying {
     /// Lock for reading. The guard unlocks when it goes out of scope.
@@ -92,12 +106,12 @@ impl SharedNowPlaying {
     /// write here is a plain field assignment, so the data is still
     /// consistent then, and we keep using it instead of failing.
     pub fn read(&self) -> RwLockReadGuard<'_, NowPlaying> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
+        self.state.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Lock for writing. Poisoning is handled as in [`Self::read`].
     pub fn write(&self) -> RwLockWriteGuard<'_, NowPlaying> {
-        self.0.write().unwrap_or_else(PoisonError::into_inner)
+        self.state.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Video id of the current track, if any.
@@ -112,6 +126,257 @@ impl SharedNowPlaying {
             .as_ref()
             .is_some_and(|s| s.video_id == video_id)
     }
+
+    /// Send an event to every connected WebSocket client. Does nothing (and
+    /// costs only the serialisation) when nobody is connected.
+    pub fn publish(&self, event: &ApiEvent<'_>) {
+        if self.events.receiver_count() == 0 {
+            return;
+        }
+        match serde_json::to_string(event) {
+            // `send` only fails when there are no receivers; that is fine.
+            Ok(json) => drop(self.events.send(json.into())),
+            Err(e) => eprintln!("[api-server] cannot serialise event: {e}"),
+        }
+    }
+
+    /// Start receiving published events.
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<str>> {
+        self.events.subscribe()
+    }
+
+    /// The `PLAYER_INFO` snapshot a WebSocket client gets when it connects.
+    pub fn player_info(&self) -> String {
+        let now = self.read();
+        let event = ApiEvent::PlayerInfo {
+            song: now.song.as_ref(),
+            // Original: `songInfo ? !songInfo.isPaused : false`, where an
+            // unknown (undefined) isPaused counts as playing.
+            is_playing: now.song.as_ref().is_some_and(|s| s.is_paused != Some(true)),
+            muted: now.player.is_muted,
+            position: now.song.as_ref().map_or(0.0, |s| s.elapsed_seconds),
+            volume: now.player.volume,
+            repeat: now.player.repeat_mode.as_deref().unwrap_or("NONE"),
+            shuffle: now.player.shuffle,
+        };
+        serde_json::to_string(&event).unwrap_or_else(|_| json!({"type": "PLAYER_INFO"}).to_string())
+    }
+}
+
+/// A message on the WebSocket feed. Same `type` names and fields as the
+/// original's `DataTypes` (routes/websocket.ts).
+#[derive(Debug, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    rename_all_fields = "camelCase"
+)]
+pub enum ApiEvent<'a> {
+    /// Full state, sent once when a client connects.
+    PlayerInfo {
+        /// The current track, if any.
+        song: Option<&'a SongInfo>,
+        /// Whether it is playing.
+        is_playing: bool,
+        /// Whether the player is muted.
+        muted: bool,
+        /// Position in seconds.
+        position: f64,
+        /// Volume 0-100.
+        volume: f64,
+        /// `"NONE"`, `"ALL"` or `"ONE"`.
+        repeat: &'a str,
+        /// Whether shuffle is on.
+        shuffle: bool,
+    },
+    /// A new track started.
+    VideoChanged {
+        /// The new track.
+        song: &'a SongInfo,
+        /// Always 0.
+        position: f64,
+    },
+    /// Play or pause.
+    PlayerStateChanged {
+        /// Whether it is playing now.
+        is_playing: bool,
+        /// Position in seconds.
+        position: f64,
+    },
+    /// Progress (about once a second).
+    PositionChanged {
+        /// Position in seconds.
+        position: f64,
+    },
+    /// Volume or mute changed.
+    VolumeChanged {
+        /// Volume 0-100.
+        volume: f64,
+        /// Whether the player is muted.
+        muted: bool,
+    },
+    /// Repeat mode changed.
+    RepeatChanged {
+        /// `"NONE"`, `"ALL"` or `"ONE"`.
+        repeat: &'a str,
+    },
+    /// Shuffle changed.
+    ShuffleChanged {
+        /// Whether shuffle is on.
+        shuffle: bool,
+    },
+}
+
+/// Something only the page can answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PageRequest {
+    /// The queue's items (`#queue`'s internal list), as in the original's
+    /// `peard:get-queue`.
+    Queue,
+    /// A YouTube Music search, as in the original's `peard:search`.
+    Search {
+        /// What to search for.
+        query: String,
+        /// YouTube's search filter token (e.g. "songs only"), if any.
+        params: Option<String>,
+        /// Token for the next page of a previous search, if any.
+        continuation: Option<String>,
+    },
+}
+
+impl PageRequest {
+    /// The JavaScript that asks bridge.js; it answers with a
+    /// [`crate::bridge::BridgeMessage::Response`] carrying the same `id`.
+    /// Arguments go through `serde_json`, so they cannot inject code.
+    pub fn to_js(&self, id: u64) -> String {
+        let (name, args) = match self {
+            PageRequest::Queue => ("getQueue", json!([])),
+            PageRequest::Search {
+                query,
+                params,
+                continuation,
+            } => ("search", json!([query, params, continuation])),
+        };
+        format!(
+            "window.__ytmBridge?.request({id}, {}, ...{args});",
+            json!(name)
+        )
+    }
+}
+
+/// Page requests waiting for their answer, by id. Owned by the main thread.
+#[derive(Debug, Default)]
+pub struct PageRequests {
+    next_id: u64,
+    pending: HashMap<u64, oneshot::Sender<Value>>,
+}
+
+impl PageRequests {
+    /// Remember where an answer goes; returns the id to send the page.
+    /// Requests whose API caller already gave up are dropped first, so the
+    /// map cannot grow while the page is not answering.
+    pub fn insert(&mut self, reply: oneshot::Sender<Value>) -> u64 {
+        self.pending.retain(|_, waiting| !waiting.is_closed());
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        self.pending.insert(id, reply);
+        id
+    }
+
+    /// Deliver the page's answer. Returns `false` for an unknown id (or a
+    /// caller that already gave up).
+    pub fn resolve(&mut self, id: u64, data: Value) -> bool {
+        self.pending
+            .remove(&id)
+            .is_some_and(|reply| reply.send(data).is_ok())
+    }
+
+    /// Forget one request (its caller then gets "no answer" at once).
+    pub fn cancel(&mut self, id: u64) {
+        self.pending.remove(&id);
+    }
+
+    /// Forget every request, e.g. when the page reloads and can no longer
+    /// answer what the old page was asked.
+    pub fn cancel_all(&mut self) {
+        self.pending.clear();
+    }
+
+    /// Number of requests still waiting.
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Whether no request is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+}
+
+/// How the API server reaches the rest of the app. main.rs implements it by
+/// posting events to the window's event loop; the tests use a fake.
+///
+/// `Send + Sync + 'static` means one instance can be shared by every
+/// request handler on the server thread.
+pub trait PlayerBackend: Send + Sync + 'static {
+    /// Run a player command (fire and forget).
+    fn command(&self, cmd: PlayerCommand);
+
+    /// Ask the page something. The answer arrives on the returned receiver;
+    /// if the sender is dropped instead, the page could not be asked.
+    fn page_request(&self, request: PageRequest) -> oneshot::Receiver<Value>;
+
+    /// Ask the user whether client `id`, connecting from `origin`, may
+    /// control the app. **Blocks** until they answer.
+    fn confirm_client(&self, id: &str, origin: IpAddr) -> bool;
+
+    /// Client `id` was approved: remember it in the config file.
+    fn client_authorized(&self, id: &str);
+}
+
+/// Who may use the API without a token, and how tokens are signed.
+#[derive(Debug)]
+struct AuthSettings {
+    strategy: AuthStrategy,
+    secret: Vec<u8>,
+    authorized: HashSet<String>,
+}
+
+/// Everything a request handler can reach. Shared by all handlers.
+struct ApiState {
+    now_playing: SharedNowPlaying,
+    backend: Arc<dyn PlayerBackend>,
+    auth: RwLock<AuthSettings>,
+    /// Held while an approval dialog is open, so a client cannot stack up
+    /// dialogs by sending many requests at once.
+    dialog: tokio::sync::Mutex<()>,
+}
+
+impl ApiState {
+    fn new(
+        cfg: &ApiServerConfig,
+        now_playing: SharedNowPlaying,
+        backend: Arc<dyn PlayerBackend>,
+    ) -> Self {
+        Self {
+            now_playing,
+            backend,
+            auth: RwLock::new(AuthSettings {
+                strategy: cfg.auth_strategy,
+                secret: cfg.secret.as_bytes().to_vec(),
+                authorized: cfg.authorized_clients.iter().cloned().collect(),
+            }),
+            dialog: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn auth(&self) -> RwLockReadGuard<'_, AuthSettings> {
+        self.auth.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn auth_mut(&self) -> RwLockWriteGuard<'_, AuthSettings> {
+        self.auth.write().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// Why the API server could not start.
@@ -122,412 +387,185 @@ pub enum ApiServerError {
     Bind {
         /// The `hostname:port` that was tried.
         addr: String,
-        /// The error from the HTTP server.
-        source: Box<dyn std::error::Error + Send + Sync>,
+        /// The OS error.
+        source: std::io::Error,
     },
     /// The OS refused to start the server thread.
     #[error("cannot start the API server thread: {0}")]
-    Spawn(#[from] std::io::Error),
+    Spawn(#[source] std::io::Error),
+    /// `secret` is empty; call [`ApiServerConfig::ensure_secret`] first.
+    #[error("the API server has no token secret")]
+    NoSecret,
 }
-
-/// Request bodies larger than this are rejected (they are all tiny JSON).
-const MAX_BODY: u64 = 16 * 1024;
 
 /// Start the server on a background thread.
 ///
 /// # Arguments
 ///
-/// * `cfg` - Host and port to listen on
-/// * `state` - Cache the GET routes answer from
-/// * `send_command` - Called (on the server thread) for every command route
+/// * `cfg` - Address, auth strategy, secret and approved clients
+/// * `now_playing` - Cache the GET routes answer from, and the event feed
+/// * `backend` - How commands and page requests reach the app
 ///
 /// # Errors
 ///
-/// Returns [`ApiServerError::Bind`] if the address cannot be bound and
+/// Returns [`ApiServerError::NoSecret`] without a secret,
+/// [`ApiServerError::Bind`] if the address cannot be bound and
 /// [`ApiServerError::Spawn`] if the thread cannot be created.
 pub fn start(
     cfg: &ApiServerConfig,
-    state: SharedNowPlaying,
-    send_command: impl Fn(PlayerCommand) + Send + 'static,
+    now_playing: SharedNowPlaying,
+    backend: Arc<dyn PlayerBackend>,
 ) -> Result<(), ApiServerError> {
+    if cfg.secret.is_empty() {
+        return Err(ApiServerError::NoSecret);
+    }
     let addr = format!("{}:{}", cfg.hostname, cfg.port);
-    let server = Server::http(&addr).map_err(|source| ApiServerError::Bind {
+    // Bind here, on the caller's thread, so a busy port is reported at once.
+    let bind_error = |source| ApiServerError::Bind {
         addr: addr.clone(),
         source,
-    })?;
+    };
+    let listener = TcpListener::bind(&addr).map_err(bind_error)?;
+    listener.set_nonblocking(true).map_err(bind_error)?;
     eprintln!("[api-server] listening on http://{addr}/api/v1/");
 
-    // Built once here instead of once per request. The bytes are a fixed
-    // ASCII header, so this cannot fail.
-    let json_header = Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-        .expect("static Content-Type header is valid ASCII");
-
+    let state = Arc::new(ApiState::new(cfg, now_playing, backend));
     thread::Builder::new()
         .name("api-server".into())
         .spawn(move || {
-            // tiny_http hands us requests one at a time; every handler is
-            // quick (no waiting on the page), so one thread is plenty.
-            for request in server.incoming_requests() {
-                handle(request, &state, &send_command, &json_header);
+            // One thread is plenty: handlers only wait on the page or a dialog.
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => return eprintln!("[api-server] cannot start runtime: {e}"),
+            };
+            if let Err(e) = runtime.block_on(serve(listener, state)) {
+                eprintln!("[api-server] stopped: {e}");
             }
-        })?;
+        })
+        .map_err(ApiServerError::Spawn)?;
     Ok(())
 }
 
-/// Parse a JSON body into `T`, reading at most [`MAX_BODY`] bytes.
-/// `DeserializeOwned` means "can be built from JSON without borrowing from it".
-fn read_json<T: DeserializeOwned>(body: impl Read) -> Option<T> {
-    serde_json::from_reader(body.take(MAX_BODY)).ok()
+/// Serve requests on `listener` until the process exits.
+async fn serve(listener: TcpListener, state: Arc<ApiState>) -> std::io::Result<()> {
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    // `with_connect_info` gives handlers the client's address (for auth).
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
 }
 
-// Request body shapes, same field names as the original zod schemas.
-#[derive(Deserialize)]
-struct Seconds {
-    seconds: f64,
-}
-#[derive(Deserialize)]
-struct Iteration {
-    iteration: f64,
-}
-#[derive(Deserialize)]
-struct Volume {
-    volume: f64,
-}
-#[derive(Deserialize)]
-struct State {
-    state: bool,
+/// The whole API: routes, auth and CORS.
+fn router(state: Arc<ApiState>) -> axum::Router {
+    use tower_http::cors::CorsLayer;
+
+    axum::Router::new()
+        .merge(routes::router(&state))
+        .merge(ws::router())
+        .merge(auth::router())
+        // Hono's `cors()` default: any origin, the usual methods. Plus the
+        // header web remotes need to reach a local address from a website.
+        .layer(CorsLayer::permissive().allow_private_network(true))
+        .with_state(state)
 }
 
-/// What to send back.
-#[derive(Debug, PartialEq)]
-enum Reply {
-    NoContent,
-    Json(Value),
-    BadRequest,
-    NotFound,
-    NotImplemented,
-}
-
-/// Work out the reply to one request, sending a command if it is one.
-/// `body` is only read by the routes that take a JSON body.
-fn route(
-    method: &Method,
-    url: &str,
-    body: impl Read,
-    state: &SharedNowPlaying,
-    send: &impl Fn(PlayerCommand),
-) -> Reply {
-    // Drop any "?query" part; none of the ported routes use it.
-    let path = url.split('?').next().unwrap_or_default();
-
-    // A parsed command is sent and answered with 204; a body that did not
-    // parse (`None`) is a 400.
-    let dispatch = |cmd: Option<PlayerCommand>| match cmd {
-        Some(cmd) => {
-            send(cmd);
-            Reply::NoContent
-        }
-        None => Reply::BadRequest,
-    };
-    let simple = |cmd: PlayerCommand| dispatch(Some(cmd));
-
-    match (method, path) {
-        // ---- commands -------------------------------------------------------
-        (Method::Post, "/api/v1/previous") => simple(PlayerCommand::Previous),
-        (Method::Post, "/api/v1/next") => simple(PlayerCommand::Next),
-        (Method::Post, "/api/v1/play") => simple(PlayerCommand::Play),
-        (Method::Post, "/api/v1/pause") => simple(PlayerCommand::Pause),
-        (Method::Post, "/api/v1/toggle-play") => simple(PlayerCommand::PlayPause),
-        (Method::Post, "/api/v1/like") => simple(PlayerCommand::SetLike(LikeStatus::Like)),
-        (Method::Post, "/api/v1/dislike") => simple(PlayerCommand::SetLike(LikeStatus::Dislike)),
-        (Method::Post, "/api/v1/shuffle") => simple(PlayerCommand::Shuffle),
-        (Method::Post, "/api/v1/toggle-mute") => simple(PlayerCommand::ToggleMute),
-        (Method::Post, "/api/v1/seek-to") => {
-            dispatch(read_json(body).map(|b: Seconds| PlayerCommand::SeekTo(b.seconds)))
-        }
-        (Method::Post, "/api/v1/go-back") => {
-            dispatch(read_json(body).map(|b: Seconds| PlayerCommand::SeekBy(-b.seconds)))
-        }
-        (Method::Post, "/api/v1/go-forward") => {
-            dispatch(read_json(body).map(|b: Seconds| PlayerCommand::SeekBy(b.seconds)))
-        }
-        // `as u32` saturates: NaN and negatives become 0, huge values u32::MAX.
-        (Method::Post, "/api/v1/switch-repeat") => dispatch(
-            read_json(body).map(|b: Iteration| PlayerCommand::SwitchRepeat(b.iteration as u32)),
-        ),
-        (Method::Post, "/api/v1/volume") => {
-            dispatch(read_json(body).map(|b: Volume| PlayerCommand::SetVolume(b.volume)))
-        }
-        (Method::Post, "/api/v1/fullscreen") => {
-            dispatch(read_json(body).map(|b: State| PlayerCommand::SetFullscreen(b.state)))
-        }
-
-        // ---- queries (answered from the cache) -------------------------------
-        (Method::Get, "/api/v1/song" | "/api/v1/song-info") => match &state.read().song {
-            Some(song) => Reply::Json(serde_json::to_value(song).unwrap_or(Value::Null)),
-            None => Reply::NoContent, // original: 204 when nothing is playing
-        },
-        (Method::Get, "/api/v1/like-state") => {
-            Reply::Json(json!({ "state": state.read().player.like_status }))
-        }
-        (Method::Get, "/api/v1/shuffle") => {
-            Reply::Json(json!({ "state": state.read().player.shuffle }))
-        }
-        (Method::Get, "/api/v1/repeat-mode") => {
-            Reply::Json(json!({ "mode": state.read().player.repeat_mode }))
-        }
-        (Method::Get, "/api/v1/volume") => {
-            let now = state.read();
-            Reply::Json(json!({ "state": now.player.volume, "isMuted": now.player.is_muted }))
-        }
-        (Method::Get, "/api/v1/fullscreen") => {
-            Reply::Json(json!({ "state": state.read().player.fullscreen }))
-        }
-
-        // ---- original routes this port does not implement --------------------
-        (_, p)
-            if p.starts_with("/api/v1/queue")
-                || p == "/api/v1/ws"
-                || p == "/api/v1/search"
-                || p.starts_with("/auth/") =>
-        {
-            Reply::NotImplemented
-        }
-
-        _ => Reply::NotFound,
-    }
-}
-
-/// Answer one request and send the response.
-fn handle(
-    mut req: Request,
-    state: &SharedNowPlaying,
-    send: &impl Fn(PlayerCommand),
-    json_header: &Header,
-) {
-    // Copied out because reading the body below borrows `req` mutably.
-    let url = req.url().to_owned();
-    let method = req.method().clone();
-    let reply = route(&method, &url, req.as_reader(), state, send);
-
-    let response = match reply {
-        Reply::NoContent => req.respond(Response::empty(204)),
-        Reply::Json(v) => {
-            req.respond(Response::from_string(v.to_string()).with_header(json_header.clone()))
-        }
-        Reply::BadRequest => req.respond(
-            Response::from_string(r#"{"error":"invalid JSON body"}"#).with_status_code(400),
-        ),
-        Reply::NotFound => req.respond(Response::empty(404)),
-        Reply::NotImplemented => req.respond(
-            Response::from_string(r#"{"error":"not implemented in this port"}"#)
-                .with_status_code(501),
-        ),
-    };
-    if let Err(err) = response {
-        eprintln!("[api-server] failed to send response: {err}");
-    }
-}
+#[cfg(test)]
+mod test_support;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
 
-    /// Run one request through [`route`] and return the reply plus every
-    /// command it sent. `RefCell` lets the `Fn` closure push into the list.
-    fn call(
-        method: Method,
-        url: &str,
-        body: &str,
-        state: &SharedNowPlaying,
-    ) -> (Reply, Vec<PlayerCommand>) {
-        let sent = RefCell::new(Vec::new());
-        let reply = route(&method, url, body.as_bytes(), state, &|cmd| {
-            sent.borrow_mut().push(cmd)
-        });
-        (reply, sent.into_inner())
+    #[test]
+    fn page_requests_deliver_answers_by_id() {
+        let mut pending = PageRequests::default();
+        let (tx_a, mut rx_a) = oneshot::channel();
+        let (tx_b, mut rx_b) = oneshot::channel();
+        let a = pending.insert(tx_a);
+        let b = pending.insert(tx_b);
+        assert_ne!(a, b);
+
+        assert!(pending.resolve(b, json!("second")));
+        assert!(pending.resolve(a, json!("first")));
+        assert_eq!(rx_a.try_recv().ok(), Some(json!("first")));
+        assert_eq!(rx_b.try_recv().ok(), Some(json!("second")));
+        assert!(!pending.resolve(a, Value::Null)); // already answered
+        assert!(pending.is_empty());
     }
 
     #[test]
-    fn simple_commands_send_and_reply_204() {
-        let state = SharedNowPlaying::default();
-        let cases = [
-            ("/api/v1/previous", PlayerCommand::Previous),
-            ("/api/v1/next", PlayerCommand::Next),
-            ("/api/v1/play", PlayerCommand::Play),
-            ("/api/v1/pause", PlayerCommand::Pause),
-            ("/api/v1/toggle-play", PlayerCommand::PlayPause),
-            ("/api/v1/like", PlayerCommand::SetLike(LikeStatus::Like)),
-            (
-                "/api/v1/dislike",
-                PlayerCommand::SetLike(LikeStatus::Dislike),
-            ),
-            ("/api/v1/shuffle", PlayerCommand::Shuffle),
-            ("/api/v1/toggle-mute", PlayerCommand::ToggleMute),
-        ];
-        for (url, expected) in cases {
-            let (reply, sent) = call(Method::Post, url, "", &state);
-            assert_eq!(reply, Reply::NoContent, "{url}");
-            assert_eq!(sent, vec![expected], "{url}");
-        }
+    fn abandoned_requests_are_pruned_and_cancel_drops_the_sender() {
+        let mut pending = PageRequests::default();
+        let (tx, rx) = oneshot::channel();
+        pending.insert(tx);
+        drop(rx); // the API caller timed out
+        let (tx, mut rx) = oneshot::channel();
+        let id = pending.insert(tx);
+        assert_eq!(pending.len(), 1);
+
+        pending.cancel(id);
+        assert!(rx.try_recv().is_err());
+        pending.cancel_all();
+        assert!(pending.is_empty());
     }
 
     #[test]
-    fn body_commands_parse_their_json() {
-        let state = SharedNowPlaying::default();
-        let cases = [
-            (
-                "/api/v1/seek-to",
-                r#"{"seconds":30}"#,
-                PlayerCommand::SeekTo(30.0),
-            ),
-            (
-                "/api/v1/go-back",
-                r#"{"seconds":5}"#,
-                PlayerCommand::SeekBy(-5.0),
-            ),
-            (
-                "/api/v1/go-forward",
-                r#"{"seconds":5}"#,
-                PlayerCommand::SeekBy(5.0),
-            ),
-            (
-                "/api/v1/switch-repeat",
-                r#"{"iteration":2}"#,
-                PlayerCommand::SwitchRepeat(2),
-            ),
-            (
-                "/api/v1/switch-repeat",
-                r#"{"iteration":-3}"#,
-                PlayerCommand::SwitchRepeat(0),
-            ),
-            (
-                "/api/v1/volume",
-                r#"{"volume":40}"#,
-                PlayerCommand::SetVolume(40.0),
-            ),
-            (
-                "/api/v1/fullscreen",
-                r#"{"state":true}"#,
-                PlayerCommand::SetFullscreen(true),
-            ),
-        ];
-        for (url, body, expected) in cases {
-            let (reply, sent) = call(Method::Post, url, body, &state);
-            assert_eq!(reply, Reply::NoContent, "{url} {body}");
-            assert_eq!(sent, vec![expected], "{url} {body}");
-        }
-    }
-
-    #[test]
-    fn bad_body_is_400_and_sends_nothing() {
-        let state = SharedNowPlaying::default();
-        for body in ["", "not json", r#"{"seconds":"ten"}"#, r#"{"wrong":1}"#] {
-            let (reply, sent) = call(Method::Post, "/api/v1/seek-to", body, &state);
-            assert_eq!(reply, Reply::BadRequest, "{body}");
-            assert!(sent.is_empty(), "{body}");
-        }
-    }
-
-    #[test]
-    fn oversized_body_is_rejected() {
-        let state = SharedNowPlaying::default();
-        let padding = " ".repeat(MAX_BODY as usize);
-        let body = format!(r#"{{{padding}"seconds":1}}"#);
-        let (reply, sent) = call(Method::Post, "/api/v1/seek-to", &body, &state);
-        assert_eq!(reply, Reply::BadRequest);
-        assert!(sent.is_empty());
-    }
-
-    #[test]
-    fn song_is_204_until_something_plays() {
-        let state = SharedNowPlaying::default();
+    fn page_request_js_is_escaped() {
         assert_eq!(
-            call(Method::Get, "/api/v1/song", "", &state).0,
-            Reply::NoContent
+            PageRequest::Queue.to_js(3),
+            r#"window.__ytmBridge?.request(3, "getQueue", ...[]);"#
         );
+        let search = PageRequest::Search {
+            query: "a\"); evil(".into(),
+            params: None,
+            continuation: Some("c".into()),
+        };
+        assert_eq!(
+            search.to_js(4),
+            r#"window.__ytmBridge?.request(4, "search", ...["a\"); evil(",null,"c"]);"#
+        );
+    }
 
-        state.write().song = Some(SongInfo {
-            title: "Get Lucky".into(),
-            video_id: "abc".into(),
+    #[test]
+    fn events_use_the_original_names() {
+        let now = SharedNowPlaying::default();
+        let mut rx = now.subscribe();
+        now.publish(&ApiEvent::PlayerStateChanged {
+            is_playing: true,
+            position: 3.0,
+        });
+        let got: Value = serde_json::from_str(&rx.try_recv().expect("event")).expect("JSON");
+        assert_eq!(
+            got,
+            json!({ "type": "PLAYER_STATE_CHANGED", "isPlaying": true, "position": 3.0 })
+        );
+    }
+
+    #[test]
+    fn player_info_snapshot() {
+        let now = SharedNowPlaying::default();
+        let empty: Value = serde_json::from_str(&now.player_info()).expect("JSON");
+        assert_eq!(empty["type"], "PLAYER_INFO");
+        assert_eq!(empty["isPlaying"], false);
+        assert_eq!(empty["repeat"], "NONE");
+        assert!(empty["song"].is_null());
+
+        now.write().song = Some(SongInfo {
+            video_id: "v".into(),
+            elapsed_seconds: 12.0,
             ..SongInfo::default()
         });
-        for url in ["/api/v1/song", "/api/v1/song-info", "/api/v1/song?x=1"] {
-            let Reply::Json(body) = call(Method::Get, url, "", &state).0 else {
-                panic!("{url}: expected JSON");
-            };
-            assert_eq!(body["title"], "Get Lucky");
-            assert_eq!(body["videoId"], "abc");
-        }
-    }
-
-    #[test]
-    fn state_queries_read_the_cache() {
-        let state = SharedNowPlaying::default();
-        state.write().player = PlayerState {
-            volume: 20.0,
-            is_muted: true,
-            shuffle: true,
-            repeat_mode: Some("ALL".into()),
-            like_status: Some("LIKE".into()),
-            fullscreen: true,
-        };
-        let get = |url| call(Method::Get, url, "", &state).0;
-        assert_eq!(
-            get("/api/v1/like-state"),
-            Reply::Json(json!({ "state": "LIKE" }))
-        );
-        assert_eq!(
-            get("/api/v1/shuffle"),
-            Reply::Json(json!({ "state": true }))
-        );
-        assert_eq!(
-            get("/api/v1/repeat-mode"),
-            Reply::Json(json!({ "mode": "ALL" }))
-        );
-        assert_eq!(
-            get("/api/v1/volume"),
-            Reply::Json(json!({ "state": 20.0, "isMuted": true }))
-        );
-        assert_eq!(
-            get("/api/v1/fullscreen"),
-            Reply::Json(json!({ "state": true }))
-        );
-    }
-
-    #[test]
-    fn unported_routes_are_501() {
-        let state = SharedNowPlaying::default();
-        let cases = [
-            (Method::Get, "/api/v1/queue"),
-            (Method::Get, "/api/v1/queue-info"),
-            (Method::Post, "/api/v1/queue"),
-            (Method::Delete, "/api/v1/queue/3"),
-            (Method::Get, "/api/v1/ws"),
-            (Method::Post, "/api/v1/search"),
-            (Method::Post, "/auth/some-client"),
-        ];
-        for (method, url) in cases {
-            let (reply, sent) = call(method, url, "", &state);
-            assert_eq!(reply, Reply::NotImplemented, "{url}");
-            assert!(sent.is_empty());
-        }
-    }
-
-    #[test]
-    fn unknown_routes_and_wrong_verbs_are_404() {
-        let state = SharedNowPlaying::default();
-        for (method, url) in [
-            (Method::Get, "/api/v1/nope"),
-            (Method::Get, "/api/v1/next"),
-            (Method::Post, "/api/v1/song"),
-            (Method::Get, "/"),
-        ] {
-            let (reply, sent) = call(method, url, "", &state);
-            assert_eq!(reply, Reply::NotFound, "{url}");
-            assert!(sent.is_empty());
-        }
+        now.write().player.repeat_mode = Some("ONE".into());
+        let info: Value = serde_json::from_str(&now.player_info()).expect("JSON");
+        assert_eq!(info["isPlaying"], true); // isPaused unknown counts as playing
+        assert_eq!(info["position"], 12.0);
+        assert_eq!(info["repeat"], "ONE");
+        assert_eq!(info["song"]["videoId"], "v");
     }
 
     #[test]
@@ -542,5 +580,17 @@ mod tests {
         assert_eq!(state.current_video_id().as_deref(), Some("abc"));
         assert!(state.is_current("abc"));
         assert!(!state.is_current("xyz"));
+    }
+
+    #[test]
+    fn start_needs_a_secret() {
+        let backend = Arc::new(test_support::FakeBackend::default());
+        let err = start(
+            &ApiServerConfig::default(),
+            SharedNowPlaying::default(),
+            backend,
+        )
+        .expect_err("no secret");
+        assert!(matches!(err, ApiServerError::NoSecret));
     }
 }

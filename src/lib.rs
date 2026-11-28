@@ -26,12 +26,19 @@
 //! | `tray.ts`                                       | [`tray`]                        |
 //! | "shortcuts" plugin (media keys)                 | [`media_keys`]                  |
 //! | "api-server" plugin (REST API)                  | [`api_server`]                  |
-//! | "do-not-track" (ad blocker), "In player" mode   | `adblock.js`                    |
+//! | "do-not-track" (ad blocker)                     | `adblock.js` + [`blocklist`]    |
 //! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
-//! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
+//! | "synced-lyrics" plugin                          | [`lyrics`], [`youtube_lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
+//! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
+//! | "discord" plugin (Rich Presence)                | [`discord`]                     |
+//! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
-//! | `providers/protocol-handler.ts`                 | [`protocol`]                    |
+//! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
+//! | `electron-updater` (update check)               | [`updates`]                     |
+//! | `assets/error.html` (offline page)              | [`offline`]                     |
+//! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
+//! | `options.themes` (custom CSS)                   | [`themes`]                      |
 //!
 //! ## Crate layout
 //!
@@ -41,14 +48,25 @@
 //! package, `main.rs` is the `if __name__ == "__main__":` script.
 
 pub mod api_server;
+pub mod blocklist;
 pub mod bridge;
 pub mod config;
+pub mod discord;
+pub mod http;
 pub mod instance;
 pub mod lyrics;
 pub mod media_keys;
+pub mod offline;
 pub mod player;
 pub mod protocol;
+pub mod scrobbler;
 pub mod session;
+pub mod settings;
 pub mod song_info;
+pub mod sponsorblock;
+pub mod system;
+pub mod themes;
 pub mod tray;
+pub mod updates;
 pub mod window;
+pub mod youtube_lyrics;

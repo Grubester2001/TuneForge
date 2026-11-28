@@ -12,13 +12,11 @@
 //! page script (src/synced_lyrics.js) only *displays* the result. main.rs
 //! starts a search whenever the song changes and hands the result to the page.
 //!
-//! PROVIDERS: only LRCLib (<https://lrclib.net>, a free, open lyrics database
-//! with time-synced lyrics) is ported. The original also had:
-//! * "YTMusic": sends requests through a third-party proxy server
-//!   (`ytmbrowseproxy.zvz.be`), which would share your listening with that
-//!   server. Not ported. Instead, when LRCLib has nothing, YouTube Music's own
-//!   lyrics stay visible in the Lyrics tab.
-//! * "MusixMatch": relies on an unofficial desktop-app token scheme. Not ported.
+//! PROVIDERS: LRCLib (<https://lrclib.net>, a free, open lyrics database
+//! with time-synced lyrics) lives here. YouTube Music's own lyrics are the
+//! second provider, in src/youtube_lyrics.rs, which also decides between the
+//! two. The original also had:
+//! * "MusixMatch": relies on an unofficial desktop-app token. Not ported.
 //! * "LyricsGenius": scrapes genius.com pages, and has no time sync. Not ported.
 //!
 //! TESTING: [`search`] talks to LRCLib through the [`LrcLibClient`] trait.
@@ -49,7 +47,7 @@ pub struct LyricLine {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lyrics {
-    /// Which provider found them (always "LRCLib" in this port).
+    /// Which provider found them: "LRCLib" or "YTMusic" (see src/youtube_lyrics.rs).
     pub source: &'static str,
     /// Title of the *matched* entry, which may differ slightly from what
     /// is playing. The page shows it so you can spot a mismatch.
@@ -348,21 +346,6 @@ pub fn choose_best(results: &[LrcLibEntry], q: &LyricsQuery) -> Option<Lyrics> {
     })
 }
 
-/// HTTP client shared by all searches: 10 s timeout and a User-Agent naming
-/// this app, which LRCLib asks API clients to send.
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent(concat!(
-            env!("CARGO_PKG_NAME"),
-            "/",
-            env!("CARGO_PKG_VERSION"),
-            " (desktop YouTube Music client)"
-        ))
-        .build()
-        .into()
-});
-
 /// Whether a failed request is worth retrying: a server error (5xx;
 /// LRCLib sometimes answers 503 under load) or a network problem. Client
 /// errors (4xx) and bad data would just fail again.
@@ -386,7 +369,7 @@ impl LrcLibClient for HttpLrcLib {
 
         let mut attempt = 1;
         loop {
-            let result = AGENT
+            let result = crate::http::AGENT
                 .get(LRCLIB_SEARCH)
                 .query_pairs(params.iter().copied())
                 .call();

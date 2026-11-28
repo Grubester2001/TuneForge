@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 79 tests: unit tests per module, plus doc examples
+cargo test           # 174 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 54 tests for the injected scripts (src/*.js)
+npm test             # 80 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -28,7 +28,7 @@ event loop and the web view. Before committing, all of these must pass:
 `cargo doc --no-deps` and `npm test`. `missing_docs` is on, so every public item needs a doc comment.
 
 Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
-The finished program is `target\release\perry.exe` (about 4 MB). Copy it anywhere you like.
+The finished program is `target\release\perry.exe` (about 8 MB). Copy it anywhere you like.
 
 **Exe icon:** [build.rs](build.rs) embeds `assets/icon.ico` (the original app's
 artwork at 16 to 256 px) plus version info into the `.exe`, so Explorer, the
@@ -121,20 +121,30 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/session.rs](src/session.rs) | `song-info.ts` listeners | what each page message changes; the lyrics cache |
 | [src/bridge.js](src/bridge.js) | renderer bundle | how the page is driven and observed |
 | [src/adblock.js](src/adblock.js) | do-not-track plugin | removing ads from the player data |
-| [src/scroll_volume.js](src/scroll_volume.js) | precise-volume plugin | mouse-wheel volume + "NN%" overlay |
+| [src/scroll_volume.js](src/scroll_volume.js) | precise-volume plugin | wheel and arrow-key volume, "NN%" overlay, saved volume |
 | [src/lyrics.rs](src/lyrics.rs) | synced-lyrics (search) | LRCLib search, artist matching, LRC parsing |
 | [src/synced_lyrics.js](src/synced_lyrics.js) | synced-lyrics (display) | lyrics tab, current-line highlight, click-to-seek |
 | [src/video_toggle.js](src/video_toggle.js) | video-toggle plugin | Song/Video switch over the player |
+| [src/audio.js](src/audio.js) | equalizer plugin, renderer audio graph | Web Audio graph and equalizer filters |
+| [src/visualizer.js](src/visualizer.js) | visualizer plugin | bars / wave drawn over the player |
 | [src/bridge.rs](src/bridge.rs) | `peard:*` channels | the JS → Rust message types |
 | [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
-| [src/media_keys.rs](src/media_keys.rs) | shortcuts plugin | global media keys |
-| [src/api_server.rs](src/api_server.rs) | api-server plugin | REST API (route table in the file header) |
+| [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
+| [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
+| [src/api_backend.rs](src/api_backend.rs) | | how API calls reach the event loop; the approval dialog |
 | [src/instance.rs](src/instance.rs) | single-instance lock | forwarding a 2nd launch to the 1st |
 | [src/protocol.rs](src/protocol.rs) | `protocol-handler.ts` | `youtubemusic://` parsing |
+| [src/system.rs](src/system.rs) | `setAsDefaultProtocolClient`, `setLoginItemSettings` | `youtubemusic://` registration, start at login |
+| [src/updates.rs](src/updates.rs) | `electron-updater` | the GitHub release check |
+| [src/offline.rs](src/offline.rs) + [src/offline.html](src/offline.html) | `assets/error.html` | the "Cannot load" page |
+| [src/dialogs.rs](src/dialogs.rs) | `dialog.showMessageBox` | approval, update and crash dialogs |
+| [src/http.rs](src/http.rs) | | the HTTP client shared by lyrics and updates |
+| [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
+| [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
 `song_info.rs`, then the rest as needed.
@@ -163,7 +173,10 @@ It uses the same key names as the original. Example:
     "overrideUserAgent": false,
     "usePodcastParticipantAsArtist": false,
     "customWindowTitle": "My Music",
-    "zoomFactor": 1.0
+    "zoomFactor": 1.0,
+    "autoUpdates": true,
+    "startAtLogin": false,
+    "registerProtocol": false
   },
   "plugins": {
     "api-server":   { "enabled": true, "hostname": "127.0.0.1", "port": 26538 },
@@ -181,6 +194,58 @@ It uses the same key names as the original. Example:
 Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\perry\webview`.
 Folders from before the rename (`ai_youtube_music`) are moved to `perry` automatically on the first start, unless a `perry` folder already exists.
 The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
+
+### Menu bar and themes
+
+The window has a menu bar like the original's ([src/menu.rs](src/menu.rs),
+rules in [src/settings.rs](src/settings.rs)):
+
+* **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
+  *Equalizer: bass booster* and *Visualizer: waveform instead of bars*.
+* **Options:** auto-update, resume last song, **Visual tweaks > Theme**, always on
+  top, start at login, open `youtubemusic://` links, tray mode and play/pause on
+  click, and **Advanced options** (user agent, hardware acceleration, restart on
+  config changes, edit config.json).
+* **View:** reload, zoom, full screen. **Navigation:** back, forward, copy the
+  current URL, restart, quit. **About.**
+
+Most plugin and advanced changes need a restart: perry asks *Restart now /
+Later*, or restarts by itself with *Restart on config changes*. Themes, always
+on top, start at login and the link handler apply at once.
+
+**Themes** ([src/themes.rs](src/themes.rs)):
+
+| `options.colorTheme` | Look |
+|---|---|
+| `"dark"` (default) | YouTube Music as it is |
+| `"light"` | light pages, dark text; pictures and video keep their colours |
+| `"darkBlue"` | dark, tinted navy |
+| `"gray"` | dark gray instead of near-black |
+
+The window frame and menu bar follow the scheme. As in the original, you can
+also layer your own CSS files on top (*Theme > Import CSS file...*, saved in
+`options.themes`; *Custom CSS* lists them, and clicking one removes it). Custom
+CSS is applied after the scheme, so it can override it.
+
+### Startup, updates and errors
+
+| Setting (`options.`) | Default | Meaning |
+|---|---|---|
+| `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
+| `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (Windows only, see below) |
+| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+
+The first two are applied on every start of a **release** build, so they keep
+working if you move the exe. Debug builds (`cargo run`) leave them alone. The
+update check is skipped in debug builds too.
+
+If YouTube Music **cannot be loaded** (no internet, DNS failure), perry shows
+a "Cannot load YouTube Music" page. **Retry** reloads the page that failed. The
+page also retries by itself when Windows reports that the connection is back.
+
+If the page **hangs or crashes**, a dialog offers **Wait / Relaunch / Quit**
+for a hang, **Reload / Relaunch / Quit** for a crash, and **Relaunch / Quit** if
+WebView2 itself stopped. On Linux these are not hooked up yet.
 
 ### Zoom
 
@@ -214,12 +279,20 @@ and nothing more than 15 s off. [src/synced_lyrics.js](src/synced_lyrics.js)
 draws the result. Results are cached per song; failed searches are retried
 once and not cached.
 
-Only the LRCLib provider is ported. The original's "YTMusic" provider routes
-requests through a third-party proxy server, so it was left out. MusixMatch
-(unofficial tokens), Genius (scraping), romanization and Chinese conversion
-are not ported either.
+Two providers, tried in this order:
 
-To check that LRCLib's API still works: `cargo test -- --ignored`.
+1. **LRCLib**, as described above.
+2. **YouTube Music's own lyrics** ([src/youtube_lyrics.rs](src/youtube_lyrics.rs)),
+   when LRCLib has nothing, or only plain text while YouTube Music has synced
+   lyrics. The original's "YTMusic" provider sent these requests through a
+   third-party proxy server; perry sends them straight to `music.youtube.com`,
+   without your cookies, so no one else sees what you look up.
+
+MusixMatch (it relies on an unofficial app token) and Genius (it scrapes
+genius.com) are deliberately not ported, because both go against those
+services' terms. Romanization and Chinese conversion are not ported either.
+
+To check that both providers' APIs still work: `cargo test -- --ignored`.
 
 ### Video toggle (`plugins.video-toggle`)
 
@@ -238,27 +311,44 @@ switch hides itself.
 Fixed compared to the original: playing an audio-only track no longer silently
 switches your saved choice to "Song".
 
-### Mouse-wheel volume (`plugins.precise-volume`)
+### Precise volume (`plugins.precise-volume`)
 
-Scroll over the **video / album art** or the **player bar** at the bottom to
-change the volume. A large "NN%" appears for 2 seconds. Each notch changes the
-volume by `steps` percent (default 1, range 1–100):
+Change the volume in exact steps:
+
+* **mouse wheel** over the video / album art or the player bar at the bottom;
+* **Arrow Up / Arrow Down** while the window has focus (not while typing or
+  searching);
+* optional **system-wide shortcuts**, which work even while perry is hidden.
+
+A large "NN%" appears for 2 seconds. The volume you set is **remembered** and
+restored on the next start.
 
 ```json
 {
   "plugins": {
-    "precise-volume": { "enabled": true, "steps": 5 }
+    "precise-volume": { "enabled": true, "steps": 5, "arrowsShortcut": true,
+                        "globalShortcuts": { "volumeUp": "CommandOrControl+Shift+Up",
+                                             "volumeDown": "CommandOrControl+Shift+Down" } }
   }
 }
 ```
+
+| Setting | Meaning |
+|---|---|
+| `steps` | percent per notch or key press (default 1, range 1–100) |
+| `arrowsShortcut` | Arrow Up / Down (default on) |
+| `globalShortcuts` | Electron-style accelerators: modifiers `CommandOrControl`, `Ctrl`, `Alt`, `Shift`, `Super`, joined with `+` to a key such as `Up`, `F9`, `K`, `Plus`. Empty = none. A key another app already owns is skipped with a log message |
+| `savedVolume` | written by perry |
 
 It must be **inside `"plugins"`**. A `precise-volume` block at the top level of
 the file is ignored.
 
 Ported from the original's "precise-volume" plugin
-([src/scroll_volume.js](src/scroll_volume.js)). Differences: it is **on by
-default**, and **Ctrl + wheel still zooms** instead of being swallowed. The
-plugin's Arrow-key and global volume shortcuts are not ported.
+([src/scroll_volume.js](src/scroll_volume.js), shortcuts in
+[src/media_keys.rs](src/media_keys.rs)). Differences: it is **on by default**,
+**Ctrl + wheel still zooms** instead of being swallowed, and the saved volume is
+the player's real level (the original sometimes saved the slider position,
+which is on a different scale).
 
 ### Ad blocking (`plugins.do-not-track`)
 
@@ -266,33 +356,188 @@ Off by default, as in the original. To turn it on, set
 `"do-not-track": { "enabled": true }` and restart. The plugin was called
 `adblocker` before v3.12.0.
 
-The original has two modes. This port implements the default one, **"In player"**
-([src/adblock.js](src/adblock.js), ported from `dist/preload/preload.cjs`).
-YouTube describes ads *inside* the player's JSON data (`playerAds`,
-`adPlacements`, `adSlots`). The script runs before YouTube's own code and
-removes those fields wherever that JSON enters the page (`JSON.parse`,
-`Response.json()`, `window.ytInitialPlayerResponse`), so the player never
-schedules the ads.
+Two modes, as in the original (`"blocker"`):
 
-The other mode, **"With blocklists"** (Ghostery's engine filtering network
-requests against EasyList-style lists), is not ported. Selecting it logs a
-warning and falls back to "In player". A Rust version is possible using
-WebView2's `WebResourceRequested` event (via the `webview2-com` crate)
-together with Brave's `adblock` crate.
+**"In player"** (default; [src/adblock.js](src/adblock.js), ported from
+`dist/preload/preload.cjs`). YouTube describes ads *inside* the player's JSON
+data (`playerAds`, `adPlacements`, `adSlots`). The script runs before YouTube's
+own code and removes those fields wherever that JSON enters the page
+(`JSON.parse`, `Response.json()`, `window.ytInitialPlayerResponse`), so the
+player never schedules the ads.
 
-### Trying the API
+**"With blocklists"** ([src/blocklist.rs](src/blocklist.rs)) additionally
+blocks ad and tracker requests (`doubleclick.net`, `pagead`, ...) using the same
+uBlock Origin-style filter lists as the original. It uses Brave's `adblock`
+engine instead of Ghostery's, through WebView2's request events (Windows only for now).
+
+```json
+"do-not-track": { "enabled": true, "blocker": "With blocklists",
+                  "cache": true, "additionalBlockLists": [], "disableDefaultLists": false }
+```
+
+| Setting | Meaning |
+|---|---|
+| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin`; later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
+| `additionalBlockLists` | extra list URLs. As in the original, the cache is not used when there are any |
+| `disableDefaultLists` | use only `additionalBlockLists` |
+
+Differences: the default lists come from the same index as the original
+([tb.json](https://raw.githubusercontent.com/organization/tb-list/refs/heads/main/tb.json)).
+The lists' scriptlets (`##+js(...)`) are not run. "In player" pruning runs in
+this mode too, and covers the YouTube ones. Only page-specific element-hiding
+rules are applied. On the very first start, requests made before the lists
+finish downloading are not filtered.
+
+### SponsorBlock (`plugins.sponsorblock`)
+
+Skips the parts of a video that the [SponsorBlock](https://sponsor.ajay.app)
+community has marked, such as sponsor messages, intros, outros and non-music
+sections of music videos. Off by default, as in the original:
+
+```json
+"sponsorblock": { "enabled": true, "apiURL": "https://sponsor.ajay.app",
+                  "categories": ["sponsor", "intro", "outro", "interaction", "selfpromo", "music_offtopic"] }
+```
+
+When a song starts, [src/sponsorblock.rs](src/sponsorblock.rs) looks up its
+segments and merges overlapping ones. [src/sponsorblock.js](src/sponsorblock.js)
+then jumps to the end of a segment as soon as playback enters it. The lookup
+sends the video id to the server, as the original does.
+
+### Discord Rich Presence (`plugins.discord`)
+
+Shows "Listening to ..." with the song, artist, album art, a progress bar and a
+"Play on YouTube Music" button on your Discord profile. Off by default, as in
+the original. Discord must be running on the same PC. perry connects to it by
+itself, and reconnects if Discord is started later.
+
+```json
+"discord": { "enabled": true, "autoReconnect": true, "activityTimeoutEnabled": true,
+             "activityTimeoutTime": 600000, "playOnYouTubeMusic": true,
+             "hideGitHubButton": true, "hideDurationLeft": false, "statusDisplayType": 2,
+             "clientId": "1177081335727267940" }
+```
+
+| Setting | Meaning |
+|---|---|
+| `activityTimeoutEnabled`, `activityTimeoutTime` | clear the status after this many ms of pause (10 min) |
+| `hideDurationLeft` | no progress bar |
+| `statusDisplayType` | what the member list shows: `0` app name, `1` artist, `2` song title |
+| `hideGitHubButton` | `true` by default here, because this project's repository is private |
+| `clientId` | the Discord application shown. The default is the original app's; use your own from the [Discord developer portal](https://discord.com/developers/applications) to change its name |
+
+[src/discord.rs](src/discord.rs) speaks Discord's local IPC protocol directly
+(a named pipe on Windows, a socket on Linux). Song, pause and seek changes are
+sent at once. Progress is sent at most every 15 s, as in the original.
+
+### Scrobbling to Last.fm / ListenBrainz (`plugins.scrobbler`)
+
+Adds what you listen to to your Last.fm and/or ListenBrainz history. As in
+the original, a song counts once half of it has played (at most 4 minutes),
+and the current song shows as "now playing". Off by default.
+
+```json
+"scrobbler": { "enabled": true, "scrobbleOtherMedia": true,
+               "alternativeTitles": true, "alternativeArtist": true,
+               "scrobblers": { "lastfm": { "enabled": true },
+                               "listenbrainz": { "enabled": false } } }
+```
+
+**Last.fm** needs an API account of your own, because the API key is not built
+into perry:
+
+1. Create one at <https://www.last.fm/api/account/create> (the callback URL can
+   stay empty).
+2. Copy [.env.example](.env.example) to `.env` and fill in `LASTFM_API_KEY` and
+   `LASTFM_SECRET`. perry looks for `.env` next to `perry.exe`, then in
+   `%APPDATA%\perry\`, then in the current folder. `.env` is git-ignored.
+3. Start perry. Last.fm's approval page opens in your browser. Approve it, and
+   perry saves the resulting session key in config.json (`sessionKey`).
+   Delete that key to sign in again.
+
+**ListenBrainz** needs your user token from <https://listenbrainz.org/settings/>,
+either as `LISTENBRAINZ_TOKEN` in `.env` (preferred) or as `token` in config.json
+(as in the original).
+
+Differences: no built-in API key; approval in your normal browser instead of a
+pop-up window; scrobbles carry the time the song *started* (the original sent
+"now"); ListenBrainz sees the client as perry.
+
+### Equalizer and visualizer (`plugins.equalizer`, `plugins.visualizer`)
+
+Both are off by default, as in the original, and share one Web Audio graph
+([src/audio.js](src/audio.js)): the player's sound goes through the equalizer's
+filters, then to the speakers, and the visualizer reads a copy.
+
+```json
+"equalizer":  { "enabled": true, "presets": { "bass-booster": true },
+                "filters": [ { "type": "peaking", "frequency": 1000, "Q": 1, "gain": -3 } ] },
+"visualizer": { "enabled": true, "type": "vudio" }
+```
+
+* **Equalizer:** `filters` are Web Audio biquad filters (`type`: `lowshelf`,
+  `highshelf`, `peaking`, `lowpass`, `highpass`, `bandpass`, `notch`, `allpass`;
+  `frequency` in Hz, `Q`, `gain` in dB), applied in order. The `bass-booster`
+  preset adds +12 dB below 80 Hz. Unlike the original, the filters are chained,
+  so the song is not also played unfiltered next to them.
+* **Visualizer** ([src/visualizer.js](src/visualizer.js)): drawn over the
+  player. `"vudio"` draws frequency bars and `"wave"` draws the waveform. The
+  original's third type, `"butterchurn"` (Milkdrop presets), needs a large
+  WebGL library that is not included, so it draws bars. Drawing pauses while
+  the music is paused or the window is hidden.
+
+### The API (`plugins.api-server`)
+
+Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
+original's paths, bodies and replies, so Stream Deck plugins, web remotes and
+scripts written for pear-desktop work with it. The full route table is at the
+top of [src/api_server.rs](src/api_server.rs). Besides the player controls, that
+includes the **queue** (`GET`/`POST`/`PATCH`/`DELETE /api/v1/queue`,
+`/queue/{index}`, `GET /queue/next`), **search** (`POST /api/v1/search`) and a
+**WebSocket** feed (`/api/v1/ws`) that pushes `VIDEO_CHANGED`,
+`PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED`
+and `SHUFFLE_CHANGED` as they happen.
 
 ```powershell
-# after enabling "api-server" in config.json and restarting:
 curl.exe -X POST http://127.0.0.1:26538/api/v1/toggle-play
 curl.exe -X POST -H "Content-Type: application/json" -d '{\"seconds\":30}' http://127.0.0.1:26538/api/v1/seek-to
 curl.exe http://127.0.0.1:26538/api/v1/song
+curl.exe http://127.0.0.1:26538/api/v1/queue/next
 ```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `hostname` | `"127.0.0.1"` | `"0.0.0.0"` lets other devices on your network connect |
+| `port` | `26538` | |
+| `authStrategy` | `"AUTH_AT_FIRST"` | `"NONE"` turns tokens off for everyone (not recommended off-PC) |
+| `authorizedClients` | `[]` | client ids you approved; remove one to revoke its token |
+| `secret` | random, created on first start | signs tokens; changing it revokes all of them |
+
+**Tokens.** Programs on this PC need none. Anything else, such as a phone, a
+Stream Deck on another PC, or a web page served from another site, must first
+call `POST /auth/{some-name}`. perry then asks you whether to allow it (Windows
+shows a dialog; on other systems, add the name to `authorizedClients` by hand).
+If you allow it, the reply is `{"accessToken": "..."}`. The client then sends
+`Authorization: Bearer <token>` with each request, or `?token=<token>` on the
+WebSocket. Without a valid token the reply is `401`.
+
+How "this PC" is decided: the request comes from `127.0.0.1` / `::1` **and**
+is not made by a website on another origin. Browsers mark such requests
+with an `Origin` header, so a page you visit cannot control the player.
+
+Queue and search are answered by the YouTube Music page itself. If the page
+does not answer within 10 s (still loading, signed out), the reply is `504`.
 
 ### `youtubemusic://` links (optional)
 
-Not registered automatically, because that requires writing to the registry. To
-enable it, save this as `youtubemusic.reg` (fix the path) and double-click it:
+Set `"registerProtocol": true` in `options` and start the release build once.
+perry then registers itself under `HKEY_CURRENT_USER\Software\Classes\youtubemusic`.
+Setting it back to `false` removes that registration, but only if it still
+points at perry, so the original app's registration is never deleted.
+
+It is off by default because the original YouTube Music app registers the same
+scheme, and installing perry should not take its links away. To register by
+hand instead, save this as `youtubemusic.reg` (fix the path) and double-click it:
 
 ```reg
 Windows Registry Editor Version 5.00
@@ -313,10 +558,12 @@ Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` control
 
 **Ported:** window + size/position memory, resume-last-song, single instance,
 tray (icon, tooltip with song, menu, click behaviour), media keys, song info
-extraction, the player-control REST API, `youtubemusic://` commands, Premium-page
+extraction, the whole REST + WebSocket API (player, queue, search, tokens),
+`youtubemusic://` commands (including the queue ones) and registration, start at login,
+the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
-the ad blocker's "In player" mode, zoom shortcuts (now also remembered across restarts),
-mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
+both ad blocker modes, zoom shortcuts (now also remembered across restarts),
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -326,18 +573,22 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
   `element.innerHTML = "..."` throws. So our scripts build HTML with
   `createElement` (see the note in src/video_toggle.js).
 - Synced lyrics are searched in Rust instead of in the page, so no fetch proxy is needed.
-- The API has **no auth**, so it binds `127.0.0.1` by default (original: `0.0.0.0` + tokens).
+- The API binds `127.0.0.1` by default (original: `0.0.0.0`), and programs on this PC
+  need no token (original: every client needs one). Tokens are signed with a random
+  secret instead of the current time. HTTPS (`useHttps`) is not ported.
+- Queue and search requests time out after 10 s with `504` (original: wait forever).
+- `youtubemusic://` registration is opt-in (`registerProtocol`); the original always registers.
+- Updates come from this project's releases, not pear-desktop's. The offline page also
+  retries when the connection comes back, and a crashed page offers Reload instead of Wait.
 - Media keys are on by default, since WebView2 does not reliably receive them.
 - Player state (volume/shuffle/repeat/like) is polled once a second and cached,
   rather than fetched with request/response IPC round-trips.
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the ad blocker's "With blocklists" mode, the other optional plugins (Discord Rich Presence,
-downloader, SponsorBlock, Last.fm scrobbler, equalizer,
-visualizer, in-app menu, themes, ...), API queue/search/WebSocket/auth routes
-(they reply `501`), translations (English only), auto-update, start-at-login,
-the "unresponsive" dialog, and the offline error page.
+**Not ported:** the other optional plugins (the downloader is
+deliberately left out, as it goes against YouTube's terms), the visualizer's Butterchurn type, the API's HTTPS option and translations
+(English only).
 
 ### Known quirks
 

@@ -47,6 +47,14 @@
   let player = null;
 
   const playerBar = () => document.querySelector('ytmusic-player-bar');
+  /** The queue panel. Its `dispatch()` takes the web app's own Redux actions. */
+  const queueEl = () => document.querySelector('#queue');
+
+  /** A queue item's video renderer: plain, or inside the wrapper YouTube
+   * uses for songs that have both an audio and a video version. */
+  const videoRenderer = (item) =>
+    item?.playlistPanelVideoRenderer ??
+    item?.playlistPanelVideoWrapperRenderer?.primaryRenderer?.playlistPanelVideoRenderer;
 
   // ---------------------------------------------------------------------------
   // Commands Rust can invoke. Every entry mirrors one
@@ -98,6 +106,77 @@
       if (wanted === isFs) return;
       document.querySelector(isFs ? '.exit-fullscreen-button' : '.fullscreen-button')?.click();
     },
+
+    // precise-volume's `changeVolume`: one step, done by scroll_volume.js
+    // (a no-op if that plugin is off).
+    changeVolume: (up) => window.__ytmScrollVolume?.change(up),
+
+    // ---- Queue: ports of the `peard:*-queue` handlers in renderer.ts ----
+
+    // peard:add-to-queue — ask YouTube for the song's queue entry, then add
+    // it at the end or right after the playing song.
+    addToQueue: async (videoId, insertPosition = 'INSERT_AT_END') => {
+      const queue = queueEl();
+      const app = document.querySelector('ytmusic-app');
+      const store = queue?.queue?.store?.store;
+      if (!app || !store) return;
+      const result = await app.networkManager.fetch('/music/get_queue', {
+        queueContextParams: store.getState().queue.queueContextParams,
+        queueInsertPosition: insertPosition,
+        videoIds: [videoId],
+      });
+      if (!Array.isArray(result?.queueDatas)) return;
+      const items = store.getState().queue.items;
+      const afterCurrent = items.findIndex((it) => videoRenderer(it)?.selected) + 1;
+      queue.dispatch({
+        type: 'ADD_ITEMS',
+        payload: {
+          nextQueueItemId: store.getState().queue.nextQueueItemId,
+          // `|| length`: nothing selected (0) also appends.
+          index: insertPosition === 'INSERT_AFTER_CURRENT_VIDEO' ? afterCurrent || items.length : items.length,
+          items: result.queueDatas.map((it) => it?.content ?? null).filter(Boolean),
+          shuffleEnabled: false,
+          shouldAssignIds: true,
+        },
+      });
+    },
+
+    // peard:move-in-queue / peard:remove-from-queue / peard:set-queue-index
+    moveInQueue: (fromIndex, toIndex) =>
+      queueEl()?.dispatch({ type: 'MOVE_ITEM', payload: { fromIndex, toIndex } }),
+    removeFromQueue: (index) => queueEl()?.dispatch({ type: 'REMOVE_ITEM', payload: index }),
+    setQueueIndex: (index) => queueEl()?.dispatch({ type: 'SET_INDEX', payload: index }),
+
+    // peard:clear-queue — also closes the player page, as the original does.
+    clearQueue: () => {
+      const queue = queueEl();
+      queue?.queue?.store?.store?.dispatch({ type: 'SET_PLAYER_PAGE_INFO', payload: { open: false } });
+      queue?.dispatch({ type: 'CLEAR' });
+    },
+  };
+
+  // ---------------------------------------------------------------------------
+  // Requests: like commands, but Rust waits for the answer (the HTTP API's
+  // GET /queue and POST /search). Replaces the original's request/response
+  // IPC pairs (`peard:get-queue` -> `peard:get-queue-response`,
+  // `peard:search` -> `peard:search-results`).
+  // ---------------------------------------------------------------------------
+  const requests = {
+    getQueue: () => {
+      const queue = queueEl()?.queue;
+      return { items: queue?.getItems(), autoPlaying: queue?.autoPlaying, continuation: queue?.continuation };
+    },
+    search: async (query, params, continuation) => {
+      const app = document.querySelector('ytmusic-app');
+      const searchBox = document.querySelector('ytmusic-search-box');
+      if (!app || !searchBox) return null;
+      return app.networkManager.fetch('/search', {
+        query,
+        params: params ?? undefined,
+        continuation: continuation ?? undefined,
+        suggestStats: searchBox.getSearchboxStats(),
+      });
+    },
   };
 
   window.__ytmBridge = {
@@ -105,10 +184,24 @@
       const fn = commands[name];
       if (!fn) return console.warn('[ytm-bridge] unknown command', name);
       try {
-        fn(...args);
+        // Async commands (addToQueue) report failures through the promise.
+        Promise.resolve(fn(...args)).catch((err) => console.error('[ytm-bridge] command failed', name, err));
       } catch (err) {
         console.error('[ytm-bridge] command failed', name, err);
       }
+    },
+
+    /** Answer request `id`. Always replies, with `null` if it could not. */
+    async request(id, name, ...args) {
+      let data = null;
+      try {
+        const fn = requests[name];
+        if (fn) data = (await fn(...args)) ?? null;
+        else console.warn('[ytm-bridge] unknown request', name);
+      } catch (err) {
+        console.error('[ytm-bridge] request failed', name, err);
+      }
+      send('response', { id, data });
     },
   };
 

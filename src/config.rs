@@ -191,6 +191,32 @@ pub struct Options {
     /// on restart, so we store it here. Clamped to [`ZOOM_RANGE`] on load.
     pub zoom_factor: f64,
 
+    /// Check GitHub for a newer release on start (release builds only).
+    /// (index.ts `options.autoUpdates`)
+    pub auto_updates: bool,
+
+    /// Start the app when you sign in to your computer.
+    /// (index.ts `app.setLoginItemSettings({ openAtLogin })`)
+    pub start_at_login: bool,
+
+    /// Make this app the handler for `youtubemusic://` links.
+    ///
+    /// NEW IN THIS PORT: the original always registers itself
+    /// (`app.setAsDefaultProtocolClient`). Here it is opt-in, so installing
+    /// this port next to the original does not take its links away.
+    /// Turning it off removes the registration, if it points to this app.
+    pub register_protocol: bool,
+
+    /// Restart by itself after a menu change that needs one, instead of
+    /// asking. (menu.ts `options.restartOnConfigChanges`)
+    pub restart_on_config_changes: bool,
+
+    /// CSS files layered over YouTube Music, in order. (index.ts `options.themes`)
+    pub themes: Vec<String>,
+
+    /// NEW IN THIS PORT: the colour scheme, see `themes::ColorTheme`.
+    pub color_theme: crate::themes::ColorTheme,
+
     /// Every other original option, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -211,6 +237,12 @@ impl Default for Options {
             use_podcast_participant_as_artist: false,
             custom_window_title: None,
             zoom_factor: 1.0,
+            auto_updates: true,
+            start_at_login: false,
+            register_protocol: false,
+            restart_on_config_changes: false,
+            themes: Vec::new(),
+            color_theme: crate::themes::ColorTheme::default(),
             extra: Map::new(),
         }
     }
@@ -222,14 +254,19 @@ impl Default for Options {
 
 /// `plugins.api-server` — see src/api_server.rs.
 ///
-/// ORIGINAL DEFAULTS (dist/main/api-server-*.js):
-/// `{ enabled: false, hostname: "0.0.0.0", port: 26538, authStrategy: "AUTH_AT_FIRST" }`
+/// ORIGINAL DEFAULTS (src/plugins/api-server/config.ts):
+/// `{ enabled: false, hostname: "0.0.0.0", port: 26538, authStrategy: "AUTH_AT_FIRST",
+///    secret: Date.now().toString(36), authorizedClients: [], useHttps: false, ... }`
 ///
-/// DIFFERENCE: this port does not implement the original's token
-/// authentication, so it defaults to listening on `127.0.0.1` (this PC only)
-/// rather than `0.0.0.0` (the whole network).
+/// DIFFERENCES:
+/// * Listens on `127.0.0.1` (this PC only) by default instead of `0.0.0.0`.
+/// * With `AUTH_AT_FIRST`, programs on this PC need no token (see
+///   `api_server::auth`); only network clients must be approved.
+/// * `secret` is 32 random bytes instead of the current time in base 36,
+///   which anyone could guess.
+/// * `useHttps`, `certPath` and `keyPath` are kept in `extra` but unused.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct ApiServerConfig {
     /// Start the server.
     pub enabled: bool,
@@ -237,6 +274,29 @@ pub struct ApiServerConfig {
     pub hostname: String,
     /// Port to listen on.
     pub port: u16,
+    /// Who must present a token.
+    pub auth_strategy: AuthStrategy,
+    /// Key that signs access tokens. Generated on first start (see
+    /// [`ApiServerConfig::ensure_secret`]); changing it revokes every token.
+    pub secret: String,
+    /// Client ids the user has approved. Removing one revokes its token.
+    pub authorized_clients: Vec<String>,
+    /// Other original keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `plugins.api-server.authStrategy`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthStrategy {
+    /// A client must be approved once (a dialog asks), then use its token.
+    /// Programs on this PC are exempt in this port.
+    #[default]
+    #[serde(rename = "AUTH_AT_FIRST")]
+    AuthAtFirst,
+    /// No tokens at all: anyone who can reach the port has full control.
+    #[serde(rename = "NONE")]
+    Disabled,
 }
 
 impl Default for ApiServerConfig {
@@ -245,7 +305,33 @@ impl Default for ApiServerConfig {
             enabled: false,
             hostname: "127.0.0.1".into(),
             port: 26538,
+            auth_strategy: AuthStrategy::default(),
+            secret: String::new(),
+            authorized_clients: Vec::new(),
+            extra: Map::new(),
         }
+    }
+}
+
+impl ApiServerConfig {
+    /// Fill in a random `secret` if there is none yet.
+    ///
+    /// # Returns
+    ///
+    /// `true` if a secret was created, so the config should be saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the OS error if no random bytes are available.
+    pub fn ensure_secret(&mut self) -> Result<bool, getrandom::Error> {
+        if !self.secret.is_empty() {
+            return Ok(false);
+        }
+        let mut bytes = [0_u8; 32];
+        getrandom::fill(&mut bytes)?;
+        // Hex: `{:02x}` prints each byte as two lowercase hex digits.
+        self.secret = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(true)
     }
 }
 
@@ -277,55 +363,93 @@ impl Default for ShortcutsConfig {
 /// ORIGINAL DEFAULTS (dist/main/do-not-track-*.js):
 /// `{ enabled: false, cache: true, blocker: "In player", additionalBlockLists: [], disableDefaultLists: false }`
 ///
-/// Only `blocker: "In player"` is implemented. `"With blocklists"` (network
-/// filtering with the Ghostery engine) is not; asking for it logs a warning
-/// and falls back to "In player". `cache`, `additionalBlockLists` and
-/// `disableDefaultLists` only applied to that mode, so they are ignored (but
-/// kept in the file).
+/// Two modes, same strings as the original:
+/// * [`BLOCKER_IN_PLAYER`]: remove ads from YouTube's player data (src/adblock.js).
+/// * [`BLOCKER_WITH_BLOCKLISTS`]: also block ad and tracker requests with
+///   uBlock Origin-style filter lists (src/blocklist.rs). `cache`,
+///   `additionalBlockLists` and `disableDefaultLists` apply to this mode.
+///   An unknown value logs a warning and means "In player".
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AdblockConfig {
-    /// Inject the ad-stripping script.
+    /// Turn ad blocking on.
     pub enabled: bool,
-    /// Blocking mode; only [`BLOCKER_IN_PLAYER`] is implemented.
+    /// Blocking mode: [`BLOCKER_IN_PLAYER`] or [`BLOCKER_WITH_BLOCKLISTS`].
     pub blocker: String,
+    /// Keep the built filter engine on disk so the next start is instant.
+    pub cache: bool,
+    /// Extra filter list URLs, on top of (or instead of) the default lists.
+    pub additional_block_lists: Vec<String>,
+    /// Use only `additionalBlockLists`.
+    pub disable_default_lists: bool,
     /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
 
-/// The value of `blocker` for the implemented mode (string from the original).
+/// The value of `blocker` for the player-data mode (string from the original).
 pub const BLOCKER_IN_PLAYER: &str = "In player";
+
+/// The value of `blocker` for the filter-list mode (string from the original).
+pub const BLOCKER_WITH_BLOCKLISTS: &str = "With blocklists";
 
 impl Default for AdblockConfig {
     fn default() -> Self {
         Self {
             enabled: false,
             blocker: BLOCKER_IN_PLAYER.into(),
+            cache: true,
+            additional_block_lists: Vec::new(),
+            disable_default_lists: false,
             extra: Map::new(),
         }
     }
 }
 
-/// `plugins.precise-volume` — mouse-wheel volume (see src/scroll_volume.js).
+impl AdblockConfig {
+    /// Whether filter lists are in use (the mode is "With blocklists").
+    pub fn uses_blocklists(&self) -> bool {
+        self.enabled && self.blocker == BLOCKER_WITH_BLOCKLISTS
+    }
+}
+
+/// `plugins.precise-volume` — exact volume steps (see src/scroll_volume.js).
 ///
-/// ORIGINAL DEFAULTS (dist/main/precise-volume-*.js):
-/// `{ enabled: false, steps: 1, arrowsShortcut: true, globalShortcuts: {...}, savedVolume: undefined }`
+/// ORIGINAL DEFAULTS (src/plugins/precise-volume/index.ts):
+/// `{ enabled: false, steps: 1, arrowsShortcut: true,
+///    globalShortcuts: { volumeUp: "", volumeDown: "" }, savedVolume: undefined }`
 ///
 /// DIFFERENCE: enabled by default here (it was asked for as standard
-/// behaviour of this port). Only the wheel part is implemented; the other
-/// original keys are kept in `extra` but unused.
+/// behaviour of this port).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PreciseVolumeConfig {
-    /// Inject the wheel-volume script.
+    /// Turn the plugin on.
     pub enabled: bool,
-    /// Volume change per wheel notch, in percent. Read it with
+    /// Volume change per wheel notch or key press, in percent. Read it with
     /// [`PreciseVolumeConfig::steps`], which clamps it.
     pub steps: u32,
+    /// Arrow Up / Arrow Down change the volume while the window has focus.
+    pub arrows_shortcut: bool,
+    /// System-wide volume keys, as Electron accelerators (e.g.
+    /// `"CommandOrControl+Shift+Up"`); empty = none.
+    pub global_shortcuts: VolumeShortcuts,
+    /// The volume you last set, restored on start. Written by the app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_volume: Option<f64>,
     /// Other original keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// `plugins.precise-volume.globalShortcuts`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VolumeShortcuts {
+    /// Louder.
+    pub volume_up: String,
+    /// Quieter.
+    pub volume_down: String,
 }
 
 impl Default for PreciseVolumeConfig {
@@ -333,6 +457,9 @@ impl Default for PreciseVolumeConfig {
         Self {
             enabled: true,
             steps: 1,
+            arrows_shortcut: true,
+            global_shortcuts: VolumeShortcuts::default(),
+            saved_volume: None,
             extra: Map::new(),
         }
     }
@@ -382,6 +509,312 @@ impl Default for SyncedLyricsConfig {
             show_time_codes: false,
             default_text_string: Value::String("♪".into()),
             line_effect: "fancy".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.sponsorblock` — see src/sponsorblock.rs and src/sponsorblock.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/sponsorblock/index.ts):
+/// `{ enabled: false, apiURL: "https://sponsor.ajay.app",
+///    categories: ["sponsor", "intro", "outro", "interaction", "selfpromo", "music_offtopic"] }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SponsorBlockConfig {
+    /// Skip segments.
+    pub enabled: bool,
+    /// SponsorBlock server. The key is spelled `apiURL` in the original.
+    #[serde(rename = "apiURL")]
+    pub api_url: String,
+    /// Which kinds of segment to skip (SponsorBlock category names).
+    pub categories: Vec<String>,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for SponsorBlockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_url: "https://sponsor.ajay.app".into(),
+            categories: [
+                "sponsor",
+                "intro",
+                "outro",
+                "interaction",
+                "selfpromo",
+                "music_offtopic",
+            ]
+            .map(String::from)
+            .into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.discord` — Discord Rich Presence, see src/discord.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/discord/index.ts):
+/// `{ enabled: false, autoReconnect: true, activityTimeoutEnabled: true,
+///    activityTimeoutTime: 600000, playOnYouTubeMusic: true, hideGitHubButton: false,
+///    hideDurationLeft: false, statusDisplayType: 2 }`
+///
+/// DIFFERENCES: `hideGitHubButton` defaults to `true` (this project's
+/// repository is private, so the button would lead to a 404), and
+/// `clientId` is new: the Discord application shown as "Listening to ...".
+/// It defaults to the original app's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiscordConfig {
+    /// Show what is playing in Discord.
+    pub enabled: bool,
+    /// Keep retrying every 5 s while Discord is not running.
+    pub auto_reconnect: bool,
+    /// Clear the status after `activityTimeoutTime` of being paused.
+    pub activity_timeout_enabled: bool,
+    /// How long (ms) to stay paused before the status is cleared.
+    pub activity_timeout_time: u64,
+    /// Add a "Play on YouTube Music" button.
+    #[serde(rename = "playOnYouTubeMusic")]
+    pub play_on_youtube_music: bool,
+    /// Leave out the "View App On GitHub" button.
+    #[serde(rename = "hideGitHubButton")]
+    pub hide_github_button: bool,
+    /// Leave out the progress bar / time left.
+    pub hide_duration_left: bool,
+    /// Which text Discord shows in the member list: 0 = app name,
+    /// 1 = artist (`state`), 2 = song title (`details`).
+    pub status_display_type: u8,
+    /// Discord application id.
+    pub client_id: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The Discord application id the original registered.
+pub const DISCORD_CLIENT_ID: &str = "1177081335727267940";
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_reconnect: true,
+            activity_timeout_enabled: true,
+            activity_timeout_time: 10 * 60 * 1000,
+            play_on_youtube_music: true,
+            hide_github_button: true,
+            hide_duration_left: false,
+            status_display_type: 2,
+            client_id: DISCORD_CLIENT_ID.into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.scrobbler` — Last.fm and ListenBrainz, see src/scrobbler.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/scrobbler/index.ts):
+/// `{ enabled: false, scrobbleOtherMedia: true, alternativeTitles: true,
+///    alternativeArtist: true, scrobblers: { lastfm: { enabled: false, token, sessionKey,
+///    apiRoot, apiKey, secret }, listenbrainz: { enabled: false, token, apiRoot } } }`
+///
+/// DIFFERENCE: the Last.fm API key and secret are **not** stored here (the
+/// original ships its author's). They come from `LASTFM_API_KEY` and
+/// `LASTFM_SECRET` in a `.env` file; see `scrobbler::Credentials`. Any
+/// `apiKey`/`secret` left in the file are ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScrobblerConfig {
+    /// Scrobble at all.
+    pub enabled: bool,
+    /// Also scrobble podcasts and other videos, not only songs and music videos.
+    pub scrobble_other_media: bool,
+    /// Use YouTube's alternative title when it has one (e.g. the original script).
+    pub alternative_titles: bool,
+    /// Use the first YouTube tag as the artist when there is one.
+    pub alternative_artist: bool,
+    /// The services.
+    pub scrobblers: Scrobblers,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ScrobblerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            scrobble_other_media: true,
+            alternative_titles: true,
+            alternative_artist: true,
+            scrobblers: Scrobblers::default(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.scrobbler.scrobblers`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Scrobblers {
+    /// Last.fm.
+    pub lastfm: LastFmConfig,
+    /// ListenBrainz.
+    pub listenbrainz: ListenBrainzConfig,
+}
+
+/// `plugins.scrobbler.scrobblers.lastfm`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LastFmConfig {
+    /// Scrobble to Last.fm.
+    pub enabled: bool,
+    /// The session key Last.fm gives after you approve the app. Written by
+    /// the app; delete it to sign in again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
+    /// Last.fm API address.
+    pub api_root: String,
+    /// Other keys (the original's `token`, `apiKey`, `secret`), preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for LastFmConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            session_key: None,
+            api_root: "https://ws.audioscrobbler.com/2.0/".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.scrobbler.scrobblers.listenbrainz`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ListenBrainzConfig {
+    /// Submit listens to ListenBrainz.
+    pub enabled: bool,
+    /// Your ListenBrainz user token (as in the original). `LISTENBRAINZ_TOKEN`
+    /// in `.env` takes precedence and keeps it out of this file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// ListenBrainz API address.
+    pub api_root: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for ListenBrainzConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            token: None,
+            api_root: "https://api.listenbrainz.org/1/".into(),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.equalizer` — see src/audio.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/equalizer/index.ts):
+/// `{ enabled: false, filters: [], presets: { "bass-booster": false } }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqualizerConfig {
+    /// Apply the filters.
+    pub enabled: bool,
+    /// Your own filters, applied in order.
+    pub filters: Vec<FilterConfig>,
+    /// Built-in presets by name, `true` = on. Known: `"bass-booster"`.
+    pub presets: Map<String, Value>,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One Web Audio `BiquadFilterNode`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FilterConfig {
+    /// `"lowshelf"`, `"highshelf"`, `"peaking"`, `"lowpass"`, `"highpass"`,
+    /// `"bandpass"`, `"notch"` or `"allpass"`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Frequency in Hz.
+    pub frequency: f64,
+    /// Quality factor (how narrow the band is).
+    #[serde(rename = "Q")]
+    pub q: f64,
+    /// Boost (positive) or cut (negative) in dB.
+    pub gain: f64,
+}
+
+impl Default for EqualizerConfig {
+    fn default() -> Self {
+        let mut presets = Map::new();
+        presets.insert("bass-booster".into(), Value::Bool(false));
+        Self {
+            enabled: false,
+            filters: Vec::new(),
+            presets,
+            extra: Map::new(),
+        }
+    }
+}
+
+impl EqualizerConfig {
+    /// `filters` followed by the filters of every preset that is on (port
+    /// of the original's `filtersToApply`). Unknown presets are ignored.
+    pub fn active_filters(&self) -> Vec<FilterConfig> {
+        let presets = self
+            .presets
+            .iter()
+            .filter(|(_, on)| on.as_bool() == Some(true))
+            .filter_map(|(name, _)| match name.as_str() {
+                "bass-booster" => Some(FilterConfig {
+                    kind: "lowshelf".into(),
+                    frequency: 80.0,
+                    q: 100.0,
+                    gain: 12.0,
+                }),
+                _ => None,
+            });
+        self.filters.iter().cloned().chain(presets).collect()
+    }
+}
+
+/// `plugins.visualizer` — see src/visualizer.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/visualizer/index.ts): `{ enabled: false,
+/// type: "butterchurn", butterchurn: {...}, vudio: {...}, wave: {...} }`
+///
+/// DIFFERENCE: `type` defaults to `"vudio"` (bars), because the Butterchurn
+/// library is not included. The per-type sub-settings are kept but unused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisualizerConfig {
+    /// Draw the visualizer over the player.
+    pub enabled: bool,
+    /// `"vudio"` (bars) or `"wave"`; `"butterchurn"` draws bars.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for VisualizerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: "vudio".into(),
             extra: Map::new(),
         }
     }
@@ -681,13 +1114,13 @@ mod tests {
         assert!(pv.enabled);
         assert_eq!(pv.steps(), 1);
 
-        let src =
-            r#"{ "plugins": { "precise-volume": { "steps": 500, "arrowsShortcut": false } } }"#;
+        let src = r#"{ "plugins": { "precise-volume": { "steps": 500, "arrowsShortcut": false, "x": 1 } } }"#;
         let cfg: Config = serde_json::from_str(src).unwrap();
         let pv: PreciseVolumeConfig = cfg.plugin("precise-volume");
         assert!(pv.enabled); // missing key -> default
         assert_eq!(pv.steps(), 100);
-        assert_eq!(pv.extra["arrowsShortcut"], false); // unknown keys kept
+        assert!(!pv.arrows_shortcut);
+        assert_eq!(pv.extra["x"], 1); // unknown keys kept
     }
 
     #[test]
@@ -711,5 +1144,45 @@ mod tests {
         let api: ApiServerConfig = cfg.plugin("api-server");
         assert!(api.enabled);
         assert_eq!(api.port, 26538);
+        assert_eq!(api.auth_strategy, AuthStrategy::AuthAtFirst);
+    }
+
+    #[test]
+    fn api_server_auth_keys_use_the_original_names() {
+        let src = r#"{ "plugins": { "api-server": { "authStrategy": "NONE",
+            "authorizedClients": ["deck"], "secret": "s", "useHttps": false } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let api: ApiServerConfig = cfg.plugin("api-server");
+        assert_eq!(api.auth_strategy, AuthStrategy::Disabled);
+        assert_eq!(api.authorized_clients, ["deck"]);
+        let back = serde_json::to_value(&api).unwrap();
+        assert_eq!(back["authStrategy"], "NONE");
+        assert_eq!(back["useHttps"], false);
+    }
+
+    #[test]
+    fn secret_is_generated_once() {
+        let mut api = ApiServerConfig::default();
+        assert!(api.ensure_secret().unwrap());
+        assert_eq!(api.secret.len(), 64);
+        assert!(api.secret.chars().all(|c| c.is_ascii_hexdigit()));
+        let first = api.secret.clone();
+        assert!(!api.ensure_secret().unwrap());
+        assert_eq!(api.secret, first);
+    }
+
+    #[test]
+    fn equalizer_presets_expand_after_own_filters() {
+        let src = r#"{ "plugins": { "equalizer": { "enabled": true,
+            "filters": [ { "type": "peaking", "frequency": 1000, "Q": 1, "gain": -3 } ],
+            "presets": { "bass-booster": true, "unknown": true } } } }"#;
+        let cfg: Config = serde_json::from_str(src).unwrap();
+        let eq: EqualizerConfig = cfg.plugin("equalizer");
+        let active = eq.active_filters();
+        let kinds: Vec<&str> = active.iter().map(|f| f.kind.as_str()).collect();
+        assert_eq!(kinds, ["peaking", "lowshelf"]);
+        assert!(EqualizerConfig::default().active_filters().is_empty());
+        let back = serde_json::to_value(&eq).unwrap();
+        assert_eq!(back["filters"][0]["Q"], 1.0);
     }
 }

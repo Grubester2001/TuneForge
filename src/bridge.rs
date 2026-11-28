@@ -55,6 +55,24 @@ pub enum BridgeMessage {
         /// `true` = show album art instead of the video.
         hide_video: bool,
     },
+
+    /// The user changed the volume (sent by src/scroll_volume.js); remember
+    /// it as `plugins.precise-volume.savedVolume`.
+    PreciseVolumeSaved {
+        /// The new volume, 0-100.
+        volume: f64,
+    },
+
+    /// The answer to a page request (queue info, search) that Rust sent with
+    /// `window.__ytmBridge.request(id, ...)`. Replaces the original's
+    /// `peard:get-queue-response` and `peard:search-results` channels.
+    Response {
+        /// The id the request was sent with.
+        id: u64,
+        /// The answer; `null` if the page could not answer.
+        #[serde(default)]
+        data: Value,
+    },
 }
 
 /// Cached player state, served by the HTTP API's GET endpoints.
@@ -123,6 +141,15 @@ mod tests {
             BridgeMessage::parse(r#"{"type":"video-toggle-hide-video","hideVideo":true}"#).unwrap(),
             BridgeMessage::VideoToggleHideVideo { hide_video: true }
         ));
+    }
+
+    #[test]
+    fn parses_page_responses() {
+        let msg =
+            BridgeMessage::parse(r#"{"type":"response","id":7,"data":{"items":[]}}"#).unwrap();
+        assert!(matches!(msg, BridgeMessage::Response { id: 7, data } if data["items"].is_array()));
+        let msg = BridgeMessage::parse(r#"{"type":"response","id":8}"#).unwrap();
+        assert!(matches!(msg, BridgeMessage::Response { id: 8, data } if data.is_null()));
     }
 
     #[test]
