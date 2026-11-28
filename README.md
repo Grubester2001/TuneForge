@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 192 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 206 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -146,6 +146,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/dialogs.rs](src/dialogs.rs) | `dialog.showMessageBox` | approval, update and crash dialogs |
 | [src/http.rs](src/http.rs) | | the HTTP client shared by lyrics and updates |
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
+| [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
@@ -208,7 +209,7 @@ rules in [src/settings.rs](src/settings.rs)):
 
 * **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
   *Equalizer: bass booster* and *Visualizer: waveform instead of bars*.
-* **Options:** auto-update, resume last song, **Visual tweaks > Theme**, always on
+* **Options:** *Settings...* (below), auto-update, resume last song, **Visual tweaks > Theme**, always on
   top, start at login, open `youtubemusic://` links, tray mode and play/pause on
   click, and **Advanced options** (user agent, hardware acceleration, restart on
   config changes, edit config.json).
@@ -232,6 +233,22 @@ The window frame and menu bar follow the scheme. As in the original, you can
 also layer your own CSS files on top (*Theme > Import CSS file...*, saved in
 `options.themes`; *Custom CSS* lists them, and clicking one removes it). Custom
 CSS is applied after the scheme, so it can override it.
+
+### Settings window
+
+*Options > Settings...* opens a window with every menu setting, grouped into
+General, Appearance, Tray, Plugins and Advanced, plus what the menu cannot hold: a
+fixed window title, the custom CSS files and the proxy. It is a separate process
+(`perry --settings`, built with egui) that only edits config.json, so perry
+applies each change the same way as a hand edit. Changes that need a restart do
+not ask every time: the window shows *Restart perry now* once instead. Opening
+it again brings the open one to the front.
+
+It uses the same colour theme as perry (dark by default, light, dark blue or
+gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Plugin details
+(API port, SponsorBlock categories, ...) are still edited in config.json
+(*Advanced > Edit config.json*). Text fields are saved when you press Enter or
+leave them.
 
 ### Startup, updates and errors
 

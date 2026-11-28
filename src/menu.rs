@@ -40,15 +40,15 @@ struct Builder {
 }
 
 impl Builder {
-    fn item(&mut self, label: &str, action: MenuAction) -> MenuItem {
-        let item = MenuItem::new(label, true, None);
+    fn item(&mut self, action: MenuAction) -> MenuItem {
+        let item = MenuItem::new(action.label(), true, None);
         self.actions.push((item.id().clone(), action));
         item
     }
 
-    fn check(&mut self, label: &str, action: MenuAction, cfg: &Config) -> CheckMenuItem {
+    fn check(&mut self, action: MenuAction, cfg: &Config) -> CheckMenuItem {
         let checked = settings::is_checked(action, cfg).unwrap_or(false);
-        let item = CheckMenuItem::new(label, true, checked, None);
+        let item = CheckMenuItem::new(action.label(), true, checked, None);
         self.actions.push((item.id().clone(), action));
         self.checks.push((item.clone(), action));
         item
@@ -76,22 +76,12 @@ impl AppMenu {
         let mut b = Builder::default();
 
         // ---- Plugins ---------------------------------------------------------
-        let plugin_checks: Vec<CheckMenuItem> = PLUGINS
-            .iter()
-            .enumerate()
-            .map(|(i, p)| b.check(p.label, MenuAction::Plugin(i), cfg))
+        let plugin_checks: Vec<CheckMenuItem> = (0..PLUGINS.len())
+            .map(|i| b.check(MenuAction::Plugin(i), cfg))
             .collect();
-        let blocklists = b.check(
-            "Ad blocker: use filter lists",
-            MenuAction::AdblockBlocklists,
-            cfg,
-        );
-        let bass = b.check("Equalizer: bass booster", MenuAction::BassBooster, cfg);
-        let wave = b.check(
-            "Visualizer: waveform instead of bars",
-            MenuAction::VisualizerWave,
-            cfg,
-        );
+        let blocklists = b.check(MenuAction::AdblockBlocklists, cfg);
+        let bass = b.check(MenuAction::BassBooster, cfg);
+        let wave = b.check(MenuAction::VisualizerWave, cfg);
         let mut plugin_items: Vec<&dyn IsMenuItem> =
             plugin_checks.iter().map(|c| c as &dyn IsMenuItem).collect();
         let sep1 = separator();
@@ -99,74 +89,49 @@ impl AppMenu {
         let plugins = submenu("Plugins", &plugin_items);
 
         // ---- Options -----------------------------------------------------------
-        let auto_update = b.check("Auto-update", MenuAction::AutoUpdates, cfg);
-        let resume = b.check(
-            "Resume last song when app starts",
-            MenuAction::ResumeOnStart,
-            cfg,
-        );
+        let open_settings = b.item(MenuAction::OpenSettings);
+        let auto_update = b.check(MenuAction::AutoUpdates, cfg);
+        let resume = b.check(MenuAction::ResumeOnStart, cfg);
         let theme_items: Vec<CheckMenuItem> = ColorTheme::ALL
             .iter()
-            .map(|t| b.check(t.label(), MenuAction::ColorTheme(*t), cfg))
+            .map(|t| b.check(MenuAction::ColorTheme(*t), cfg))
             .collect();
         let css_menu = Submenu::new("Custom CSS", true);
-        let import = b.item("Import CSS file...", MenuAction::ImportCss);
+        let import = b.item(MenuAction::ImportCss);
         let mut theme_menu_items: Vec<&dyn IsMenuItem> =
             theme_items.iter().map(|c| c as &dyn IsMenuItem).collect();
         let sep2 = separator();
         theme_menu_items.extend([&sep2 as &dyn IsMenuItem, &css_menu, &import]);
         let theme = submenu("Theme", &theme_menu_items);
         let visual = submenu("Visual tweaks", &[&theme]);
-        let on_top = b.check("Always on top", MenuAction::AlwaysOnTop, cfg);
-        let login = b.check("Start at login", MenuAction::StartAtLogin, cfg);
-        let links = b.check(
-            "Open youtubemusic:// links",
-            MenuAction::RegisterProtocol,
-            cfg,
-        );
-        let system_controls = b.check(
-            "Show in system media controls",
-            MenuAction::SystemMediaControls,
-            cfg,
-        );
-        let tray_off = b.check("Disabled", MenuAction::Tray(TrayMode::Disabled), cfg);
-        let tray_show = b.check(
-            "Enabled + app visible",
-            MenuAction::Tray(TrayMode::ShowApp),
-            cfg,
-        );
-        let tray_hide = b.check(
-            "Enabled + app hidden",
-            MenuAction::Tray(TrayMode::HideApp),
-            cfg,
-        );
-        let tray_click = b.check("Play/Pause on click", MenuAction::TrayClickPlayPause, cfg);
+        let on_top = b.check(MenuAction::AlwaysOnTop, cfg);
+        let login = b.check(MenuAction::StartAtLogin, cfg);
+        let links = b.check(MenuAction::RegisterProtocol, cfg);
+        let system_controls = b.check(MenuAction::SystemMediaControls, cfg);
+        let tray_off = b.check(MenuAction::Tray(TrayMode::Disabled), cfg);
+        let tray_show = b.check(MenuAction::Tray(TrayMode::ShowApp), cfg);
+        let tray_hide = b.check(MenuAction::Tray(TrayMode::HideApp), cfg);
+        let tray_click = b.check(MenuAction::TrayClickPlayPause, cfg);
         let sep3 = separator();
         let tray = submenu(
             "Tray",
             &[&tray_off, &tray_show, &tray_hide, &sep3, &tray_click],
         );
-        let user_agent = b.check("Override user agent", MenuAction::OverrideUserAgent, cfg);
-        let no_gpu = b.check(
-            "Disable hardware acceleration",
-            MenuAction::DisableHardwareAcceleration,
-            cfg,
-        );
-        let auto_restart = b.check(
-            "Restart on config changes",
-            MenuAction::RestartOnConfigChanges,
-            cfg,
-        );
-        let edit = b.item("Edit config.json", MenuAction::EditConfig);
+        let user_agent = b.check(MenuAction::OverrideUserAgent, cfg);
+        let no_gpu = b.check(MenuAction::DisableHardwareAcceleration, cfg);
+        let auto_restart = b.check(MenuAction::RestartOnConfigChanges, cfg);
+        let edit = b.item(MenuAction::EditConfig);
         let sep4 = separator();
         let advanced = submenu(
             "Advanced options",
             &[&user_agent, &no_gpu, &auto_restart, &sep4, &edit],
         );
-        let sep5 = separator();
+        let (sep5, sep_settings) = (separator(), separator());
         let options = submenu(
             "Options",
             &[
+                &open_settings,
+                &sep_settings,
                 &auto_update,
                 &resume,
                 &visual,
@@ -181,11 +146,11 @@ impl AppMenu {
         );
 
         // ---- View --------------------------------------------------------------
-        let reload = b.item("Reload", MenuAction::Reload);
-        let zoom_in = b.item("Zoom in (Ctrl+=)", MenuAction::ZoomIn);
-        let zoom_out = b.item("Zoom out (Ctrl+-)", MenuAction::ZoomOut);
-        let zoom_reset = b.item("Reset zoom (Ctrl+0)", MenuAction::ZoomReset);
-        let fullscreen = b.item("Toggle full screen", MenuAction::ToggleFullscreen);
+        let reload = b.item(MenuAction::Reload);
+        let zoom_in = b.item(MenuAction::ZoomIn);
+        let zoom_out = b.item(MenuAction::ZoomOut);
+        let zoom_reset = b.item(MenuAction::ZoomReset);
+        let fullscreen = b.item(MenuAction::ToggleFullscreen);
         let (sep6, sep7) = (separator(), separator());
         let view = submenu(
             "View",
@@ -201,11 +166,11 @@ impl AppMenu {
         );
 
         // ---- Navigation --------------------------------------------------------
-        let back = b.item("Go back", MenuAction::GoBack);
-        let forward = b.item("Go forward", MenuAction::GoForward);
-        let copy = b.item("Copy current URL", MenuAction::CopyUrl);
-        let restart = b.item("Restart app", MenuAction::Restart);
-        let quit = b.item("Quit", MenuAction::Quit);
+        let back = b.item(MenuAction::GoBack);
+        let forward = b.item(MenuAction::GoForward);
+        let copy = b.item(MenuAction::CopyUrl);
+        let restart = b.item(MenuAction::Restart);
+        let quit = b.item(MenuAction::Quit);
         let (sep8, sep9) = (separator(), separator());
         let navigation = submenu(
             "Navigation",

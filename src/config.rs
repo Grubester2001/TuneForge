@@ -925,7 +925,9 @@ impl Config {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("json.tmp");
+        // One temp file per process: the settings window (`perry --settings`)
+        // saves too, and two writers must not share a half-written file.
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
         fs::write(&tmp, &json)?;
         fs::rename(&tmp, &path)?;

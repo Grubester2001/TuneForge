@@ -49,6 +49,15 @@ getrandom = "0.4.3"
 auto-launch = "0.6.0"
 # Open the release page in the default browser ("Download" in the update dialog).
 open = "5.4.5"
+# The settings window (`perry --settings`): egui, drawn with OpenGL (glow).
+# No persistence or web features; Wayland and X11 for Linux.
+eframe = { version = "0.37.0", default-features = false, features = [
+    "accesskit",
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
 # Compare release versions for the update check.
 semver = "1.0.28"
 # Network filtering for the ad blocker's "With blocklists" mode (Brave's engine,
@@ -98,6 +107,8 @@ http-body-util = "0.1.5"
 # ...and connect a real WebSocket client to a running server.
 tokio-tungstenite = "0.30.0"
 futures-util = "0.3.34"
+# Settings window tests: drive the egui UI headlessly through its accessibility tree.
+egui_kittest = "0.37.0"
 
 # The testable, documented logic lives in a library (src/lib.rs); the
 # event loop and web view wiring live in the binary (src/main.rs).

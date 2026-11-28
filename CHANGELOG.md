@@ -4,6 +4,8 @@
 
 ### Changed
 
+- Menu labels are defined once (`MenuAction::label`) and shared by the menu bar and the settings
+  window. `Config::save` uses a temporary file per process.
 - The page reports volume, shuffle, repeat, like and fullscreen changes as they happen (a
   `MutationObserver` on the player bar and the video's `volumechange`), instead of being polled
   every second. The API and the WebSocket feed see changes at once, and an idle app does less
@@ -27,6 +29,10 @@
 
 ### Added
 
+- Settings window (*Options > Settings...*, or `perry --settings`): every menu setting plus the
+  window title, custom CSS files and proxy, in the app's colour theme, zoomable with Ctrl+scroll.
+  It edits config.json, which perry applies live, and offers one *Restart perry now* for
+  changes that need a restart instead of a dialog per change.
 - Song covers are downloaded once and cached on disk (at most 200, least recently used removed
   first). The tray menu now starts with the song playing and its cover (click it to show the
   window), and the API serves the cover at `GET /api/v1/song/cover`.
@@ -107,7 +113,8 @@
   servers), browser switches, the release check, the offline page, the `youtubemusic://`
   registry entries (against a scratch key), the filter-list engine, SponsorBlock, Discord and
   the scrobbler (against fakes), the equalizer presets, the menu settings, the themes,
-  profile-lock recovery, config reloading, the media controls and the cover cache: 192 tests
+  profile-lock recovery, config reloading, the media controls, the cover cache and the settings
+  window (driven through its UI with `egui_kittest`): 206 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.

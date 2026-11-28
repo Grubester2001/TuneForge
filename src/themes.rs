@@ -44,6 +44,17 @@ impl ColorTheme {
         ColorTheme::Gray,
     ];
 
+    /// The colour a dark scheme's backgrounds are blended towards, and by
+    /// how many percent; `None` for plain Dark and for Light. Shared by the
+    /// page CSS and the settings window, so both get the same tint.
+    pub const fn tint(self) -> Option<([u8; 3], u8)> {
+        match self {
+            ColorTheme::DarkBlue => Some(([0x1a, 0x3a, 0x7a], 30)),
+            ColorTheme::Gray => Some(([0x5a, 0x5a, 0x5a], 35)),
+            ColorTheme::Dark | ColorTheme::Light => None,
+        }
+    }
+
     /// The name shown in the menu.
     pub fn label(self) -> &'static str {
         match self {
@@ -96,7 +107,8 @@ const BACKGROUNDS: [(&str, &str); 30] = [
 ];
 
 /// Backgrounds blended `share` percent towards `key`.
-fn tinted(key: &str, share: u8) -> String {
+fn tinted([r, g, b]: [u8; 3], share: u8) -> String {
+    let key = format!("#{r:02x}{g:02x}{b:02x}");
     let rest = 100 - share;
     let mut css = String::from("html{");
     for (variable, default) in BACKGROUNDS {
@@ -114,8 +126,9 @@ fn tinted(key: &str, share: u8) -> String {
 pub fn scheme_css(theme: ColorTheme) -> String {
     match theme {
         ColorTheme::Dark => String::new(),
-        ColorTheme::DarkBlue => tinted("#1a3a7a", 30),
-        ColorTheme::Gray => tinted("#5a5a5a", 35),
+        ColorTheme::DarkBlue | ColorTheme::Gray => theme
+            .tint()
+            .map_or_else(String::new, |(key, share)| tinted(key, share)),
         // Invert the page, and invert pictures and video again so they keep
         // their real colours (inverting twice is exact; `hue-rotate` is not,
         // so it is not used for them). Only the media elements themselves:
@@ -163,6 +176,24 @@ pub fn page_css<P: AsRef<Path>>(theme: ColorTheme, custom: &[P]) -> String {
     }
 }
 
+/// Ask for a CSS file to add as a theme (Options > Visual tweaks > Theme,
+/// and the settings window). `None` if cancelled, or where there is no file
+/// dialog yet (Linux).
+pub fn pick_css_file() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_title("Import a CSS theme")
+            .add_filter("CSS", &["css"])
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("[themes] no file dialog on this system yet; add the file to options.themes");
+        None
+    }
+}
+
 /// JavaScript that puts `css` into the page as `<style id="perry-theme">`,
 /// replacing an earlier one, on YouTube Music only (not the Google sign-in
 /// pages). Safe for any CSS text: it travels as a JSON
@@ -183,6 +214,17 @@ pub fn style_script(css: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_tinted_dark_themes_have_a_tint() {
+        assert_eq!(ColorTheme::DarkBlue.tint(), Some(([0x1a, 0x3a, 0x7a], 30)));
+        assert_eq!(ColorTheme::Gray.tint(), Some(([0x5a, 0x5a, 0x5a], 35)));
+        assert_eq!(
+            (ColorTheme::Dark.tint(), ColorTheme::Light.tint()),
+            (None, None)
+        );
+        assert!(scheme_css(ColorTheme::DarkBlue).contains("#1a3a7a 30%"));
+    }
 
     #[test]
     fn dark_changes_nothing() {

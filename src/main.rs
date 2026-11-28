@@ -39,7 +39,7 @@ use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
 use perry::youtube_lyrics::{self, HttpYouTube};
-use perry::{instance, offline, protocol, system};
+use perry::{instance, offline, protocol, settings_window, system};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -140,6 +140,14 @@ fn main() {
 /// Fails if the window or the web view cannot be created.
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+
+    // `perry --settings` is the settings window, a process of its own.
+    if args.iter().any(|a| a == settings_window::SETTINGS_FLAG) {
+        // eframe's error is not `Send + Sync`, so it is turned into text.
+        return settings_window::run(&args)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+            .context("cannot open the settings window");
+    }
 
     // ---- 1. Single instance -------------------------------------------------
     // If another copy is running, it receives our args and we exit right away.
@@ -739,6 +747,10 @@ impl App {
 
             // Original `second-instance` handler: run a youtubemusic://
             // command if there is one, otherwise bring the window forward.
+            // NEW IN THIS PORT: the settings window's "Restart perry now".
+            UserEvent::SecondInstance(args) if args == [instance::RESTART_REQUEST] => {
+                self.relaunch(control_flow);
+            }
             UserEvent::SecondInstance(args) => match protocol::command_from_args(&args) {
                 Some(cmd) => self.run_command(&cmd),
                 None => self.show_window(),
@@ -920,7 +932,9 @@ impl App {
             self.apply_effect(effect, control_flow);
         }
         self.app_menu.refresh(&self.cfg);
-        if reload.restart {
+        // The settings window offers the restart itself, once, rather than
+        // a dialog here after every switch.
+        if reload.restart && !instance::settings_window_open() {
             self.apply_effect(Effect::Restart, control_flow);
         }
     }
@@ -944,7 +958,7 @@ impl App {
         }
         match action {
             MenuAction::ImportCss => {
-                let picked = dialogs::pick_css_file();
+                let picked = themes::pick_css_file();
                 let added = picked
                     .as_deref()
                     .and_then(|p| p.to_str())
@@ -955,6 +969,7 @@ impl App {
                     self.apply_theme();
                 }
             }
+            MenuAction::OpenSettings => open_settings_window(),
             MenuAction::EditConfig => {
                 self.save_now();
                 if let Err(e) = open::that_detached(Config::path()) {
@@ -1291,6 +1306,19 @@ fn push_lyrics(webview: &WebView, payload: &Value) {
     let js = format!("window.__ytmLyrics?.set({payload});");
     if let Err(e) = webview.evaluate_script(&js) {
         eprintln!("[lyrics] evaluate_script failed: {e}");
+    }
+}
+
+/// Start `perry --settings`. If a settings window is open already, that
+/// process brings it to the front and exits.
+fn open_settings_window() {
+    let started = std::env::current_exe().and_then(|exe| {
+        std::process::Command::new(exe)
+            .arg(settings_window::SETTINGS_FLAG)
+            .spawn()
+    });
+    if let Err(e) = started {
+        eprintln!("[settings] cannot open the settings window: {e}");
     }
 }
 

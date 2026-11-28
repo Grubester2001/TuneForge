@@ -172,6 +172,8 @@ pub enum MenuAction {
     RemoveCss(usize),
     /// Advanced: open config.json in an editor.
     EditConfig,
+    /// Options: open the settings window (`perry --settings`).
+    OpenSettings,
     /// View: reload the page.
     Reload,
     /// View: zoom in.
@@ -192,6 +194,47 @@ pub enum MenuAction {
     Restart,
     /// Navigation: quit.
     Quit,
+}
+
+impl MenuAction {
+    /// The name shown for this action, in the menu bar and the settings
+    /// window. [`MenuAction::RemoveCss`] items add the file name to it.
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuAction::Plugin(i) => PLUGINS.get(i).map_or("?", |p| p.label),
+            MenuAction::AdblockBlocklists => "Ad blocker: use filter lists",
+            MenuAction::BassBooster => "Equalizer: bass booster",
+            MenuAction::VisualizerWave => "Visualizer: waveform instead of bars",
+            MenuAction::AutoUpdates => "Auto-update",
+            MenuAction::ResumeOnStart => "Resume last song when app starts",
+            MenuAction::AlwaysOnTop => "Always on top",
+            MenuAction::StartAtLogin => "Start at login",
+            MenuAction::RegisterProtocol => "Open youtubemusic:// links",
+            MenuAction::SystemMediaControls => "Show in system media controls",
+            MenuAction::Tray(TrayMode::Disabled) => "Disabled",
+            MenuAction::Tray(TrayMode::ShowApp) => "Enabled + app visible",
+            MenuAction::Tray(TrayMode::HideApp) => "Enabled + app hidden",
+            MenuAction::TrayClickPlayPause => "Play/Pause on click",
+            MenuAction::OverrideUserAgent => "Override user agent",
+            MenuAction::DisableHardwareAcceleration => "Disable hardware acceleration",
+            MenuAction::RestartOnConfigChanges => "Restart on config changes",
+            MenuAction::ColorTheme(theme) => theme.label(),
+            MenuAction::ImportCss => "Import CSS file...",
+            MenuAction::RemoveCss(_) => "Remove",
+            MenuAction::EditConfig => "Edit config.json",
+            MenuAction::OpenSettings => "Settings...",
+            MenuAction::Reload => "Reload",
+            MenuAction::ZoomIn => "Zoom in (Ctrl+=)",
+            MenuAction::ZoomOut => "Zoom out (Ctrl+-)",
+            MenuAction::ZoomReset => "Reset zoom (Ctrl+0)",
+            MenuAction::ToggleFullscreen => "Toggle full screen",
+            MenuAction::GoBack => "Go back",
+            MenuAction::GoForward => "Go forward",
+            MenuAction::CopyUrl => "Copy current URL",
+            MenuAction::Restart => "Restart app",
+            MenuAction::Quit => "Quit",
+        }
+    }
 }
 
 /// What a setting change needs from the app afterwards.
@@ -310,6 +353,7 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         }
         MenuAction::ImportCss
         | MenuAction::EditConfig
+        | MenuAction::OpenSettings
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -373,6 +417,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         MenuAction::RemoveCss(_)
         | MenuAction::ImportCss
         | MenuAction::EditConfig
+        | MenuAction::OpenSettings
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -537,6 +582,18 @@ mod tests {
         serde_json::to_value(T::default()).expect("json")[flag]
             .as_bool()
             .expect("flag is a bool")
+    }
+
+    #[test]
+    fn labels_come_from_plugins_and_themes() {
+        assert_eq!(MenuAction::Plugin(7).label(), PLUGINS[7].label);
+        assert_eq!(MenuAction::Plugin(PLUGINS.len()).label(), "?");
+        assert_eq!(MenuAction::ColorTheme(ColorTheme::Gray).label(), "Gray");
+        assert_eq!(MenuAction::OpenSettings.label(), "Settings...");
+        assert_eq!(
+            apply(MenuAction::OpenSettings, &mut Config::default()),
+            None
+        );
     }
 
     #[test]
