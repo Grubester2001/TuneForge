@@ -480,6 +480,46 @@ impl Default for SyncedLyricsConfig {
     }
 }
 
+/// `plugins.sponsorblock` — see src/sponsorblock.rs and src/sponsorblock.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/sponsorblock/index.ts):
+/// `{ enabled: false, apiURL: "https://sponsor.ajay.app",
+///    categories: ["sponsor", "intro", "outro", "interaction", "selfpromo", "music_offtopic"] }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SponsorBlockConfig {
+    /// Skip segments.
+    pub enabled: bool,
+    /// SponsorBlock server. The key is spelled `apiURL` in the original.
+    #[serde(rename = "apiURL")]
+    pub api_url: String,
+    /// Which kinds of segment to skip (SponsorBlock category names).
+    pub categories: Vec<String>,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for SponsorBlockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_url: "https://sponsor.ajay.app".into(),
+            categories: [
+                "sponsor",
+                "intro",
+                "outro",
+                "interaction",
+                "selfpromo",
+                "music_offtopic",
+            ]
+            .map(String::from)
+            .into(),
+            extra: Map::new(),
+        }
+    }
+}
+
 /// `plugins.video-toggle` — see src/video_toggle.js.
 ///
 /// ORIGINAL DEFAULTS (dist/main/video-toggle-*.js):

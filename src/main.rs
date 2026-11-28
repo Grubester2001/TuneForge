@@ -19,13 +19,15 @@ use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, ShortcutsConfig, SyncedLyricsConfig,
+    self, AdblockConfig, ApiServerConfig, Config, ShortcutsConfig, SponsorBlockConfig,
+    SyncedLyricsConfig,
 };
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::MediaKeys;
 use perry::player::PlayerCommand;
 use perry::session::{self, BridgeOutcome, LyricsCache};
 use perry::song_info::SongInfo;
+use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
 use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
@@ -88,6 +90,13 @@ pub enum UserEvent {
     DisableAutoUpdates,
     /// The ad blocker's filter engine finished loading.
     BlocklistReady,
+    /// A SponsorBlock lookup finished (see [`App::start_sponsorblock_fetch`]).
+    SegmentsReady {
+        /// The video the lookup was for.
+        video_id: String,
+        /// The segments to skip.
+        result: Result<Vec<Segment>, SponsorBlockError>,
+    },
 }
 
 fn main() {
@@ -173,6 +182,8 @@ fn run() -> anyhow::Result<()> {
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
         lyrics_cfg: cfg.plugin("synced-lyrics"),
+        sponsorblock_cfg: cfg.plugin("sponsorblock"),
+        segments: None,
         window,
         webview,
         _web_context: web_context,
@@ -374,6 +385,10 @@ struct App {
     /// handler does not just hide the window.
     quitting: bool,
     lyrics_cfg: SyncedLyricsConfig,
+    sponsorblock_cfg: SponsorBlockConfig,
+    /// The current song's SponsorBlock segments, once looked up, so a page
+    /// reload can get them again.
+    segments: Option<(String, Vec<Segment>)>,
     lyrics_cache: LyricsCache,
     /// API requests waiting for the page to answer.
     page_requests: PageRequests,
@@ -442,6 +457,7 @@ impl App {
             UserEvent::LoadFailed(status) => self.show_offline_page(status),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -508,6 +524,61 @@ impl App {
             TrayAction::Show => self.show_window(),
             TrayAction::Restart => self.relaunch(control_flow),
             TrayAction::Quit => self.quit(control_flow),
+        }
+    }
+
+    /// Look up SponsorBlock segments for a new song on a background thread;
+    /// the result comes back as [`UserEvent::SegmentsReady`].
+    fn start_sponsorblock_fetch(&mut self, video_id: &str) {
+        self.segments = None;
+        if video_id.is_empty() {
+            return;
+        }
+        let (api_url, categories) = (
+            self.sponsorblock_cfg.api_url.clone(),
+            self.sponsorblock_cfg.categories.clone(),
+        );
+        let video_id = video_id.to_owned();
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("sponsorblock".into())
+            .spawn(move || {
+                let result = sponsorblock::fetch(&HttpSegments, &api_url, &categories, &video_id);
+                let _ = proxy.send_event(UserEvent::SegmentsReady { video_id, result });
+            });
+        if let Err(e) = spawned {
+            eprintln!("[sponsorblock] could not start the lookup: {e}");
+        }
+    }
+
+    fn on_segments(&mut self, video_id: String, result: Result<Vec<Segment>, SponsorBlockError>) {
+        // A late answer for a song that is no longer playing is dropped.
+        if !self.now_playing.is_current(&video_id) {
+            return;
+        }
+        match result {
+            Ok(segments) => {
+                eprintln!("[sponsorblock] {video_id}: {} segment(s)", segments.len());
+                self.segments = Some((video_id, segments));
+                self.push_segments();
+            }
+            Err(e) => eprintln!("[sponsorblock] {video_id}: {e}"),
+        }
+    }
+
+    /// Hand the current song's segments to sponsorblock.js.
+    fn push_segments(&self) {
+        let Some((video_id, segments)) = &self.segments else {
+            return;
+        };
+        // serde_json output is always a safe JS literal.
+        let js = format!(
+            "window.__ytmSponsorBlock?.set({}, {});",
+            serde_json::Value::from(video_id.as_str()),
+            serde_json::json!(segments)
+        );
+        if let Err(e) = self.webview.evaluate_script(&js) {
+            eprintln!("[sponsorblock] evaluate_script failed: {e}");
         }
     }
 
@@ -586,12 +657,16 @@ impl App {
                 if self.lyrics_cfg.enabled {
                     self.start_lyrics_search(&song);
                 }
+                if self.sponsorblock_cfg.enabled {
+                    self.start_sponsorblock_fetch(&song.video_id);
+                }
             }
             BridgeOutcome::PageResponse { id, data } => {
                 self.page_requests.resolve(id, data);
             }
             BridgeOutcome::PageReady => {
                 self.apply_hiding_css();
+                self.push_segments();
                 // A reloaded page cannot answer what the old one was asked.
                 self.page_requests.cancel_all();
                 let cached = self

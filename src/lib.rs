@@ -30,6 +30,7 @@
 //! | "precise-volume" (wheel volume)                 | `scroll_volume.js`              |
 //! | "synced-lyrics" plugin                          | [`lyrics`] + `synced_lyrics.js` |
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
+//! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -55,6 +56,7 @@ pub mod player;
 pub mod protocol;
 pub mod session;
 pub mod song_info;
+pub mod sponsorblock;
 pub mod system;
 pub mod tray;
 pub mod updates;

@@ -5,7 +5,8 @@
 
 use crate::UserEvent;
 use perry::config::{
-    self, AdblockConfig, Config, PreciseVolumeConfig, SyncedLyricsConfig, VideoToggleConfig,
+    self, AdblockConfig, Config, PreciseVolumeConfig, SponsorBlockConfig, SyncedLyricsConfig,
+    VideoToggleConfig,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -138,6 +139,11 @@ fn build(
             &settings,
             include_str!("video_toggle.js"),
         ));
+    }
+
+    // SponsorBlock: the skipping half; Rust looks the segments up.
+    if cfg.plugin::<SponsorBlockConfig>("sponsorblock").enabled {
+        builder = builder.with_initialization_script(include_str!("sponsorblock.js"));
     }
 
     builder = builder

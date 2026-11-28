@@ -23,6 +23,9 @@
 
 ### Added
 
+- SponsorBlock plugin (`plugins.sponsorblock`, same keys and defaults as the original): looks
+  up a song's segments when it starts, merges overlapping ones, and skips them during
+  playback. Segments are tied to their video, so a late answer never affects the next song.
 - Ad blocker "With blocklists" mode: blocks ad and tracker requests with the original's
   uBlock Origin-style filter lists (Brave's `adblock` engine via WebView2's request events),
   honouring `cache`, `additionalBlockLists` and `disableDefaultLists`. The engine is cached in
@@ -58,11 +61,11 @@
   single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
-  entries (against a scratch key) and the filter-list engine: 128 tests in total, up from 32.
+  entries (against a scratch key) the filter-list engine and SponsorBlock: 133 tests in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.
-- Tests for the injected page scripts (`npm test`, 61 tests under `tests/js/`): ad stripping
+- Tests for the injected page scripts (`npm test`, 65 tests under `tests/js/`): ad stripping
   and the `ytInitialPlayerResponse` traps, every bridge command and message, lyrics rendering,
   highlighting, auto-scroll and seeking, wheel volume and its overlay, every video-toggle
   mode, and the queue commands and page requests. They run in jsdom with a fake clock; jsdom is

@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 128 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 133 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 61 tests for the injected scripts (src/*.js)
+npm test             # 65 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -327,6 +327,22 @@ this mode too, and covers the YouTube ones. Only page-specific element-hiding
 rules are applied. On the very first start, requests made before the lists
 finish downloading are not filtered.
 
+### SponsorBlock (`plugins.sponsorblock`)
+
+Skips the parts of a video that the [SponsorBlock](https://sponsor.ajay.app)
+community has marked, such as sponsor messages, intros, outros and non-music
+sections of music videos. Off by default, as in the original:
+
+```json
+"sponsorblock": { "enabled": true, "apiURL": "https://sponsor.ajay.app",
+                  "categories": ["sponsor", "intro", "outro", "interaction", "selfpromo", "music_offtopic"] }
+```
+
+When a song starts, [src/sponsorblock.rs](src/sponsorblock.rs) looks up its
+segments and merges overlapping ones. [src/sponsorblock.js](src/sponsorblock.js)
+then jumps to the end of a segment as soon as playback enters it. The lookup
+sends the video id to the server, as the original does.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -404,7 +420,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
+mouse-wheel volume, synced lyrics (LRCLib provider), the video toggle and SponsorBlock.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -428,7 +444,7 @@ mouse-wheel volume, synced lyrics (LRCLib provider) and the video toggle.
 - Separate config file (see §3).
 
 **Not ported:** the other optional plugins (Discord Rich Presence,
-downloader, SponsorBlock, Last.fm scrobbler, equalizer,
+downloader, Last.fm scrobbler, equalizer,
 visualizer, in-app menu, themes, ...), the API's HTTPS option and translations
 (English only).
 
