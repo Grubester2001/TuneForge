@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 162 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 174 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -143,6 +143,8 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/offline.rs](src/offline.rs) + [src/offline.html](src/offline.html) | `assets/error.html` | the "Cannot load" page |
 | [src/dialogs.rs](src/dialogs.rs) | `dialog.showMessageBox` | approval, update and crash dialogs |
 | [src/http.rs](src/http.rs) | | the HTTP client shared by lyrics and updates |
+| [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
+| [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
 `song_info.rs`, then the rest as needed.
@@ -192,6 +194,38 @@ It uses the same key names as the original. Example:
 Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\perry\webview`.
 Folders from before the rename (`ai_youtube_music`) are moved to `perry` automatically on the first start, unless a `perry` folder already exists.
 The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
+
+### Menu bar and themes
+
+The window has a menu bar like the original's ([src/menu.rs](src/menu.rs),
+rules in [src/settings.rs](src/settings.rs)):
+
+* **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
+  *Equalizer: bass booster* and *Visualizer: waveform instead of bars*.
+* **Options:** auto-update, resume last song, **Visual tweaks > Theme**, always on
+  top, start at login, open `youtubemusic://` links, tray mode and play/pause on
+  click, and **Advanced options** (user agent, hardware acceleration, restart on
+  config changes, edit config.json).
+* **View:** reload, zoom, full screen. **Navigation:** back, forward, copy the
+  current URL, restart, quit. **About.**
+
+Most plugin and advanced changes need a restart: perry asks *Restart now /
+Later*, or restarts by itself with *Restart on config changes*. Themes, always
+on top, start at login and the link handler apply at once.
+
+**Themes** ([src/themes.rs](src/themes.rs)):
+
+| `options.colorTheme` | Look |
+|---|---|
+| `"dark"` (default) | YouTube Music as it is |
+| `"light"` | light pages, dark text; pictures and video keep their colours |
+| `"darkBlue"` | dark, tinted navy |
+| `"gray"` | dark gray instead of near-black |
+
+The window frame and menu bar follow the scheme. As in the original, you can
+also layer your own CSS files on top (*Theme > Import CSS file...*, saved in
+`options.themes`; *Custom CSS* lists them, and clicking one removes it). Custom
+CSS is applied after the scheme, so it can override it.
 
 ### Startup, updates and errors
 
@@ -529,7 +563,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 
@@ -552,7 +586,7 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (in-app menu, themes, ...; the downloader is
+**Not ported:** the other optional plugins (the downloader is
 deliberately left out, as it goes against YouTube's terms), the visualizer's Butterchurn type, the API's HTTPS option and translations
 (English only).
 

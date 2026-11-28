@@ -207,6 +207,16 @@ pub struct Options {
     /// Turning it off removes the registration, if it points to this app.
     pub register_protocol: bool,
 
+    /// Restart by itself after a menu change that needs one, instead of
+    /// asking. (menu.ts `options.restartOnConfigChanges`)
+    pub restart_on_config_changes: bool,
+
+    /// CSS files layered over YouTube Music, in order. (index.ts `options.themes`)
+    pub themes: Vec<String>,
+
+    /// NEW IN THIS PORT: the colour scheme, see `themes::ColorTheme`.
+    pub color_theme: crate::themes::ColorTheme,
+
     /// Every other original option, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -230,6 +240,9 @@ impl Default for Options {
             auto_updates: true,
             start_at_login: false,
             register_protocol: false,
+            restart_on_config_changes: false,
+            themes: Vec::new(),
+            color_theme: crate::themes::ColorTheme::default(),
             extra: Map::new(),
         }
     }

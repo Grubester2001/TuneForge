@@ -154,3 +154,42 @@ pub fn page_failed(failure: PageFailure) -> FailureChoice {
         first.map_or(FailureChoice::Relaunch, |(_, choice)| choice)
     }
 }
+
+/// A menu change needs a restart: restart now? (the original's
+/// "restartNeeded" prompt). Closing the dialog means "later".
+pub fn restart_now() -> bool {
+    #[cfg(windows)]
+    {
+        use native::MessageLevel;
+        let text = "This change takes effect after a restart.\n\nRestart perry now?";
+        native::ask(
+            MessageLevel::Info,
+            "Restart needed",
+            text,
+            &["Restart now", "Later"],
+        )
+        .as_deref()
+            == Some("Restart now")
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("[menu] restart perry to apply the change");
+        false
+    }
+}
+
+/// Pick a CSS file to import as a theme (Options > Visual tweaks > Theme).
+pub fn pick_css_file() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        rfd::FileDialog::new()
+            .set_title("Import a CSS theme")
+            .add_filter("CSS", &["css"])
+            .pick_file()
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("[menu] no file dialog on this system yet; add the file to options.themes");
+        None
+    }
+}

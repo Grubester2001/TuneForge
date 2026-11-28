@@ -12,6 +12,7 @@
 
 mod api_backend;
 mod dialogs;
+mod menu;
 mod webview;
 
 use anyhow::Context;
@@ -28,8 +29,10 @@ use perry::media_keys::{self, GlobalKeys};
 use perry::player::PlayerCommand;
 use perry::scrobbler::{self, Scrobbler};
 use perry::session::{self, BridgeOutcome, LyricsCache};
+use perry::settings::{self, Effect, MenuAction};
 use perry::song_info::SongInfo;
 use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
+use perry::themes;
 use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
@@ -154,6 +157,16 @@ fn run() -> anyhow::Result<()> {
     let webview = webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
         .context("cannot create the web view. Is the WebView2 Runtime installed?")?;
     webview::restore_zoom(&webview, &cfg);
+
+    // Menu bar and colour scheme (the window frame follows the scheme).
+    let app_menu = menu::AppMenu::build(&cfg);
+    let dark = cfg.options.color_theme.is_dark();
+    app_menu.attach(&window, dark);
+    window.set_theme(Some(if dark {
+        tao::window::Theme::Dark
+    } else {
+        tao::window::Theme::Light
+    }));
     if let Err(e) = webview::watch_failures(&webview, &proxy) {
         eprintln!("[webview] cannot watch for load failures and crashes: {e}");
     }
@@ -193,6 +206,7 @@ fn run() -> anyhow::Result<()> {
         _web_context: web_context,
         cfg,
         tray,
+        app_menu,
         global_keys,
         now_playing,
         saver: GeometrySaver::default(),
@@ -467,6 +481,8 @@ struct App {
     _web_context: WebContext,
     cfg: Config,
     tray: Option<Tray>,
+    /// The window's menu bar.
+    app_menu: menu::AppMenu,
     /// Media keys and volume shortcuts, while registered.
     global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
@@ -580,10 +596,12 @@ impl App {
             }
             UserEvent::TrayIcon(_) => {}
 
+            // The tray menu and the menu bar share this event.
             UserEvent::Menu(event) => {
-                let action = self.tray.as_ref().and_then(|t| t.action_for_menu(&event));
-                if let Some(action) = action {
+                if let Some(action) = self.tray.as_ref().and_then(|t| t.action_for_menu(&event)) {
                     self.on_tray_action(action, control_flow);
+                } else if let Some(action) = self.app_menu.action_for(&event) {
+                    self.on_menu_action(action, control_flow);
                 }
             }
 
@@ -695,6 +713,110 @@ impl App {
         }
     }
 
+    /// A menu bar click (see src/menu.rs and `perry::settings`).
+    fn on_menu_action(&mut self, action: MenuAction, control_flow: &mut ControlFlow) {
+        if let Some(effect) = settings::apply(action, &mut self.cfg) {
+            self.save_now();
+            match effect {
+                Effect::Save => {}
+                Effect::Restart => {
+                    if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
+                        self.relaunch(control_flow);
+                    }
+                }
+                Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
+                Effect::Theme => {
+                    self.app_menu.set_css_files(&self.cfg.options.themes);
+                    self.apply_theme();
+                }
+                Effect::System => apply_system_settings(&self.cfg),
+            }
+            self.app_menu.refresh(&self.cfg);
+            return;
+        }
+        match action {
+            MenuAction::ImportCss => {
+                let picked = dialogs::pick_css_file();
+                let added = picked
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .is_some_and(|p| settings::add_css(&mut self.cfg, p));
+                if added {
+                    self.save_now();
+                    self.app_menu.set_css_files(&self.cfg.options.themes);
+                    self.apply_theme();
+                }
+            }
+            MenuAction::EditConfig => {
+                self.save_now();
+                if let Err(e) = open::that_detached(Config::path()) {
+                    eprintln!("[menu] cannot open config.json: {e}");
+                }
+            }
+            MenuAction::Reload => {
+                if let Err(e) = self.webview.reload() {
+                    eprintln!("[webview] reload failed: {e}");
+                }
+            }
+            MenuAction::ZoomIn => self.zoom_by(Some(1.1)),
+            MenuAction::ZoomOut => self.zoom_by(Some(1.0 / 1.1)),
+            MenuAction::ZoomReset => self.zoom_by(None),
+            MenuAction::ToggleFullscreen => {
+                let on = self.window.fullscreen().is_none();
+                self.window
+                    .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
+            }
+            MenuAction::GoBack => self.eval("history.back();"),
+            MenuAction::GoForward => self.eval("history.forward();"),
+            MenuAction::CopyUrl => {
+                let url = self.webview.url().unwrap_or_default();
+                let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(url));
+                if let Err(e) = copied {
+                    eprintln!("[menu] cannot copy the URL: {e}");
+                }
+            }
+            MenuAction::Restart => self.relaunch(control_flow),
+            MenuAction::Quit => self.quit(control_flow),
+            // Settings: handled by `settings::apply` above.
+            _ => {}
+        }
+    }
+
+    fn eval(&self, js: &str) {
+        if let Err(e) = self.webview.evaluate_script(js) {
+            eprintln!("[webview] evaluate_script failed: {e}");
+        }
+    }
+
+    /// Multiply the zoom by `factor`, or reset it to 100 % (`None`), within
+    /// the range WebView2 accepts. Same steps as Ctrl+= / Ctrl+-.
+    fn zoom_by(&mut self, factor: Option<f64>) {
+        webview::capture_zoom(&self.webview, &mut self.cfg);
+        let zoom = factor.map_or(1.0, |f| {
+            (self.cfg.zoom() * f).clamp(*config::ZOOM_RANGE.start(), *config::ZOOM_RANGE.end())
+        });
+        self.cfg.options.zoom_factor = zoom;
+        if let Err(e) = self.webview.zoom(zoom) {
+            eprintln!("[webview] cannot zoom: {e}");
+        }
+        self.saver.request_save();
+    }
+
+    /// Put the current colour scheme and custom CSS into the page, and
+    /// match the window frame and menu bar to it.
+    fn apply_theme(&self) {
+        let theme = self.cfg.options.color_theme;
+        let css = themes::page_css(theme, &self.cfg.options.themes);
+        self.eval(&themes::style_script(&css));
+        let dark = theme.is_dark();
+        self.window.set_theme(Some(if dark {
+            tao::window::Theme::Dark
+        } else {
+            tao::window::Theme::Light
+        }));
+        self.app_menu.set_dark(&self.window, dark);
+    }
+
     /// Save, start a fresh copy, and exit this one.
     fn relaunch(&mut self, control_flow: &mut ControlFlow) {
         self.save_now();
@@ -777,6 +899,8 @@ impl App {
             }
             BridgeOutcome::PageReady => {
                 self.apply_hiding_css();
+                // A reload runs the start-up theme script; re-apply the current one.
+                self.apply_theme();
                 self.push_segments();
                 // A reloaded page cannot answer what the old one was asked.
                 self.page_requests.cancel_all();

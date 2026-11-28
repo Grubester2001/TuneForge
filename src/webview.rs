@@ -174,6 +174,13 @@ fn build(
         builder = builder.with_initialization_script(include_str!("sponsorblock.js"));
     }
 
+    // Colour scheme and custom CSS themes, from the first paint. Menu changes
+    // are applied live by main.rs (`App::apply_theme`).
+    let css = perry::themes::page_css(cfg.options.color_theme, &cfg.options.themes);
+    if !css.is_empty() {
+        builder = builder.with_initialization_script(perry::themes::style_script(&css));
+    }
+
     builder = builder
         // Our replacement for the original renderer bundle. Runs on every
         // page load before the page's own scripts.

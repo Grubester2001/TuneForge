@@ -1,0 +1,524 @@
+//! What each menu item does to the config.
+//!
+//! ORIGIN: the menu template in `src/menu.ts` (Plugins, Options, View,
+//! Navigation). The menu itself (src/menu.rs in the binary) only shows
+//! items and reports clicks as [`MenuAction`]s. This module decides what an
+//! action changes and whether that needs a restart, so it can be tested
+//! without a window.
+
+use crate::config::{
+    AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
+    VisualizerConfig,
+};
+use crate::themes::ColorTheme;
+use serde_json::{Map, Value};
+
+/// A plugin that can be switched on and off from the Plugins menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PluginSwitch {
+    /// Key under `plugins` in config.json.
+    pub id: &'static str,
+    /// Menu label.
+    pub label: &'static str,
+    /// The flag that switches it (`enabled`, or `mediaKeys` for shortcuts).
+    pub flag: &'static str,
+    /// Its value when the config does not say (must match the plugin's
+    /// typed default in src/config.rs; a test checks this).
+    pub default: bool,
+}
+
+/// Every plugin in the Plugins menu, alphabetical by label.
+pub const PLUGINS: [PluginSwitch; 11] = [
+    PluginSwitch {
+        id: "do-not-track",
+        label: "Ad blocker",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "api-server",
+        label: "API server",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "discord",
+        label: "Discord Rich Presence",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "equalizer",
+        label: "Equalizer",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "shortcuts",
+        label: "Media keys",
+        flag: "mediaKeys",
+        default: true,
+    },
+    PluginSwitch {
+        id: "precise-volume",
+        label: "Precise volume",
+        flag: "enabled",
+        default: true,
+    },
+    PluginSwitch {
+        id: "scrobbler",
+        label: "Scrobbler (Last.fm, ListenBrainz)",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "sponsorblock",
+        label: "SponsorBlock",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "synced-lyrics",
+        label: "Synced lyrics",
+        flag: "enabled",
+        default: true,
+    },
+    PluginSwitch {
+        id: "video-toggle",
+        label: "Video toggle",
+        flag: "enabled",
+        default: true,
+    },
+    PluginSwitch {
+        id: "visualizer",
+        label: "Visualizer",
+        flag: "enabled",
+        default: false,
+    },
+];
+
+/// Whether `plugin` is on.
+pub fn plugin_flag(cfg: &Config, plugin: &PluginSwitch) -> bool {
+    cfg.plugins
+        .get(plugin.id)
+        .and_then(|p| p.get(plugin.flag))
+        .and_then(Value::as_bool)
+        .unwrap_or(plugin.default)
+}
+
+/// Switch `plugin` on or off, keeping its other settings.
+pub fn set_plugin_flag(cfg: &mut Config, plugin: &PluginSwitch, on: bool) {
+    let entry = cfg
+        .plugins
+        .entry(plugin.id)
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
+    }
+    if let Value::Object(map) = entry {
+        map.insert(plugin.flag.to_owned(), Value::Bool(on));
+    }
+}
+
+/// How the tray icon behaves (original: Options > Tray).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayMode {
+    /// No tray icon; closing the window quits.
+    Disabled,
+    /// Tray icon, window shown at start.
+    ShowApp,
+    /// Tray icon, start hidden in the tray.
+    HideApp,
+}
+
+/// Something chosen in the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Switch the plugin at this index of [`PLUGINS`].
+    Plugin(usize),
+    /// Ad blocker mode "With blocklists" (else "In player").
+    AdblockBlocklists,
+    /// Equalizer's bass-booster preset.
+    BassBooster,
+    /// Visualizer draws the waveform (else bars).
+    VisualizerWave,
+    /// Options: check for updates.
+    AutoUpdates,
+    /// Options: resume the last song on start.
+    ResumeOnStart,
+    /// Options: always on top.
+    AlwaysOnTop,
+    /// Options: start at login.
+    StartAtLogin,
+    /// Options: handle `youtubemusic://` links.
+    RegisterProtocol,
+    /// Options > Tray: mode.
+    Tray(TrayMode),
+    /// Options > Tray: left click plays/pauses.
+    TrayClickPlayPause,
+    /// Advanced: desktop-Chrome User-Agent.
+    OverrideUserAgent,
+    /// Advanced: no GPU.
+    DisableHardwareAcceleration,
+    /// Advanced: restart by itself after changes that need it.
+    RestartOnConfigChanges,
+    /// Visual tweaks > Theme: colour scheme.
+    ColorTheme(ColorTheme),
+    /// Visual tweaks > Theme: add a CSS file (the app asks which).
+    ImportCss,
+    /// Visual tweaks > Theme: remove the custom CSS file at this index.
+    RemoveCss(usize),
+    /// Advanced: open config.json in an editor.
+    EditConfig,
+    /// View: reload the page.
+    Reload,
+    /// View: zoom in.
+    ZoomIn,
+    /// View: zoom out.
+    ZoomOut,
+    /// View: 100 %.
+    ZoomReset,
+    /// View: full screen on/off.
+    ToggleFullscreen,
+    /// Navigation: back.
+    GoBack,
+    /// Navigation: forward.
+    GoForward,
+    /// Navigation: copy the page address.
+    CopyUrl,
+    /// Navigation: restart the app.
+    Restart,
+    /// Navigation: quit.
+    Quit,
+}
+
+/// What a setting change needs from the app afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Only save the config.
+    Save,
+    /// Save; it takes effect after a restart.
+    Restart,
+    /// Save and update the window's always-on-top state now.
+    AlwaysOnTop(bool),
+    /// Save and re-apply the theme CSS now.
+    Theme,
+    /// Save and update start-at-login / the link handler now.
+    System,
+}
+
+fn toggle(flag: &mut bool) -> bool {
+    *flag = !*flag;
+    *flag
+}
+
+/// Apply a settings action to `cfg`.
+///
+/// # Returns
+///
+/// What else the app must do, or `None` for actions that are not settings
+/// (reload, zoom, navigation, import, edit, ...), which the app handles.
+pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
+    let o = &mut cfg.options;
+    Some(match action {
+        MenuAction::Plugin(i) => {
+            let plugin = PLUGINS.get(i)?;
+            let on = !plugin_flag(cfg, plugin);
+            set_plugin_flag(cfg, plugin, on);
+            Effect::Restart
+        }
+        MenuAction::AdblockBlocklists => {
+            let mut adblock: AdblockConfig = cfg.plugin("do-not-track");
+            adblock.blocker = if adblock.blocker == BLOCKER_WITH_BLOCKLISTS {
+                BLOCKER_IN_PLAYER
+            } else {
+                BLOCKER_WITH_BLOCKLISTS
+            }
+            .to_owned();
+            cfg.set_plugin("do-not-track", &adblock);
+            Effect::Restart
+        }
+        MenuAction::BassBooster => {
+            let mut eq: EqualizerConfig = cfg.plugin("equalizer");
+            let on = eq.presets.get("bass-booster").and_then(Value::as_bool) != Some(true);
+            eq.presets.insert("bass-booster".into(), Value::Bool(on));
+            cfg.set_plugin("equalizer", &eq);
+            Effect::Restart
+        }
+        MenuAction::VisualizerWave => {
+            let mut vis: VisualizerConfig = cfg.plugin("visualizer");
+            vis.kind = if vis.kind == "wave" { "vudio" } else { "wave" }.to_owned();
+            cfg.set_plugin("visualizer", &vis);
+            Effect::Restart
+        }
+        MenuAction::AutoUpdates => {
+            toggle(&mut o.auto_updates);
+            Effect::Save
+        }
+        MenuAction::ResumeOnStart => {
+            toggle(&mut o.resume_on_start);
+            Effect::Save
+        }
+        MenuAction::TrayClickPlayPause => {
+            toggle(&mut o.tray_click_play_pause);
+            Effect::Save
+        }
+        MenuAction::RestartOnConfigChanges => {
+            toggle(&mut o.restart_on_config_changes);
+            Effect::Save
+        }
+        MenuAction::AlwaysOnTop => Effect::AlwaysOnTop(toggle(&mut o.always_on_top)),
+        MenuAction::StartAtLogin => {
+            toggle(&mut o.start_at_login);
+            Effect::System
+        }
+        MenuAction::RegisterProtocol => {
+            toggle(&mut o.register_protocol);
+            Effect::System
+        }
+        MenuAction::Tray(mode) => {
+            o.tray = mode != TrayMode::Disabled;
+            o.app_visible = mode != TrayMode::HideApp;
+            Effect::Restart
+        }
+        MenuAction::OverrideUserAgent => {
+            toggle(&mut o.override_user_agent);
+            Effect::Restart
+        }
+        MenuAction::DisableHardwareAcceleration => {
+            toggle(&mut o.disable_hardware_acceleration);
+            Effect::Restart
+        }
+        MenuAction::ColorTheme(theme) => {
+            o.color_theme = theme;
+            Effect::Theme
+        }
+        MenuAction::RemoveCss(i) => {
+            if i >= o.themes.len() {
+                return None;
+            }
+            o.themes.remove(i);
+            Effect::Theme
+        }
+        MenuAction::ImportCss
+        | MenuAction::EditConfig
+        | MenuAction::Reload
+        | MenuAction::ZoomIn
+        | MenuAction::ZoomOut
+        | MenuAction::ZoomReset
+        | MenuAction::ToggleFullscreen
+        | MenuAction::GoBack
+        | MenuAction::GoForward
+        | MenuAction::CopyUrl
+        | MenuAction::Restart
+        | MenuAction::Quit => return None,
+    })
+}
+
+/// Add a custom CSS file (after the file dialog). Duplicates are ignored.
+///
+/// # Returns
+///
+/// `true` if it was added.
+pub fn add_css(cfg: &mut Config, path: &str) -> bool {
+    if cfg.options.themes.iter().any(|t| t == path) {
+        return false;
+    }
+    cfg.options.themes.push(path.to_owned());
+    true
+}
+
+/// The tick for a check item, or `None` for items without one.
+pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
+    let o = &cfg.options;
+    Some(match action {
+        MenuAction::Plugin(i) => plugin_flag(cfg, PLUGINS.get(i)?),
+        MenuAction::AdblockBlocklists => {
+            cfg.plugin::<AdblockConfig>("do-not-track").blocker == BLOCKER_WITH_BLOCKLISTS
+        }
+        MenuAction::BassBooster => {
+            cfg.plugin::<EqualizerConfig>("equalizer")
+                .presets
+                .get("bass-booster")
+                .and_then(Value::as_bool)
+                == Some(true)
+        }
+        MenuAction::VisualizerWave => cfg.plugin::<VisualizerConfig>("visualizer").kind == "wave",
+        MenuAction::AutoUpdates => o.auto_updates,
+        MenuAction::ResumeOnStart => o.resume_on_start,
+        MenuAction::AlwaysOnTop => o.always_on_top,
+        MenuAction::StartAtLogin => o.start_at_login,
+        MenuAction::RegisterProtocol => o.register_protocol,
+        MenuAction::Tray(mode) => {
+            mode == match (o.tray, o.app_visible) {
+                (false, _) => TrayMode::Disabled,
+                (true, true) => TrayMode::ShowApp,
+                (true, false) => TrayMode::HideApp,
+            }
+        }
+        MenuAction::TrayClickPlayPause => o.tray_click_play_pause,
+        MenuAction::OverrideUserAgent => o.override_user_agent,
+        MenuAction::DisableHardwareAcceleration => o.disable_hardware_acceleration,
+        MenuAction::RestartOnConfigChanges => o.restart_on_config_changes,
+        MenuAction::ColorTheme(theme) => o.color_theme == theme,
+        MenuAction::RemoveCss(_)
+        | MenuAction::ImportCss
+        | MenuAction::EditConfig
+        | MenuAction::Reload
+        | MenuAction::ZoomIn
+        | MenuAction::ZoomOut
+        | MenuAction::ZoomReset
+        | MenuAction::ToggleFullscreen
+        | MenuAction::GoBack
+        | MenuAction::GoForward
+        | MenuAction::CopyUrl
+        | MenuAction::Restart
+        | MenuAction::Quit => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        ApiServerConfig, DiscordConfig, PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig,
+        SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
+    };
+    use serde::Serialize;
+
+    /// The flag's value in the typed default config of a plugin.
+    fn typed_default<T: Serialize + Default>(flag: &str) -> bool {
+        serde_json::to_value(T::default()).expect("json")[flag]
+            .as_bool()
+            .expect("flag is a bool")
+    }
+
+    #[test]
+    fn menu_defaults_match_the_typed_plugin_defaults() {
+        for plugin in PLUGINS {
+            let typed = match plugin.id {
+                "do-not-track" => typed_default::<AdblockConfig>(plugin.flag),
+                "api-server" => typed_default::<ApiServerConfig>(plugin.flag),
+                "discord" => typed_default::<DiscordConfig>(plugin.flag),
+                "equalizer" => typed_default::<EqualizerConfig>(plugin.flag),
+                "shortcuts" => typed_default::<ShortcutsConfig>(plugin.flag),
+                "precise-volume" => typed_default::<PreciseVolumeConfig>(plugin.flag),
+                "scrobbler" => typed_default::<ScrobblerConfig>(plugin.flag),
+                "sponsorblock" => typed_default::<SponsorBlockConfig>(plugin.flag),
+                "synced-lyrics" => typed_default::<SyncedLyricsConfig>(plugin.flag),
+                "video-toggle" => typed_default::<VideoToggleConfig>(plugin.flag),
+                "visualizer" => typed_default::<VisualizerConfig>(plugin.flag),
+                other => panic!("plugin {other} has no typed config in this test"),
+            };
+            assert_eq!(typed, plugin.default, "{}", plugin.id);
+        }
+    }
+
+    #[test]
+    fn plugin_switches_keep_other_settings() {
+        let src = r#"{ "plugins": { "sponsorblock": { "apiURL": "https://x" } } }"#;
+        let mut cfg: Config = serde_json::from_str(src).expect("config");
+        let i = PLUGINS
+            .iter()
+            .position(|p| p.id == "sponsorblock")
+            .expect("listed");
+
+        assert_eq!(is_checked(MenuAction::Plugin(i), &cfg), Some(false));
+        assert_eq!(
+            apply(MenuAction::Plugin(i), &mut cfg),
+            Some(Effect::Restart)
+        );
+        assert_eq!(is_checked(MenuAction::Plugin(i), &cfg), Some(true));
+        assert_eq!(cfg.plugins["sponsorblock"]["apiURL"], "https://x");
+
+        // A default-on plugin turns off on the first click.
+        let lyrics = PLUGINS
+            .iter()
+            .position(|p| p.id == "synced-lyrics")
+            .expect("listed");
+        apply(MenuAction::Plugin(lyrics), &mut cfg);
+        assert_eq!(cfg.plugins["synced-lyrics"]["enabled"], false);
+        assert_eq!(apply(MenuAction::Plugin(99), &mut cfg), None);
+    }
+
+    #[test]
+    fn plugin_sub_options() {
+        let mut cfg = Config::default();
+        apply(MenuAction::AdblockBlocklists, &mut cfg);
+        assert_eq!(cfg.plugins["do-not-track"]["blocker"], "With blocklists");
+        assert_eq!(is_checked(MenuAction::AdblockBlocklists, &cfg), Some(true));
+        apply(MenuAction::AdblockBlocklists, &mut cfg);
+        assert_eq!(cfg.plugins["do-not-track"]["blocker"], "In player");
+
+        apply(MenuAction::BassBooster, &mut cfg);
+        assert_eq!(is_checked(MenuAction::BassBooster, &cfg), Some(true));
+        apply(MenuAction::VisualizerWave, &mut cfg);
+        assert_eq!(cfg.plugins["visualizer"]["type"], "wave");
+    }
+
+    #[test]
+    fn options_report_what_they_need() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            apply(MenuAction::AlwaysOnTop, &mut cfg),
+            Some(Effect::AlwaysOnTop(true))
+        );
+        assert_eq!(apply(MenuAction::AutoUpdates, &mut cfg), Some(Effect::Save));
+        assert!(!cfg.options.auto_updates);
+        assert_eq!(
+            apply(MenuAction::StartAtLogin, &mut cfg),
+            Some(Effect::System)
+        );
+        assert_eq!(
+            apply(MenuAction::OverrideUserAgent, &mut cfg),
+            Some(Effect::Restart)
+        );
+        assert_eq!(
+            apply(MenuAction::ColorTheme(ColorTheme::Gray), &mut cfg),
+            Some(Effect::Theme)
+        );
+        assert_eq!(
+            is_checked(MenuAction::ColorTheme(ColorTheme::Gray), &cfg),
+            Some(true)
+        );
+        assert_eq!(
+            is_checked(MenuAction::ColorTheme(ColorTheme::Dark), &cfg),
+            Some(false)
+        );
+        assert_eq!(apply(MenuAction::Reload, &mut cfg), None);
+        assert_eq!(is_checked(MenuAction::Reload, &cfg), None);
+    }
+
+    #[test]
+    fn tray_modes() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            is_checked(MenuAction::Tray(TrayMode::Disabled), &cfg),
+            Some(true)
+        );
+        apply(MenuAction::Tray(TrayMode::HideApp), &mut cfg);
+        assert!(cfg.options.tray && !cfg.options.app_visible);
+        assert_eq!(
+            is_checked(MenuAction::Tray(TrayMode::HideApp), &cfg),
+            Some(true)
+        );
+        assert_eq!(
+            is_checked(MenuAction::Tray(TrayMode::ShowApp), &cfg),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn custom_css_files() {
+        let mut cfg = Config::default();
+        assert!(add_css(&mut cfg, "C:/a.css"));
+        assert!(!add_css(&mut cfg, "C:/a.css"));
+        assert!(add_css(&mut cfg, "C:/b.css"));
+        assert_eq!(
+            apply(MenuAction::RemoveCss(0), &mut cfg),
+            Some(Effect::Theme)
+        );
+        assert_eq!(cfg.options.themes, ["C:/b.css"]);
+        assert_eq!(apply(MenuAction::RemoveCss(5), &mut cfg), None);
+    }
+}

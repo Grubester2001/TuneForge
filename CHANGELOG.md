@@ -23,6 +23,13 @@
 
 ### Added
 
+- A menu bar like the original's: Plugins (a switch per plugin and the main sub-options),
+  Options (auto-update, resume, theme, always on top, start at login, link handler, tray,
+  advanced), View, Navigation and About. Changes that need a restart ask "Restart now / Later"
+  (or restart by themselves with `restartOnConfigChanges`).
+- Colour schemes (`options.colorTheme`: dark, light, dark blue, gray) that also restyle the
+  window frame and menu bar, and the original's custom CSS themes (`options.themes`, import and
+  remove from the menu). Theme changes apply without a restart.
 - Equalizer (`plugins.equalizer`: `filters`, `presets.bass-booster`) and visualizer
   (`plugins.visualizer`: `"vudio"` bars or `"wave"`) on a shared Web Audio graph. Filters are
   chained rather than mixed with the unfiltered sound; Butterchurn is not included.
@@ -81,7 +88,8 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) YouTube Music lyrics and the equalizer presets: 162 tests in total, up from 32.
+  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings and the themes: 174 tests
+  in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
 - Doc comments on every public item, enforced with the `missing_docs` lint.

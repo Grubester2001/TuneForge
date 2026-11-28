@@ -58,6 +58,8 @@ adblock = { version = "0.13.6", default-features = false, features = ["embedded-
 dotenvy = "0.15.7"
 secrecy = "0.10.3"
 md-5 = "0.11.0"
+# "Copy current URL" in the Navigation menu.
+arboard = { version = "3.7.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).

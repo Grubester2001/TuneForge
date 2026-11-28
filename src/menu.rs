@@ -1,0 +1,320 @@
+//! The window's menu bar (port of `src/menu.ts`).
+//!
+//! The same top-level menus as the original: **Plugins** (a switch per
+//! plugin, plus the most-used sub-options), **Options**, **View**,
+//! **Navigation** and **About**. Clicks arrive as `UserEvent::Menu` (shared
+//! with the tray menu) and are turned into [`MenuAction`]s here; what they
+//! change is decided by `perry::settings`, and main.rs does the rest.
+//!
+//! Every check mark is refreshed from the config after each click
+//! ([`AppMenu::refresh`]), so groups that act like radio buttons (tray
+//! mode, colour theme) always show the real state.
+
+use perry::config::Config;
+use perry::settings::{self, MenuAction, PLUGINS, TrayMode};
+use perry::themes::ColorTheme;
+use tao::window::Window;
+use tray_icon::menu::{
+    AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
+    PredefinedMenuItem, Submenu,
+};
+
+/// The menu bar and which item means what.
+pub struct AppMenu {
+    bar: Menu,
+    /// Every clickable item's id and action.
+    actions: Vec<(MenuId, MenuAction)>,
+    /// Check items, to refresh their ticks.
+    checks: Vec<(CheckMenuItem, MenuAction)>,
+    /// Options > Visual tweaks > Theme > Custom CSS, rebuilt when files change.
+    css_menu: Submenu,
+    /// Ids of the current "remove this CSS file" items.
+    css_actions: Vec<(MenuId, MenuAction)>,
+}
+
+/// Collects items while building, so ids map back to actions.
+#[derive(Default)]
+struct Builder {
+    actions: Vec<(MenuId, MenuAction)>,
+    checks: Vec<(CheckMenuItem, MenuAction)>,
+}
+
+impl Builder {
+    fn item(&mut self, label: &str, action: MenuAction) -> MenuItem {
+        let item = MenuItem::new(label, true, None);
+        self.actions.push((item.id().clone(), action));
+        item
+    }
+
+    fn check(&mut self, label: &str, action: MenuAction, cfg: &Config) -> CheckMenuItem {
+        let checked = settings::is_checked(action, cfg).unwrap_or(false);
+        let item = CheckMenuItem::new(label, true, checked, None);
+        self.actions.push((item.id().clone(), action));
+        self.checks.push((item.clone(), action));
+        item
+    }
+}
+
+/// A submenu from items; a failed append only loses that item.
+fn submenu(label: &str, items: &[&dyn IsMenuItem]) -> Submenu {
+    let menu = Submenu::new(label, true);
+    for item in items {
+        if let Err(e) = menu.append(*item) {
+            eprintln!("[menu] cannot add an item to {label}: {e}");
+        }
+    }
+    menu
+}
+
+fn separator() -> PredefinedMenuItem {
+    PredefinedMenuItem::separator()
+}
+
+impl AppMenu {
+    /// Build the menu bar for the current settings.
+    pub fn build(cfg: &Config) -> Self {
+        let mut b = Builder::default();
+
+        // ---- Plugins ---------------------------------------------------------
+        let plugin_checks: Vec<CheckMenuItem> = PLUGINS
+            .iter()
+            .enumerate()
+            .map(|(i, p)| b.check(p.label, MenuAction::Plugin(i), cfg))
+            .collect();
+        let blocklists = b.check(
+            "Ad blocker: use filter lists",
+            MenuAction::AdblockBlocklists,
+            cfg,
+        );
+        let bass = b.check("Equalizer: bass booster", MenuAction::BassBooster, cfg);
+        let wave = b.check(
+            "Visualizer: waveform instead of bars",
+            MenuAction::VisualizerWave,
+            cfg,
+        );
+        let mut plugin_items: Vec<&dyn IsMenuItem> =
+            plugin_checks.iter().map(|c| c as &dyn IsMenuItem).collect();
+        let sep1 = separator();
+        plugin_items.extend([&sep1 as &dyn IsMenuItem, &blocklists, &bass, &wave]);
+        let plugins = submenu("Plugins", &plugin_items);
+
+        // ---- Options -----------------------------------------------------------
+        let auto_update = b.check("Auto-update", MenuAction::AutoUpdates, cfg);
+        let resume = b.check(
+            "Resume last song when app starts",
+            MenuAction::ResumeOnStart,
+            cfg,
+        );
+        let theme_items: Vec<CheckMenuItem> = ColorTheme::ALL
+            .iter()
+            .map(|t| b.check(t.label(), MenuAction::ColorTheme(*t), cfg))
+            .collect();
+        let css_menu = Submenu::new("Custom CSS", true);
+        let import = b.item("Import CSS file...", MenuAction::ImportCss);
+        let mut theme_menu_items: Vec<&dyn IsMenuItem> =
+            theme_items.iter().map(|c| c as &dyn IsMenuItem).collect();
+        let sep2 = separator();
+        theme_menu_items.extend([&sep2 as &dyn IsMenuItem, &css_menu, &import]);
+        let theme = submenu("Theme", &theme_menu_items);
+        let visual = submenu("Visual tweaks", &[&theme]);
+        let on_top = b.check("Always on top", MenuAction::AlwaysOnTop, cfg);
+        let login = b.check("Start at login", MenuAction::StartAtLogin, cfg);
+        let links = b.check(
+            "Open youtubemusic:// links",
+            MenuAction::RegisterProtocol,
+            cfg,
+        );
+        let tray_off = b.check("Disabled", MenuAction::Tray(TrayMode::Disabled), cfg);
+        let tray_show = b.check(
+            "Enabled + app visible",
+            MenuAction::Tray(TrayMode::ShowApp),
+            cfg,
+        );
+        let tray_hide = b.check(
+            "Enabled + app hidden",
+            MenuAction::Tray(TrayMode::HideApp),
+            cfg,
+        );
+        let tray_click = b.check("Play/Pause on click", MenuAction::TrayClickPlayPause, cfg);
+        let sep3 = separator();
+        let tray = submenu(
+            "Tray",
+            &[&tray_off, &tray_show, &tray_hide, &sep3, &tray_click],
+        );
+        let user_agent = b.check("Override user agent", MenuAction::OverrideUserAgent, cfg);
+        let no_gpu = b.check(
+            "Disable hardware acceleration",
+            MenuAction::DisableHardwareAcceleration,
+            cfg,
+        );
+        let auto_restart = b.check(
+            "Restart on config changes",
+            MenuAction::RestartOnConfigChanges,
+            cfg,
+        );
+        let edit = b.item("Edit config.json", MenuAction::EditConfig);
+        let sep4 = separator();
+        let advanced = submenu(
+            "Advanced options",
+            &[&user_agent, &no_gpu, &auto_restart, &sep4, &edit],
+        );
+        let sep5 = separator();
+        let options = submenu(
+            "Options",
+            &[
+                &auto_update,
+                &resume,
+                &visual,
+                &on_top,
+                &login,
+                &links,
+                &tray,
+                &sep5,
+                &advanced,
+            ],
+        );
+
+        // ---- View --------------------------------------------------------------
+        let reload = b.item("Reload", MenuAction::Reload);
+        let zoom_in = b.item("Zoom in (Ctrl+=)", MenuAction::ZoomIn);
+        let zoom_out = b.item("Zoom out (Ctrl+-)", MenuAction::ZoomOut);
+        let zoom_reset = b.item("Reset zoom (Ctrl+0)", MenuAction::ZoomReset);
+        let fullscreen = b.item("Toggle full screen", MenuAction::ToggleFullscreen);
+        let (sep6, sep7) = (separator(), separator());
+        let view = submenu(
+            "View",
+            &[
+                &reload,
+                &sep6,
+                &zoom_in,
+                &zoom_out,
+                &zoom_reset,
+                &sep7,
+                &fullscreen,
+            ],
+        );
+
+        // ---- Navigation --------------------------------------------------------
+        let back = b.item("Go back", MenuAction::GoBack);
+        let forward = b.item("Go forward", MenuAction::GoForward);
+        let copy = b.item("Copy current URL", MenuAction::CopyUrl);
+        let restart = b.item("Restart app", MenuAction::Restart);
+        let quit = b.item("Quit", MenuAction::Quit);
+        let (sep8, sep9) = (separator(), separator());
+        let navigation = submenu(
+            "Navigation",
+            &[&back, &forward, &copy, &sep8, &restart, &sep9, &quit],
+        );
+
+        // ---- About -------------------------------------------------------------
+        let about_item = PredefinedMenuItem::about(
+            Some("About perry"),
+            Some(AboutMetadata {
+                name: Some("perry".into()),
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+                comments: Some("A Rust port of pear-desktop (YouTube Music desktop app).".into()),
+                ..AboutMetadata::default()
+            }),
+        );
+        let about = submenu("About", &[&about_item]);
+
+        let bar = Menu::new();
+        for top in [&plugins, &options, &view, &navigation, &about] {
+            if let Err(e) = bar.append(top) {
+                eprintln!("[menu] cannot add a menu: {e}");
+            }
+        }
+
+        let mut menu = Self {
+            bar,
+            actions: b.actions,
+            checks: b.checks,
+            css_menu,
+            css_actions: Vec::new(),
+        };
+        menu.set_css_files(&cfg.options.themes);
+        menu
+    }
+
+    /// Show the menu bar on `window`, dark or light.
+    pub fn attach(&self, window: &Window, dark: bool) {
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use tray_icon::menu::MenuTheme;
+            let theme = if dark {
+                MenuTheme::Dark
+            } else {
+                MenuTheme::Light
+            };
+            // SAFETY: `hwnd` is the live top-level window tao created on this
+            // thread; the menu is only used from this (the UI) thread.
+            if let Err(e) = unsafe { self.bar.init_for_hwnd_with_theme(window.hwnd(), theme) } {
+                eprintln!("[menu] cannot show the menu bar: {e}");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (window, dark);
+            eprintln!("[menu] the menu bar is not available on this system yet");
+        }
+    }
+
+    /// Switch the menu bar between dark and light.
+    pub fn set_dark(&self, window: &Window, dark: bool) {
+        #[cfg(windows)]
+        {
+            use tao::platform::windows::WindowExtWindows;
+            use tray_icon::menu::MenuTheme;
+            let theme = if dark {
+                MenuTheme::Dark
+            } else {
+                MenuTheme::Light
+            };
+            // SAFETY: as in `attach`.
+            if let Err(e) = unsafe { self.bar.set_theme_for_hwnd(window.hwnd(), theme) } {
+                eprintln!("[menu] cannot change the menu theme: {e}");
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (window, dark);
+    }
+
+    /// The action of a clicked item, if it is one of this menu's.
+    pub fn action_for(&self, event: &MenuEvent) -> Option<MenuAction> {
+        self.actions
+            .iter()
+            .chain(&self.css_actions)
+            .find(|(id, _)| *id == event.id)
+            .map(|(_, action)| *action)
+    }
+
+    /// Re-read every tick from the config.
+    pub fn refresh(&self, cfg: &Config) {
+        for (item, action) in &self.checks {
+            item.set_checked(settings::is_checked(*action, cfg).unwrap_or(false));
+        }
+    }
+
+    /// Rebuild the "Custom CSS" list: one item per file; clicking removes it.
+    pub fn set_css_files(&mut self, files: &[String]) {
+        // This submenu only ever holds plain items.
+        for item in self.css_menu.items() {
+            if let Some(item) = item.as_menuitem() {
+                let _ = self.css_menu.remove(item);
+            }
+        }
+        self.css_actions.clear();
+        if files.is_empty() {
+            let none = MenuItem::new("(none)", false, None);
+            let _ = self.css_menu.append(&none);
+            return;
+        }
+        for (i, file) in files.iter().enumerate() {
+            let item = MenuItem::new(format!("Remove {file}"), true, None);
+            self.css_actions
+                .push((item.id().clone(), MenuAction::RemoveCss(i)));
+            let _ = self.css_menu.append(&item);
+        }
+    }
+}

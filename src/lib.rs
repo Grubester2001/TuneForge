@@ -37,6 +37,8 @@
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
 //! | `electron-updater` (update check)               | [`updates`]                     |
 //! | `assets/error.html` (offline page)              | [`offline`]                     |
+//! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
+//! | `options.themes` (custom CSS)                   | [`themes`]                      |
 //!
 //! ## Crate layout
 //!
@@ -59,9 +61,11 @@ pub mod player;
 pub mod protocol;
 pub mod scrobbler;
 pub mod session;
+pub mod settings;
 pub mod song_info;
 pub mod sponsorblock;
 pub mod system;
+pub mod themes;
 pub mod tray;
 pub mod updates;
 pub mod window;
