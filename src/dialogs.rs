@@ -178,22 +178,6 @@ pub fn restart_now() -> bool {
     }
 }
 
-/// Pick a CSS file to import as a theme (Options > Visual tweaks > Theme).
-pub fn pick_css_file() -> Option<std::path::PathBuf> {
-    #[cfg(windows)]
-    {
-        rfd::FileDialog::new()
-            .set_title("Import a CSS theme")
-            .add_filter("CSS", &["css"])
-            .pick_file()
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[menu] no file dialog on this system yet; add the file to options.themes");
-        None
-    }
-}
-
 /// WebView2's profile is still held by leftover processes: close them and
 /// try again? `false` quits.
 pub fn profile_in_use() -> bool {

@@ -22,6 +22,11 @@
 //! DESIGN CHOICE: the port number is arbitrary (one above the API server's
 //! 26538, which is already linked to this app). Only `127.0.0.1` is used, so
 //! nothing from the network can reach it.
+//!
+//! The settings window (`perry --settings`, a separate process) has its own
+//! lock on the next port ([`acquire_settings`]), so opening it twice brings
+//! the open one to the front, and it asks the app to restart with
+//! [`send_to_app`] and [`RESTART_REQUEST`].
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -30,6 +35,18 @@ use std::time::{Duration, Instant};
 
 /// Localhost port the first copy listens on.
 const INSTANCE_PORT: u16 = 26539;
+
+/// Localhost port the open settings window listens on.
+const SETTINGS_PORT: u16 = 26540;
+
+/// Sent to the running app (as its whole command line) to make it restart,
+/// so changes that need one take effect.
+pub const RESTART_REQUEST: &str = "--restart-request";
+
+/// `127.0.0.1:port`.
+fn local(port: u16) -> SocketAddr {
+    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+}
 
 /// Longest command line we accept from another instance (bytes).
 const MAX_MESSAGE: u64 = 64 * 1024;
@@ -53,8 +70,34 @@ pub enum Lock {
 ///   process may still be shutting down, so keep trying to bind for a few
 ///   seconds instead of immediately handing off to it.
 pub fn acquire(args: &[String], wait_for_previous: bool) -> Lock {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, INSTANCE_PORT));
-    acquire_at(addr, args, wait_for_previous)
+    acquire_at(local(INSTANCE_PORT), args, wait_for_previous)
+}
+
+/// [`acquire`] for the settings window: `Secondary` means one is already
+/// open and has been sent `args` (it then comes to the front).
+pub fn acquire_settings(args: &[String]) -> Lock {
+    acquire_at(local(SETTINGS_PORT), args, false)
+}
+
+/// Whether a settings window is open (it holds its lock).
+pub fn settings_window_open() -> bool {
+    TcpListener::bind(local(SETTINGS_PORT)).is_err()
+}
+
+/// Send `args` to the running app, as a second copy would.
+///
+/// # Errors
+///
+/// Returns the I/O error if the app is not running (nothing listens).
+pub fn send_to_app(args: &[String]) -> io::Result<()> {
+    send(local(INSTANCE_PORT), args)
+}
+
+/// Send `args` as one JSON line to the copy listening on `addr`.
+fn send(addr: SocketAddr, args: &[String]) -> io::Result<()> {
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))?;
+    let line = serde_json::to_string(args).map_err(io::Error::other)?;
+    writeln!(stream, "{line}")
 }
 
 /// [`acquire`] on any address (tests use a free port).
@@ -71,21 +114,11 @@ fn acquire_at(addr: SocketAddr, args: &[String], wait_for_previous: bool) -> Loc
     }
 
     // Someone else holds the port. Assume it is us and forward our args.
-    match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
-        Ok(mut stream) => {
-            let line = serde_json::to_string(args).unwrap_or_else(|_| "[]".into());
-            let _ = writeln!(stream, "{line}");
-            Lock::Secondary
-        }
-        Err(err) => {
-            // Port is taken by something that is *not* accepting connections.
-            // Better to run without the single-instance guarantee than not run.
-            eprintln!(
-                "[instance] port {INSTANCE_PORT} busy and unreachable ({err}); continuing without lock"
-            );
-            Lock::Secondary
-        }
+    if let Err(err) = send(addr, args) {
+        // Port is taken by something that is *not* accepting connections.
+        eprintln!("[instance] {addr} busy and unreachable ({err})");
     }
+    Lock::Secondary
 }
 
 /// Spawn a background thread that accepts connections from later copies and
@@ -168,6 +201,13 @@ mod tests {
             .expect("args arrive");
         assert_eq!(got, good);
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn send_fails_when_nobody_listens() {
+        let (listener, addr) = primary();
+        drop(listener);
+        assert!(send(addr, &["x".to_owned()]).is_err());
     }
 
     #[test]

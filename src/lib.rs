@@ -40,6 +40,7 @@
 //! | `electron-updater` (update check)               | [`updates`]                     |
 //! | `assets/error.html` (offline page)              | [`offline`]                     |
 //! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
+//! | (new) settings window                           | [`settings_window`]             |
 //! | `options.themes` (custom CSS)                   | [`themes`]                      |
 //!
 //! ## Crate layout
@@ -67,6 +68,7 @@ pub mod protocol;
 pub mod scrobbler;
 pub mod session;
 pub mod settings;
+pub mod settings_window;
 pub mod song_info;
 pub mod sponsorblock;
 pub mod system;
