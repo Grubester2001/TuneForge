@@ -27,6 +27,9 @@
 
 ### Added
 
+- config.json is watched while perry runs: hand edits are applied at once where possible (theme,
+  custom CSS, always on top, window title, start at login, link handler) and otherwise offer a
+  restart. perry's own saves and half-written files are recognised and skipped.
 - If the WebView2 profile is still locked after the start-up retries (`0x800700AA`, leftovers of
   a force-closed perry), a dialog offers to close perry's own leftover WebView2 processes and
   try again. Start-up failures are also shown in a dialog now, since release builds have no
@@ -96,7 +99,7 @@
   browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
   real socket), the release check, the offline page and the `youtubemusic://` registry
   entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings, the themes and the profile-lock recovery: 177 tests
+  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings, the themes the profile-lock recovery and config reloading: 181 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.

@@ -96,6 +96,8 @@ pub enum UserEvent {
     DisableAutoUpdates,
     /// The ad blocker's filter engine finished loading.
     BlocklistReady,
+    /// config.json changed on disk (maybe edited by hand).
+    ConfigFileChanged,
     /// Last.fm approved the app (`Some(session key)`) or rejected the saved
     /// session (`None`): update config.json.
     LastFmSession(Option<String>),
@@ -146,6 +148,7 @@ fn run() -> anyhow::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     forward_os_events(&proxy, instance_listener);
+    let config_watcher = watch_config_file(&proxy);
 
     // ---- 3. Window + web view -------------------------------------------------
     let window = window::create(&event_loop, &cfg).context("cannot create the main window")?;
@@ -231,6 +234,9 @@ fn run() -> anyhow::Result<()> {
         quitting: false,
         lyrics_cache: LyricsCache::default(),
         page_requests: PageRequests::default(),
+        // So the first file event after start is recognised as "no change".
+        last_saved: std::fs::read_to_string(Config::path()).unwrap_or_default(),
+        _config_watcher: config_watcher,
         last_failure_prompt: None,
         blocklist,
         proxy,
@@ -373,6 +379,39 @@ fn start_scrobbler(cfg: &Config, proxy: &EventLoopProxy<UserEvent>) -> Option<Sc
     Scrobbler::start(setup)
         .map_err(|e| eprintln!("[scrobbler] could not start: {e}"))
         .ok()
+}
+
+/// Report changes to config.json as [`UserEvent::ConfigFileChanged`]. The
+/// folder is watched rather than the file, because saving replaces the file
+/// (write a temp file, then rename).
+fn watch_config_file(proxy: &EventLoopProxy<UserEvent>) -> Option<notify::RecommendedWatcher> {
+    use notify::Watcher;
+    let path = Config::path();
+    let (dir, name) = (
+        path.parent()?.to_path_buf(),
+        path.file_name()?.to_os_string(),
+    );
+    let proxy = proxy.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let ours = event.is_ok_and(|e| {
+            e.paths
+                .iter()
+                .any(|p| p.file_name() == Some(name.as_os_str()))
+        });
+        if ours {
+            let _ = proxy.send_event(UserEvent::ConfigFileChanged);
+        }
+    })
+    .map_err(|e| eprintln!("[config] cannot watch config.json: {e}"))
+    .ok()?;
+    if let Err(e) = std::fs::create_dir_all(&dir)
+        .map_err(notify::Error::io)
+        .and_then(|()| watcher.watch(&dir, notify::RecursiveMode::NonRecursive))
+    {
+        eprintln!("[config] cannot watch {}: {e}", dir.display());
+        return None;
+    }
+    Some(watcher)
 }
 
 /// Apply `options.startAtLogin` and `options.registerProtocol` to the OS, as
@@ -521,6 +560,11 @@ struct App {
     lyrics_cache: LyricsCache,
     /// API requests waiting for the page to answer.
     page_requests: PageRequests,
+    /// The text of the last config.json this app wrote or read, to tell
+    /// its own saves from edits made by hand.
+    last_saved: String,
+    /// Watches config.json; dropping it stops watching.
+    _config_watcher: Option<notify::RecommendedWatcher>,
     /// When the crash/hang dialog was last closed (see [`App::on_page_failed`]).
     last_failure_prompt: Option<Instant>,
     /// The ad blocker's filter engine ("With blocklists" mode only).
@@ -586,6 +630,7 @@ impl App {
             UserEvent::LoadFailed(status) => self.show_offline_page(status),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
             UserEvent::LastFmSession(session) => {
                 let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
                 settings.scrobblers.lastfm.session_key = session;
@@ -722,6 +767,59 @@ impl App {
         }
     }
 
+    /// Carry out what a settings change needs (from the menu or a hand edit).
+    fn apply_effect(&mut self, effect: Effect, control_flow: &mut ControlFlow) {
+        match effect {
+            Effect::Save => {}
+            Effect::Restart => {
+                if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
+                    self.relaunch(control_flow);
+                }
+            }
+            Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
+            Effect::Theme => {
+                self.app_menu.set_css_files(&self.cfg.options.themes);
+                self.apply_theme();
+            }
+            Effect::System => apply_system_settings(&self.cfg),
+            Effect::WindowTitle => {
+                if let Some(title) = &self.cfg.options.custom_window_title {
+                    self.window.set_title(title);
+                }
+            }
+        }
+    }
+
+    /// config.json changed on disk: take over hand edits, applying what can
+    /// be applied at once and offering a restart for the rest.
+    fn on_config_file_changed(&mut self, control_flow: &mut ControlFlow) {
+        let Ok(text) = std::fs::read_to_string(Config::path()) else {
+            return;
+        };
+        if text == self.last_saved {
+            return; // our own save, or nothing new
+        }
+        let edited = match Config::from_json(&text) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                // Often just half-saved by an editor; the next save fixes it.
+                eprintln!("[config] ignoring config.json for now: {e}");
+                return;
+            }
+        };
+        eprintln!("[config] config.json was edited; applying");
+        let reload = settings::compare(&self.cfg, &edited);
+        self.cfg = edited;
+        self.last_saved = text;
+        for effect in reload.effects {
+            self.apply_effect(effect, control_flow);
+        }
+        self.app_menu.refresh(&self.cfg);
+        if reload.restart {
+            self.apply_effect(Effect::Restart, control_flow);
+        }
+    }
+
     /// Put the filter lists' element-hiding rules for YouTube Music into the
     /// page (after a page load, and once the lists are ready).
     fn apply_hiding_css(&self) {
@@ -735,20 +833,7 @@ impl App {
     fn on_menu_action(&mut self, action: MenuAction, control_flow: &mut ControlFlow) {
         if let Some(effect) = settings::apply(action, &mut self.cfg) {
             self.save_now();
-            match effect {
-                Effect::Save => {}
-                Effect::Restart => {
-                    if self.cfg.options.restart_on_config_changes || dialogs::restart_now() {
-                        self.relaunch(control_flow);
-                    }
-                }
-                Effect::AlwaysOnTop(on) => self.window.set_always_on_top(on),
-                Effect::Theme => {
-                    self.app_menu.set_css_files(&self.cfg.options.themes);
-                    self.apply_theme();
-                }
-                Effect::System => apply_system_settings(&self.cfg),
-            }
+            self.apply_effect(effect, control_flow);
             self.app_menu.refresh(&self.cfg);
             return;
         }
@@ -1073,8 +1158,9 @@ impl App {
     fn save_now(&mut self) {
         self.saver.commit(&self.window, &mut self.cfg);
         webview::capture_zoom(&self.webview, &mut self.cfg);
-        if let Err(e) = self.cfg.save() {
-            eprintln!("[config] failed to save {}: {e}", Config::path().display());
+        match self.cfg.save() {
+            Ok(json) => self.last_saved = json,
+            Err(e) => eprintln!("[config] failed to save {}: {e}", Config::path().display()),
         }
     }
 }

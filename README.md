@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 177 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 181 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -154,6 +154,10 @@ A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.r
 ## 3. Configuration
 
 File: `%APPDATA%\perry\config.json`, created on first exit.
+You can edit it while perry runs: saved changes are picked up within a second or
+two. Themes, custom CSS, always on top, the window title, start at login and the
+`youtubemusic://` handler apply at once. Anything else (plugins, proxy, tray, ...)
+asks whether to restart. A file that is not valid JSON yet is ignored until it is.
 It uses the same key names as the original. Example:
 
 ```json
