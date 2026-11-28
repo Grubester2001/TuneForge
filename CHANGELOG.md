@@ -27,6 +27,9 @@
 
 ### Added
 
+- Song covers are downloaded once and cached on disk (at most 200, least recently used removed
+  first). The tray menu now starts with the song playing and its cover (click it to show the
+  window), and the API serves the cover at `GET /api/v1/song/cover`.
 - OS media controls (`options.systemMediaControls`, on by default, also in the Options menu):
   perry appears in the Windows volume flyout and lock screen (SMTC; MPRIS on Linux) with the
   song, cover, play state and position, and its play/pause, next, previous and seek buttons
@@ -98,12 +101,13 @@
 - On first start, the old `ai_youtube_music` config and WebView2 folders are moved to the new
   `perry` folders, so settings and the Google sign-in carry over. An existing `perry` folder is
   never overwritten.
-- Unit tests for the API routes, window geometry and save debouncing, tray menu and tooltip,
-  single-instance handoff, media keys, bridge messages, lyrics search (with a fake LRCLib) and
-  browser switches, plus the queue, search, auth and WebSocket routes (the WebSocket tests use a
-  real socket), the release check, the offline page and the `youtubemusic://` registry
-  entries (against a scratch key) the filter-list engine, SponsorBlock, Discord (against a fake Discord) and the scrobbler (against a fake
-  Last.fm) YouTube Music lyrics and the equalizer presets, the menu settings, the themes the profile-lock recovery config reloading and the media controls: 186 tests
+- Unit tests for the API routes (including queue, search, auth and the WebSocket, over a real
+  socket), window geometry and save debouncing, the tray menu and tooltip, single-instance
+  handoff, media keys, bridge messages, lyrics search (with fake LRCLib and YouTube Music
+  servers), browser switches, the release check, the offline page, the `youtubemusic://`
+  registry entries (against a scratch key), the filter-list engine, SponsorBlock, Discord and
+  the scrobbler (against fakes), the equalizer presets, the menu settings, the themes,
+  profile-lock recovery, config reloading, the media controls and the cover cache: 192 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.

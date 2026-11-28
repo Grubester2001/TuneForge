@@ -7,7 +7,7 @@ use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
@@ -191,6 +191,7 @@ pub(super) fn router(state: &Arc<ApiState>) -> Router<Arc<ApiState>> {
         // ---- cached state ---------------------------------------------------
         .route("/song", get(song))
         .route("/song-info", get(song))
+        .route("/song/cover", get(song_cover))
         .route("/like-state", get(like_state))
         .route("/repeat-mode", get(repeat_mode))
         // ---- queue ----------------------------------------------------------
@@ -244,6 +245,24 @@ fn json_or_no_content(value: Value) -> Response {
 }
 
 // ---- cached state -----------------------------------------------------------
+
+/// NEW IN THIS PORT: the current song's cover image, or 204 while it is
+/// still downloading (or could not be had; `imageSrc` still has its URL).
+async fn song_cover(State(st): St) -> Response {
+    let now = st.now_playing.read();
+    match (&now.song, &now.cover) {
+        (Some(song), Some(cover)) if song.video_id == cover.video_id => (
+            [
+                (header::CONTENT_TYPE, cover.mime_type),
+                // It changes with the song, at the same URL.
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            cover.bytes.clone(),
+        )
+            .into_response(),
+        _ => StatusCode::NO_CONTENT.into_response(),
+    }
+}
 
 /// The original strips the image data before replying; ours has none.
 async fn song(State(st): St) -> Response {
@@ -372,6 +391,7 @@ async fn search(State(st): St, Body(body): Body<Search>) -> Result<Response, Api
 
 #[cfg(test)]
 mod tests {
+    use super::super::CoverImage;
     use super::super::test_support::{Call, config, send, state};
     use super::*;
     use crate::bridge::PlayerState;
@@ -557,6 +577,28 @@ mod tests {
             assert_eq!(body["title"], "Get Lucky");
             assert_eq!(body["videoId"], "abc");
         }
+    }
+
+    #[tokio::test]
+    async fn cover_is_served_only_for_the_current_song() {
+        let (st, _) = state(&config());
+        let cover = |video_id: &str| CoverImage {
+            video_id: video_id.into(),
+            bytes: Bytes::from_static(b"jpeg bytes"),
+            mime_type: "image/jpeg",
+        };
+        let get = || local(&st, "GET", "/api/v1/song/cover", "");
+        assert_eq!(get().await.0, StatusCode::NO_CONTENT);
+
+        st.now_playing.write().song = Some(SongInfo {
+            video_id: "abc".into(),
+            ..SongInfo::default()
+        });
+        st.now_playing.write().cover = Some(cover("old"));
+        assert_eq!(get().await.0, StatusCode::NO_CONTENT);
+
+        st.now_playing.write().cover = Some(cover("abc"));
+        assert_eq!(get().await, (StatusCode::OK, json!("jpeg bytes")));
     }
 
     #[tokio::test]

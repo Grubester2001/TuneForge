@@ -15,6 +15,7 @@
 //! | POST   | /api/v1/volume              | `{"volume": n}`                        | 204   |
 //! | POST   | /api/v1/fullscreen          | `{"state": bool}`                      | 204   |
 //! | GET    | /api/v1/song (+ /song-info) |                                        | 200 SongInfo / 204 |
+//! | GET    | /api/v1/song/cover          | (perry only)                           | 200 image / 204 |
 //! | GET    | /api/v1/like-state, /shuffle, /repeat-mode, /volume, /fullscreen | | 200 |
 //! | GET    | /api/v1/queue (+ /queue-info) |                                      | 200 queue / 204 |
 //! | GET    | /api/v1/queue/next          |                                        | 200 song / 204 |
@@ -70,6 +71,20 @@ pub struct NowPlaying {
     pub song: Option<SongInfo>,
     /// Volume, shuffle, repeat, like and fullscreen, as last reported by the page.
     pub player: PlayerState,
+    /// The cover of the song it was downloaded for (see `crate::covers`).
+    pub cover: Option<CoverImage>,
+}
+
+/// A song's cover as `GET /api/v1/song/cover` serves it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverImage {
+    /// The video it belongs to; only served while that video is playing.
+    pub video_id: String,
+    /// The image file. `Bytes` is a reference-counted buffer, so each reply
+    /// shares it instead of copying it.
+    pub bytes: axum::body::Bytes,
+    /// Its MIME type, e.g. `"image/jpeg"`.
+    pub mime_type: &'static str,
 }
 
 /// How many WebSocket events may queue up for a slow client before it

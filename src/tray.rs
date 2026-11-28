@@ -9,13 +9,19 @@
 //! * changes the icon to a "paused" variant and the tooltip to
 //!   "YouTube Music: Artist - Title" whenever song info changes.
 //!
+//! NEW IN THIS PORT: the menu starts with the song playing, with its cover
+//! (see `crate::covers`); clicking it shows the window.
+//!
 //! Clicks and menu selections arrive as events on the main event loop (see
 //! `UserEvent::TrayIcon` / `UserEvent::Menu` in main.rs), which calls
 //! [`Tray::action_for_menu`] to work out what was clicked.
 
+use crate::covers::MENU_ICON_SIZE;
 use crate::song_info::SongInfo;
 use crate::window::APP_NAME;
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{
+    Icon as MenuIcon, IconMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
+};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 /// What a tray menu entry asks the app to do.
@@ -69,9 +75,18 @@ fn tooltip(song: &SongInfo) -> String {
     tip
 }
 
+/// Text of the "now playing" menu entry. A lone `&` in a Windows menu
+/// underlines the next letter (a keyboard shortcut), so it is doubled to
+/// show as itself.
+fn now_playing_label(song: &SongInfo) -> String {
+    format!("{} - {}", song.artist, song.title).replace('&', "&&")
+}
+
 /// The tray icon with its menu. Dropping it removes the icon.
 pub struct Tray {
     icon: TrayIcon,
+    /// The first menu entry: the song playing, with its cover.
+    now_playing: IconMenuItem,
     /// Normal icon (`tray.png`).
     playing_icon: Icon,
     /// Shown while paused (`tray-paused.png`).
@@ -105,7 +120,11 @@ impl Tray {
         let paused_icon = icon_from_png(include_bytes!("../assets/tray-paused.png"));
 
         let menu = Menu::new();
-        let mut items = Vec::with_capacity(MENU.len());
+        let mut items = Vec::with_capacity(MENU.len() + 1);
+        let now_playing = IconMenuItem::new(APP_NAME, true, None, None);
+        items.push((now_playing.id().clone(), TrayAction::Show));
+        let _ = menu.append(&now_playing);
+        let _ = menu.append(&PredefinedMenuItem::separator());
         for (label, action) in MENU {
             if separator_before(action) {
                 let _ = menu.append(&PredefinedMenuItem::separator());
@@ -126,6 +145,7 @@ impl Tray {
 
         Ok(Self {
             icon,
+            now_playing,
             playing_icon,
             paused_icon,
             items,
@@ -144,6 +164,7 @@ impl Tray {
     /// `registerCallback(...)` block at the end of tray.ts.
     pub fn update(&self, song: Option<&SongInfo>) {
         let Some(song) = song else { return };
+        self.now_playing.set_text(now_playing_label(song));
         match song.is_paused {
             // No play/pause event seen yet: plain icon, keep the tooltip.
             None => {
@@ -159,6 +180,17 @@ impl Tray {
                 let _ = self.icon.set_icon(Some(icon.clone()));
             }
         }
+    }
+
+    /// Show `rgba` ([`MENU_ICON_SIZE`] square RGBA pixels, from
+    /// `Cover::into_parts`) as the song's cover in the menu, or none.
+    pub fn set_cover(&self, rgba: Option<Vec<u8>>) {
+        let icon = rgba.and_then(|rgba| {
+            MenuIcon::from_rgba(rgba, MENU_ICON_SIZE, MENU_ICON_SIZE)
+                .map_err(|e| eprintln!("[tray] cannot show the cover: {e}"))
+                .ok()
+        });
+        self.now_playing.set_icon(icon);
     }
 }
 
@@ -194,6 +226,14 @@ mod tests {
             .filter(|a| separator_before(*a))
             .collect();
         assert_eq!(separated, [TrayAction::Restart, TrayAction::Quit]);
+    }
+
+    #[test]
+    fn now_playing_shows_ampersands_as_themselves() {
+        assert_eq!(
+            now_playing_label(&song("Simon & Garfunkel", "Mrs. Robinson")),
+            "Simon && Garfunkel - Mrs. Robinson"
+        );
     }
 
     #[test]

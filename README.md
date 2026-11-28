@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 186 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 192 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -132,7 +132,8 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
-| [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu, tooltip |
+| [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
+| [src/covers.rs](src/covers.rs) | song-info's downloaded `image` | song covers, cached on disk |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
 | [src/media_session.rs](src/media_session.rs) | (Chromium's media session) | the entry in the OS media controls |
 | [src/api_server.rs](src/api_server.rs) + [src/api_server/](src/api_server/) | api-server plugin | REST + WebSocket API (route table in the file header), tokens |
@@ -502,12 +503,15 @@ includes the **queue** (`GET`/`POST`/`PATCH`/`DELETE /api/v1/queue`,
 `/queue/{index}`, `GET /queue/next`), **search** (`POST /api/v1/search`) and a
 **WebSocket** feed (`/api/v1/ws`) that pushes `VIDEO_CHANGED`,
 `PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED`
-and `SHUFFLE_CHANGED` as they happen.
+and `SHUFFLE_CHANGED` as they happen. New in perry: `GET /api/v1/song/cover` returns the
+current song's cover image (`204` until it has been downloaded); `imageSrc` in `/song` still
+has YouTube's URL.
 
 ```powershell
 curl.exe -X POST http://127.0.0.1:26538/api/v1/toggle-play
 curl.exe -X POST -H "Content-Type: application/json" -d '{\"seconds\":30}' http://127.0.0.1:26538/api/v1/seek-to
 curl.exe http://127.0.0.1:26538/api/v1/song
+curl.exe -o cover.jpg http://127.0.0.1:26538/api/v1/song/cover
 curl.exe http://127.0.0.1:26538/api/v1/queue/next
 ```
 
@@ -589,7 +593,10 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Media keys are on by default, since WebView2 does not reliably receive them.
 - Player state (volume/shuffle/repeat/like) is pushed to Rust when it changes and cached,
   rather than fetched with request/response IPC round-trips.
-- Thumbnails are not downloaded; `imageSrc` keeps YouTube's full URL.
+- `imageSrc` keeps YouTube's full URL (the original strips the query string after an HTTP
+  HEAD check). Covers are downloaded once into `%LOCALAPPDATA%\perry\covers`
+  (`~/.cache/perry/covers` on Linux, at most 200, least recently used removed first), only
+  when the tray or the API is on.
 - Separate config file (see §3).
 
 **Not ported:** the other optional plugins (the downloader is

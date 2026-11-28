@@ -17,12 +17,13 @@ mod webview;
 
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
-use perry::api_server::{self, ApiEvent, PageRequest, PageRequests, SharedNowPlaying};
+use perry::api_server::{self, ApiEvent, CoverImage, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, PreciseVolumeConfig,
     ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
+use perry::covers::{self, Cover, CoverCache, CoverError, HttpDownload};
 use perry::discord::Presence;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
@@ -110,6 +111,14 @@ pub enum UserEvent {
         video_id: String,
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
+    },
+    /// A song's cover was read from the cache or downloaded (see
+    /// [`App::start_cover_fetch`]).
+    CoverReady {
+        /// The video it is the cover of.
+        video_id: String,
+        /// The cover.
+        result: Result<Cover, CoverError>,
     },
 }
 
@@ -219,8 +228,15 @@ fn run() -> anyhow::Result<()> {
         spawn_update_check(proxy.clone());
     }
 
+    // Covers are only shown by the tray and served by the API.
+    let covers = (tray.is_some() || cfg.plugin::<ApiServerConfig>("api-server").enabled)
+        .then(CoverCache::default_dir)
+        .flatten()
+        .map(|dir| CoverCache::new(dir, covers::MAX_CACHED));
+
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
+        covers,
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
@@ -588,6 +604,8 @@ struct App {
     discord: Option<Presence>,
     /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
     scrobbler: Option<Scrobbler>,
+    /// Where song covers are kept; `None` when nothing shows them.
+    covers: Option<CoverCache>,
     /// The current song's SponsorBlock segments, once looked up, so a page
     /// reload can get them again.
     segments: Option<(String, Vec<Segment>)>,
@@ -678,6 +696,7 @@ impl App {
                 self.saver.request_save();
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
+            UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -749,6 +768,52 @@ impl App {
             TrayAction::Show => self.show_window(),
             TrayAction::Restart => self.relaunch(control_flow),
             TrayAction::Quit => self.quit(control_flow),
+        }
+    }
+
+    /// Get a new song's cover on a background thread (disk, else network);
+    /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
+    /// no cover, rather than the last song's.
+    fn start_cover_fetch(&self, song: &SongInfo) {
+        if let Some(tray) = &self.tray {
+            tray.set_cover(None);
+        }
+        let (Some(cache), Some(url)) = (&self.covers, &song.image_src) else {
+            return;
+        };
+        let (cache, url, video_id) = (cache.clone(), url.clone(), song.video_id.clone());
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cover".into())
+            .spawn(move || {
+                let result = cache.get(&video_id, &url, &HttpDownload);
+                let _ = proxy.send_event(UserEvent::CoverReady { video_id, result });
+            });
+        if let Err(e) = spawned {
+            eprintln!("[covers] could not start the download: {e}");
+        }
+    }
+
+    /// Hand a cover to the tray and the API, if its song is still playing.
+    fn on_cover(&self, video_id: &str, result: Result<Cover, CoverError>) {
+        let cover = match result {
+            Ok(cover) => cover,
+            Err(e) => {
+                eprintln!("[covers] {video_id}: {e}");
+                return;
+            }
+        };
+        if !self.now_playing.is_current(video_id) {
+            return;
+        }
+        let (bytes, mime_type, menu_icon) = cover.into_parts();
+        self.now_playing.write().cover = Some(CoverImage {
+            video_id: video_id.to_owned(),
+            bytes: bytes.into(),
+            mime_type,
+        });
+        if let Some(tray) = &self.tray {
+            tray.set_cover(Some(menu_icon));
         }
     }
 
@@ -1041,6 +1106,7 @@ impl App {
                 if self.sponsorblock_cfg.enabled {
                     self.start_sponsorblock_fetch(&song.video_id);
                 }
+                self.start_cover_fetch(&song);
             }
             BridgeOutcome::PageResponse { id, data } => {
                 self.page_requests.resolve(id, data);

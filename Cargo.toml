@@ -22,8 +22,8 @@ dirs = "7.0.0"
 # Title clean-up regexes from song-info.ts.
 regex = "1.13.1"
 url = "2.5.8"
-# Only used to decode the tray icon PNG.
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+# Decodes the tray icon PNGs and song covers (YouTube serves JPEG).
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 # LRCLib HTTP client for synced lyrics.
 ureq = { version = "3.4.2", features = ["json"] }
 # Jaro-Winkler artist-name matching for synced lyrics.
