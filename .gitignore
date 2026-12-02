@@ -7,3 +7,6 @@
 
 # npm packages for the page-script tests (tests/js).
 node_modules/
+
+# Release packages (scripts, installer).
+/dist/

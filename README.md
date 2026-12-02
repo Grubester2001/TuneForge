@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 206 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 211 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -27,8 +27,49 @@ event loop and the web view. Before committing, all of these must pass:
 `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
 `cargo doc --no-deps` and `npm test`. `missing_docs` is on, so every public item needs a doc comment.
 
-Requires Windows 10/11 with the WebView2 Runtime (preinstalled on Windows 11).
-The finished program is `target\release\perry.exe` (about 8 MB). Copy it anywhere you like.
+### Platforms
+
+| System | Needs | Build |
+|---|---|---|
+| Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\perry.exe` (about 18 MB) |
+| Linux x86-64 | WebKitGTK 4.1, GTK 3, AppIndicator (Ubuntu: `libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1`) | `./scripts/linux-deps.sh` once (the `-dev` packages), then `cargo build --release` |
+| Linux ARM64 | the same, ARM builds | natively as above, or from x86-64 Ubuntu: `./scripts/linux-deps.sh arm64` and `./scripts/cross-build-arm64.sh` |
+
+The program is a single file; copy it anywhere you like. On Linux, a release
+build installs its launcher entry and icon (`~/.local/share/applications/perry.desktop`)
+on start, so perry shows up in the app menu.
+
+**On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
+media controls, API, lyrics and the other page plugins work as on Windows.
+Windows-only so far: the ad blocker's *With blocklists* mode, the offline page
+and crash dialog, remembering the page zoom, and the stale-profile recovery
+(they use WebView2 events). Media keys reach perry through MPRIS (with
+`systemMediaControls` on) instead of a global key grab, and the tray icon only
+has its menu, because Linux tray icons report no clicks.
+
+### Releases and CI
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push to
+`main` and every pull request: formatting, clippy, tests, docs and a release
+build on Windows and Ubuntu, a cross-build for Linux ARM64, the page-script
+tests, and the benchmarks. On pull requests the benchmarks are compared with
+`main`'s last run; anything more than 10 % slower is flagged as a warning in
+the job summary.
+
+Pushing a version tag publishes a release
+([.github/workflows/release.yml](.github/workflows/release.yml)):
+
+```
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The tag must match `version` in Cargo.toml, and CHANGELOG.md needs a
+`## [0.1.0]` section, which becomes the release text. The release gets a
+Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs, and
+`SHA256SUMS.txt`. The installer ([packaging/windows/perry.iss](packaging/windows/perry.iss),
+Inno Setup) installs for the current user only, without an administrator
+prompt, adds a Start menu entry and an uninstaller, and on uninstall removes the
+start-at-login and `youtubemusic://` entries if they point at that perry.
 
 **Exe icon:** [build.rs](build.rs) embeds `assets/icon.ico` (the original app's
 artwork at 16 to 256 px) plus version info into the `.exe`, so Explorer, the
@@ -255,7 +296,7 @@ leave them.
 | Setting (`options.`) | Default | Meaning |
 |---|---|---|
 | `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
-| `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (Windows only, see below) |
+| `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (see below) |
 | `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
 | `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
@@ -269,7 +310,7 @@ page also retries by itself when Windows reports that the connection is back.
 
 If the page **hangs or crashes**, a dialog offers **Wait / Relaunch / Quit**
 for a hang, **Reload / Relaunch / Quit** for a crash, and **Relaunch / Quit** if
-WebView2 itself stopped. On Linux these are not hooked up yet.
+WebView2 itself stopped. Windows only so far; on Linux WebKit shows its own error page.
 
 ### Zoom
 
@@ -579,6 +620,12 @@ Windows Registry Editor Version 5.00
 
 Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` controls the running app.
 
+**On Linux**, perry's launcher entry declares the scheme
+(`MimeType=x-scheme-handler/youtubemusic;`) and `~/.config/mimeapps.list` gets
+`x-scheme-handler/youtubemusic=perry.desktop`. Turning the option off removes
+that line, again only if it names perry. Then `xdg-open youtubemusic://next`
+controls the running app.
+
 ---
 
 ## 4. Differences from the original
@@ -631,3 +678,15 @@ deliberately left out, as it goes against YouTube's terms), the visualizer's But
   offers to close those leftovers (only perry's own, recognised by their profile
   folder) and try again. If even that fails, delete
   `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).
+
+---
+
+## License
+
+perry is licensed under either of
+
+* Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+* MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. It is a port of pear-desktop, which is MIT-licensed; its
+notice is kept in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
