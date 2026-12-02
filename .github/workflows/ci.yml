@@ -49,6 +49,12 @@ jobs:
         run: cargo doc --no-deps
       - name: Release build
         run: cargo build --release
+      # The installer is only made for releases; building it here catches
+      # mistakes before a tag is pushed.
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ./scripts/windows-installer.sh
 
   page-scripts:
     name: Page script tests (jsdom)
