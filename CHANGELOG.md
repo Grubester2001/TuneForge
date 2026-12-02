@@ -41,8 +41,8 @@ The first release.
   `mimeapps.list`).
 - Licenses: MIT or Apache-2.0 at your option (`LICENSE-MIT`, `LICENSE-APACHE`), and
   pear-desktop's MIT notice in `THIRD_PARTY_NOTICES.md`.
-- GitHub Actions: CI on Windows and Ubuntu (format, clippy, tests, docs, release build), a Linux
-  ARM64 cross-build, the page-script tests, and benchmarks compared with `main`. Pushing a `v*`
+- GitHub Actions: CI on Windows and Ubuntu x86-64 and ARM64 (format, clippy, tests, docs, release
+  build), the page-script tests, and benchmarks compared with `main`. Pushing a `v*`
   tag publishes a release with a Windows zip and installer and Linux x86-64 and ARM64 tarballs.
 - Windows installer (Inno Setup, per user, no administrator prompt).
 - Settings window (*Options > Settings...*, or `perry --settings`): every menu setting plus the

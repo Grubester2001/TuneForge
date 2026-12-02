@@ -33,7 +33,7 @@ event loop and the web view. Before committing, all of these must pass:
 |---|---|---|
 | Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\perry.exe` (about 18 MB) |
 | Linux x86-64 | WebKitGTK 4.1, GTK 3, AppIndicator (Ubuntu: `libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1`) | `./scripts/linux-deps.sh` once (the `-dev` packages), then `cargo build --release` |
-| Linux ARM64 | the same, ARM builds | natively as above, or from x86-64 Ubuntu: `./scripts/linux-deps.sh arm64` and `./scripts/cross-build-arm64.sh` |
+| Linux ARM64 | the same, ARM builds | the same, on the ARM machine |
 
 The program is a single file; copy it anywhere you like. On Linux, a release
 build installs its launcher entry and icon (`~/.local/share/applications/perry.desktop`)
@@ -51,7 +51,7 @@ has its menu, because Linux tray icons report no clicks.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push to
 `main` and every pull request: formatting, clippy, tests, docs and a release
-build on Windows and Ubuntu, a cross-build for Linux ARM64, the page-script
+build on Windows, Ubuntu x86-64 and Ubuntu ARM64, the page-script
 tests, and the benchmarks. On pull requests the benchmarks are compared with
 `main`'s last run; anything more than 10 % slower is flagged as a warning in
 the job summary.

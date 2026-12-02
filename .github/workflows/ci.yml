@@ -1,6 +1,6 @@
 # Checks every push and pull request: formatting, lints, tests and release
-# builds on Windows and Linux, a cross-build for 64-bit ARM Linux, the page
-# script tests, and the benchmarks (compared with main's last run).
+# builds on Windows, Linux x86-64 and Linux ARM64, the page script tests, and
+# the benchmarks (compared with main's last run).
 name: CI
 
 on:
@@ -27,7 +27,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        # ubuntu-24.04-arm: GitHub's 64-bit ARM Linux machines.
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -48,20 +49,6 @@ jobs:
         run: cargo doc --no-deps
       - name: Release build
         run: cargo build --release
-
-  linux-arm64:
-    name: Rust (Linux ARM64 cross-build)
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-unknown-linux-gnu
-      - uses: Swatinem/rust-cache@v2
-      - name: ARM64 libraries and linker
-        run: ./scripts/linux-deps.sh arm64
-      - name: Release build
-        run: ./scripts/cross-build-arm64.sh
 
   page-scripts:
     name: Page script tests (jsdom)
