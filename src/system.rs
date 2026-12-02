@@ -9,8 +9,8 @@
 //! Both only touch the current user's settings (no administrator rights):
 //! * Start at login: the `auto-launch` crate (Windows `HKCU\...\Run` value,
 //!   Linux `~/.config/autostart/perry.desktop`).
-//! * `youtubemusic://`: `HKCU\Software\Classes\youtubemusic` on Windows.
-//!   Not available on other systems yet.
+//! * `youtubemusic://`: `HKCU\Software\Classes\youtubemusic` on Windows; on
+//!   Linux a launcher entry plus `mimeapps.list` (see `xdg`).
 
 use std::path::Path;
 
@@ -30,9 +30,12 @@ pub enum SystemError {
     #[cfg(windows)]
     #[error("registry: {0}")]
     Registry(#[from] windows_core::Error),
-    /// Not implemented on this operating system yet.
-    #[error("not supported on this operating system yet")]
-    Unsupported,
+    /// Writing the launcher entry or link settings failed (Linux).
+    #[error("desktop entry: {0}")]
+    Io(#[from] std::io::Error),
+    /// The user has no home folder to write the launcher entry to (Linux).
+    #[error("no home folder")]
+    NoHomeFolder,
 }
 
 /// What a setter did, for the log.
@@ -83,13 +86,13 @@ pub fn handler_command(exe: &Path) -> String {
 
 /// Make `exe` the handler for `youtubemusic://` links, or remove that.
 ///
-/// Turning it off only removes a registration that points at `exe`, so the
-/// original app's own registration is left alone.
+/// Turning it off only removes a registration that points at `exe` (on
+/// Linux: at perry's launcher entry), so another app's is left alone. On
+/// Linux this also installs perry's icon and launcher entry (see `xdg`).
 ///
 /// # Errors
 ///
-/// Returns [`SystemError`] if the registry cannot be written, or
-/// [`SystemError::Unsupported`] off Windows when `enabled` is set.
+/// Returns [`SystemError`] if the registry or the files cannot be written.
 pub fn set_protocol_handler(enabled: bool, exe: &Path) -> Result<Change, SystemError> {
     #[cfg(windows)]
     {
@@ -97,12 +100,8 @@ pub fn set_protocol_handler(enabled: bool, exe: &Path) -> Result<Change, SystemE
     }
     #[cfg(not(windows))]
     {
-        let _ = exe;
-        if enabled {
-            Err(SystemError::Unsupported)
-        } else {
-            Ok(Change::Unchanged)
-        }
+        let dirs = crate::xdg::XdgDirs::of_user().ok_or(SystemError::NoHomeFolder)?;
+        Ok(crate::xdg::install(&dirs, exe, enabled)?)
     }
 }
 

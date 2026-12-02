@@ -1,9 +1,9 @@
 //! Native dialogs (replace Electron's `dialog.showMessageBox`).
 //!
 //! Windows uses `rfd` task dialogs, which allow buttons with their own
-//! labels (see the manifest in build.rs). Other systems have no dialog yet:
-//! each function logs what it would have asked and returns the safe answer.
-//! Every function **blocks** until the user answers.
+//! labels (see the manifest in build.rs). Linux uses GTK message dialogs
+//! (GTK is already loaded for the window). Every function **blocks** until
+//! the user answers; closing a dialog gives the safe answer.
 
 use crate::webview::PageFailure;
 use perry::updates::Release;
@@ -33,18 +33,32 @@ pub enum FailureChoice {
     Quit,
 }
 
+/// How serious a dialog is (its icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
 #[cfg(windows)]
 mod native {
-    pub use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    use super::Level;
+    use rfd::{MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
 
     /// Show a dialog with up to three labelled buttons; returns the label
-    /// clicked, or `None` if it was closed.
-    pub fn ask(level: MessageLevel, title: &str, text: &str, buttons: &[&str]) -> Option<String> {
+    /// clicked, or `None` if it was closed. Works from any thread.
+    pub fn ask(level: Level, title: &str, text: &str, buttons: &[&str]) -> Option<String> {
         let owned = |i: usize| buttons[i].to_owned();
         let buttons = match buttons.len() {
             1 => MessageButtons::OkCustom(owned(0)),
             2 => MessageButtons::OkCancelCustom(owned(0), owned(1)),
             _ => MessageButtons::YesNoCancelCustom(owned(0), owned(1), owned(2)),
+        };
+        let level = match level {
+            Level::Info => MessageLevel::Info,
+            Level::Warning => MessageLevel::Warning,
+            Level::Error => MessageLevel::Error,
         };
         match MessageDialog::new()
             .set_level(level)
@@ -54,6 +68,69 @@ mod native {
             .show()
         {
             MessageDialogResult::Custom(label) => Some(label),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    use super::Level;
+    use gtk::glib;
+    use gtk::prelude::{DialogExt, GtkWindowExt};
+    use std::sync::mpsc;
+
+    /// Show a dialog with labelled buttons; returns the label clicked, or
+    /// `None` if it was closed.
+    ///
+    /// GTK may only be used on the main thread. The dialog is therefore
+    /// handed to GLib's main context: called on the main thread it runs at
+    /// once, from another thread (the update check, the API server) it runs
+    /// on the main thread while this thread waits for the answer.
+    pub fn ask(level: Level, title: &str, text: &str, buttons: &[&str]) -> Option<String> {
+        let (title, text) = (title.to_owned(), text.to_owned());
+        let buttons: Vec<String> = buttons.iter().map(|b| (*b).to_owned()).collect();
+        let (answer_tx, answer_rx) = mpsc::channel();
+        glib::MainContext::default().invoke(move || {
+            let _ = answer_tx.send(show(level, &title, &text, &buttons));
+        });
+        answer_rx.recv().ok().flatten()
+    }
+
+    /// The dialog itself (main thread only).
+    fn show(level: Level, title: &str, text: &str, buttons: &[String]) -> Option<String> {
+        // Normally done already by the window; needed if start-up failed
+        // before there was one.
+        if !gtk::is_initialized_main_thread() && gtk::init().is_err() {
+            eprintln!("[dialogs] no display for a dialog: {title}: {text}");
+            return None;
+        }
+        let kind = match level {
+            Level::Info => gtk::MessageType::Info,
+            Level::Warning => gtk::MessageType::Warning,
+            Level::Error => gtk::MessageType::Error,
+        };
+        let dialog = gtk::MessageDialog::new(
+            None::<&gtk::Window>,
+            gtk::DialogFlags::MODAL,
+            kind,
+            gtk::ButtonsType::None,
+            text,
+        );
+        dialog.set_title(title);
+        for (i, label) in buttons.iter().enumerate() {
+            // Buttons are numbered by their position; there are at most 3.
+            let id = u16::try_from(i).unwrap_or(u16::MAX);
+            dialog.add_button(label, gtk::ResponseType::Other(id));
+        }
+        let response = dialog.run();
+        dialog.close();
+        // Let GTK remove the closed dialog from the screen.
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        match response {
+            gtk::ResponseType::Other(id) => buttons.get(usize::from(id)).cloned(),
             _ => None,
         }
     }
@@ -69,23 +146,14 @@ pub fn confirm_client(id: &str, origin: IpAddr) -> bool {
          If you allow it, it can play, pause, skip, change the queue and see what is \
          playing, until you remove \"{id}\" from authorizedClients in config.json."
     );
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        native::ask(
-            MessageLevel::Warning,
-            "Allow remote control?",
-            &text,
-            &[ALLOW, "Deny"],
-        )
-        .as_deref()
-            == Some(ALLOW)
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[api-server] denied (no dialog on this system): {text}");
-        false
-    }
+    native::ask(
+        Level::Warning,
+        "Allow remote control?",
+        &text,
+        &[ALLOW, "Deny"],
+    )
+    .as_deref()
+        == Some(ALLOW)
 }
 
 /// "A new version is available". Port of the original's update dialog
@@ -97,20 +165,11 @@ pub fn update_available(release: &Release) -> UpdateChoice {
         env!("CARGO_PKG_VERSION"),
         release.page_url
     );
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        let buttons = ["OK", "Download", "Disable updates"];
-        match native::ask(MessageLevel::Info, "Update available", &text, &buttons).as_deref() {
-            Some("Download") => UpdateChoice::Download,
-            Some("Disable updates") => UpdateChoice::Disable,
-            _ => UpdateChoice::Later,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[updates] {text}");
-        UpdateChoice::Later
+    let buttons = ["OK", "Download", "Disable updates"];
+    match native::ask(Level::Info, "Update available", &text, &buttons).as_deref() {
+        Some("Download") => UpdateChoice::Download,
+        Some("Disable updates") => UpdateChoice::Disable,
+        _ => UpdateChoice::Later,
     }
 }
 
@@ -135,47 +194,29 @@ pub fn page_failed(failure: PageFailure) -> FailureChoice {
             "The browser engine (WebView2) stopped.\n\nRelaunch the app, or quit?",
         ),
     };
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        let mut buttons: Vec<&str> = first.iter().map(|(label, _)| *label).collect();
-        buttons.extend(["Relaunch", "Quit"]);
-        let answer = native::ask(MessageLevel::Error, "Window unresponsive", text, &buttons);
-        match answer.as_deref() {
-            Some("Relaunch") => FailureChoice::Relaunch,
-            Some("Quit") => FailureChoice::Quit,
-            // The first button, or the dialog was closed.
-            _ => first.map_or(FailureChoice::Relaunch, |(_, choice)| choice),
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[webview] {text}");
-        first.map_or(FailureChoice::Relaunch, |(_, choice)| choice)
+    let mut buttons: Vec<&str> = first.iter().map(|(label, _)| *label).collect();
+    buttons.extend(["Relaunch", "Quit"]);
+    let answer = native::ask(Level::Error, "Window unresponsive", text, &buttons);
+    match answer.as_deref() {
+        Some("Relaunch") => FailureChoice::Relaunch,
+        Some("Quit") => FailureChoice::Quit,
+        // The first button, or the dialog was closed.
+        _ => first.map_or(FailureChoice::Relaunch, |(_, choice)| choice),
     }
 }
 
 /// A menu change needs a restart: restart now? (the original's
 /// "restartNeeded" prompt). Closing the dialog means "later".
 pub fn restart_now() -> bool {
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        let text = "This change takes effect after a restart.\n\nRestart perry now?";
-        native::ask(
-            MessageLevel::Info,
-            "Restart needed",
-            text,
-            &["Restart now", "Later"],
-        )
-        .as_deref()
-            == Some("Restart now")
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[menu] restart perry to apply the change");
-        false
-    }
+    let text = "This change takes effect after a restart.\n\nRestart perry now?";
+    native::ask(
+        Level::Info,
+        "Restart needed",
+        text,
+        &["Restart now", "Later"],
+    )
+    .as_deref()
+        == Some("Restart now")
 }
 
 /// WebView2's profile is still held by leftover processes: close them and
@@ -183,37 +224,17 @@ pub fn restart_now() -> bool {
 pub fn profile_in_use() -> bool {
     let text = "perry's browser data is still in use, probably by leftovers of an earlier \
                 perry that was closed by force.\n\nClose those leftover processes and try again?";
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        native::ask(
-            MessageLevel::Warning,
-            "perry is already starting",
-            text,
-            &["Close them and retry", "Quit"],
-        )
-        .as_deref()
-            == Some("Close them and retry")
-    }
-    #[cfg(not(windows))]
-    {
-        eprintln!("[webview] {text}");
-        false
-    }
+    native::ask(
+        Level::Warning,
+        "perry is already starting",
+        text,
+        &["Close them and retry", "Quit"],
+    )
+    .as_deref()
+        == Some("Close them and retry")
 }
 
 /// perry cannot start: say why (release builds have no console).
 pub fn startup_failed(reason: &str) {
-    #[cfg(windows)]
-    {
-        use native::MessageLevel;
-        native::ask(
-            MessageLevel::Error,
-            "perry could not start",
-            reason,
-            &["OK"],
-        );
-    }
-    #[cfg(not(windows))]
-    let _ = reason;
+    native::ask(Level::Error, "perry could not start", reason, &["OK"]);
 }

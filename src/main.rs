@@ -326,9 +326,13 @@ fn start_blocklist(
 
 /// Register the system-wide keys: the media keys (`shortcuts.mediaKeys`) and
 /// precise-volume's `globalShortcuts`.
+///
+/// Linux: the media keys are not grabbed. The desktop sends them to MPRIS
+/// players, which perry is with `options.systemMediaControls` (see
+/// `media_session`); X11 cannot grab them anyway.
 fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
     let mut wanted = Vec::new();
-    if cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
+    if cfg!(windows) && cfg.plugin::<ShortcutsConfig>("shortcuts").media_keys {
         wanted.extend(media_keys::media_key_bindings());
     }
     let precise_volume: PreciseVolumeConfig = cfg.plugin("precise-volume");

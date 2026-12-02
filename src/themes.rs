@@ -177,8 +177,7 @@ pub fn page_css<P: AsRef<Path>>(theme: ColorTheme, custom: &[P]) -> String {
 }
 
 /// Ask for a CSS file to add as a theme (Options > Visual tweaks > Theme,
-/// and the settings window). `None` if cancelled, or where there is no file
-/// dialog yet (Linux).
+/// and the settings window). `None` if cancelled. Call it on the main thread.
 pub fn pick_css_file() -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     {
@@ -187,10 +186,37 @@ pub fn pick_css_file() -> Option<std::path::PathBuf> {
             .add_filter("CSS", &["css"])
             .pick_file()
     }
+    // Linux: GTK's file chooser. The settings window process has not
+    // loaded GTK yet, so it is started here if needed.
     #[cfg(not(windows))]
     {
-        eprintln!("[themes] no file dialog on this system yet; add the file to options.themes");
-        None
+        use gtk::prelude::{DialogExt, FileChooserExt, GtkWindowExt};
+        if !gtk::is_initialized_main_thread() && gtk::init().is_err() {
+            eprintln!("[themes] no display for the file dialog");
+            return None;
+        }
+        let dialog = gtk::FileChooserDialog::with_buttons(
+            Some("Import a CSS theme"),
+            None::<&gtk::Window>,
+            gtk::FileChooserAction::Open,
+            &[
+                ("Cancel", gtk::ResponseType::Cancel),
+                ("Open", gtk::ResponseType::Accept),
+            ],
+        );
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("CSS"));
+        filter.add_pattern("*.css");
+        dialog.add_filter(filter);
+        let picked = (dialog.run() == gtk::ResponseType::Accept)
+            .then(|| dialog.filename())
+            .flatten();
+        dialog.close();
+        // Let GTK remove the closed dialog from the screen.
+        while gtk::events_pending() {
+            gtk::main_iteration();
+        }
+        picked
     }
 }
 

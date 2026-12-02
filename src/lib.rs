@@ -36,7 +36,7 @@
 //! | "discord" plugin (Rich Presence)                | [`discord`]                     |
 //! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
-//! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`]        |
+//! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
 //! | `electron-updater` (update check)               | [`updates`]                     |
 //! | `assets/error.html` (offline page)              | [`offline`]                     |
 //! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
@@ -76,4 +76,5 @@ pub mod themes;
 pub mod tray;
 pub mod updates;
 pub mod window;
+pub mod xdg;
 pub mod youtube_lyrics;

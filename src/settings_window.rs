@@ -418,10 +418,8 @@ impl<H: SettingsHost> SettingsApp<H> {
         if let Some(i) = remove {
             self.act(MenuAction::RemoveCss(i));
         }
-        // Only Windows has a file dialog so far.
         // (`&& let` chains a pattern match onto the condition.)
-        if cfg!(windows)
-            && ui.button(MenuAction::ImportCss.label()).clicked()
+        if ui.button(MenuAction::ImportCss.label()).clicked()
             && let Some(path) = self.host.pick_css_file()
         {
             self.change(|cfg| {
@@ -764,14 +762,12 @@ mod tests {
         h.run();
         assert_eq!(h.state().host.saved().options.themes, ["b.css"]);
 
-        if cfg!(windows) {
-            h.get_by_label("Import CSS file...").click();
-            h.run();
-            assert_eq!(
-                h.state().host.saved().options.themes,
-                ["b.css", "C:\\themes\\mine.css"]
-            );
-        }
+        h.get_by_label("Import CSS file...").click();
+        h.run();
+        assert_eq!(
+            h.state().host.saved().options.themes,
+            ["b.css", "C:\\themes\\mine.css"]
+        );
     }
 
     #[test]

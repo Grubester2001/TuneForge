@@ -3,6 +3,8 @@ name = "perry"
 version = "0.1.0"
 edition = "2024"
 description = "A Rust re-implementation of the core of pear-desktop (\"YouTube Music\" Electron app v3.12.0)"
+license = "MIT OR Apache-2.0"
+readme = "README.md"
 # Where update checks look for new releases (see src/updates.rs).
 repository = "https://github.com/BrandonG2001/perry-desktop"
 
@@ -76,10 +78,14 @@ notify = "9.0.0"
 # zbus instead of dbus: pure Rust, no system D-Bus library needed on Linux.
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
+[target.'cfg(not(windows))'.dependencies]
+# Linux dialogs (message boxes, the CSS file picker). Same version as the one
+# tao and wry already use for the window, so nothing extra is built.
+gtk = "0.18.2"
+
 [target.'cfg(windows)'.dependencies]
-# The "Allow this client?" dialog (replaces Electron's dialog.showMessageBox).
-# Windows only for now: rfd's GTK backend needs a newer GTK than tao uses.
-# On other systems, approve a client by adding it to `authorizedClients`.
+# Dialogs on Windows (replace Electron's dialog.showMessageBox). Linux uses
+# GTK directly: rfd's GTK backend needs a newer GTK than tao uses.
 # `common-controls-v6` allows button labels like "Relaunch"; it needs the
 # application manifest that build.rs embeds.
 rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
