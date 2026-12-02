@@ -59,9 +59,7 @@ jobs:
           cp target/release/perry.exe README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
              THIRD_PARTY_NOTICES.md "dist/$name/"
           (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null && rm -r "$name")
-          choco install innosetup --no-progress -y > /dev/null
-          "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DAppVersion=$VERSION" \
-            packaging/windows/perry.iss
+          ./scripts/windows-installer.sh
       - name: Package (Linux tarball)
         if: runner.os == 'Linux'
         run: |
