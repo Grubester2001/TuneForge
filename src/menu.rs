@@ -224,10 +224,19 @@ impl AppMenu {
                 eprintln!("[menu] cannot show the menu bar: {e}");
             }
         }
+        // Linux: a GTK menu bar at the top of the window's container. GTK
+        // follows the desktop's theme, so `dark` is not needed.
         #[cfg(not(windows))]
         {
-            let _ = (window, dark);
-            eprintln!("[menu] the menu bar is not available on this system yet");
+            use tao::platform::unix::WindowExtUnix;
+            let _ = dark;
+            let added = window.default_vbox().map(|container| {
+                self.bar
+                    .init_for_gtk_window(window.gtk_window(), Some(container))
+            });
+            if let Some(Err(e)) = added {
+                eprintln!("[menu] cannot show the menu bar: {e}");
+            }
         }
     }
 

@@ -241,9 +241,19 @@ fn build(
         if let Some(args) = browser_args(cfg) {
             builder = builder.with_additional_browser_args(args);
         }
+        builder.build(window)
     }
-
-    builder.build(window)
+    // Linux: WebKitGTK is a GTK widget, so it goes into the window's GTK
+    // container (below the menu bar), not onto a raw window handle.
+    #[cfg(not(windows))]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let container = window
+            .default_vbox()
+            .ok_or(wry::Error::UnsupportedWindowHandle)?;
+        builder.build_gtk(container)
+    }
 }
 
 /// Extra Chromium switches for WebView2 (Windows only).

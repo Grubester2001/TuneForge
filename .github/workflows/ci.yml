@@ -1,0 +1,104 @@
+# Checks every push and pull request: formatting, lints, tests and release
+# builds on Windows, Linux x86-64 and Linux ARM64, the page script tests, and
+# the benchmarks (compared with main's last run).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Warnings fail the build (also in rustdoc), without `#![deny(warnings)]`
+  # in the source.
+  RUSTFLAGS: -D warnings
+  RUSTDOCFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu-24.04-arm: GitHub's 64-bit ARM Linux machines.
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries (WebKitGTK, GTK, tray)
+        if: runner.os == 'Linux'
+        run: ./scripts/linux-deps.sh
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --all-targets
+      - name: Tests
+        run: cargo test
+      - name: Docs
+        run: cargo doc --no-deps
+      - name: Release build
+        run: cargo build --release
+
+  page-scripts:
+    name: Page script tests (jsdom)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries
+        run: ./scripts/linux-deps.sh
+      # Pull requests: compare with main's last results (saved below).
+      - name: Restore main's results
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ github.sha }}
+          restore-keys: criterion-main-
+      - name: Run and compare with main
+        if: github.event_name == 'pull_request'
+        run: |
+          if ls -d target/criterion/*/main > /dev/null 2>&1; then
+            # Changes under 10 % count as noise: shared machines vary that much.
+            cargo bench --bench parsing -- --baseline main --noise-threshold 0.10 | tee bench.txt
+          else
+            echo "No results from main yet: nothing to compare with."
+            cargo bench --bench parsing | tee bench.txt
+          fi
+          ./scripts/bench-report.sh bench.txt
+      # main: run and keep the results for later pull requests.
+      - name: Run and save as main's results
+        if: github.event_name != 'pull_request'
+        run: |
+          cargo bench --bench parsing -- --save-baseline main | tee bench.txt
+          ./scripts/bench-report.sh bench.txt
+      - name: Keep main's results
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: target/criterion
+          key: criterion-main-${{ github.sha }}

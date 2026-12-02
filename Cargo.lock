@@ -3904,6 +3904,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "global-hotkey",
+ "gtk",
  "hmac",
  "http-body-util",
  "image",

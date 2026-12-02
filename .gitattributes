@@ -1,0 +1,2 @@
+# Shell scripts run on Linux (and from WSL on a Windows checkout): always LF.
+*.sh text eol=lf

@@ -2,8 +2,14 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+The first release.
+
 ### Changed
 
+- Dialogs are shared by Windows and Linux (`rfd` on Windows, GTK on Linux) instead of being
+  Windows-only.
 - Menu labels are defined once (`MenuAction::label`) and shared by the menu bar and the settings
   window. `Config::save` uses a temporary file per process.
 - The page reports volume, shuffle, repeat, like and fullscreen changes as they happen (a
@@ -29,6 +35,16 @@
 
 ### Added
 
+- Linux support (x86-64 and ARM64): the window and menu bar (WebKitGTK and GTK), dialogs, the
+  tray menu, the settings window, MPRIS media controls and media keys, and a launcher entry with
+  the icon that also handles `youtubemusic://` links (`~/.local/share/applications`,
+  `mimeapps.list`).
+- Licenses: MIT or Apache-2.0 at your option (`LICENSE-MIT`, `LICENSE-APACHE`), and
+  pear-desktop's MIT notice in `THIRD_PARTY_NOTICES.md`.
+- GitHub Actions: CI on Windows and Ubuntu x86-64 and ARM64 (format, clippy, tests, docs, release
+  build), the page-script tests, and benchmarks compared with `main`. Pushing a `v*`
+  tag publishes a release with a Windows zip and installer and Linux x86-64 and ARM64 tarballs.
+- Windows installer (Inno Setup, per user, no administrator prompt).
 - Settings window (*Options > Settings...*, or `perry --settings`): every menu setting plus the
   window title, custom CSS files and proxy, in the app's colour theme, zoomable with Ctrl+scroll.
   It edits config.json, which perry applies live, and offers one *Restart perry now* for
@@ -114,7 +130,7 @@
   registry entries (against a scratch key), the filter-list engine, SponsorBlock, Discord and
   the scrobbler (against fakes), the equalizer presets, the menu settings, the themes,
   profile-lock recovery, config reloading, the media controls, the cover cache and the settings
-  window (driven through its UI with `egui_kittest`): 206 tests
+  window (driven through its UI with `egui_kittest`) and the Linux launcher entry: 211 tests
   in total, up from 32.
 - Criterion benchmarks (`cargo bench`) for player-response parsing, title clean-up, LRC parsing
   and lyrics matching.
