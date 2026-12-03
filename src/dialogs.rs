@@ -16,6 +16,8 @@ pub enum UpdateChoice {
     Later,
     /// Open the release page.
     Download,
+    /// Download and run the installer (installed copies only).
+    Install,
     /// Stop checking (`options.autoUpdates = false`).
     Disable,
 }
@@ -158,15 +160,31 @@ pub fn confirm_client(id: &str, origin: IpAddr) -> bool {
 
 /// "A new version is available". Port of the original's update dialog
 /// (buttons OK / Download / Disable Updates).
-pub fn update_available(release: &Release) -> UpdateChoice {
-    let text = format!(
-        "perry {} is available (you have {}).\n\nIt can be downloaded at {}",
-        release.version,
-        env!("CARGO_PKG_VERSION"),
-        release.page_url
-    );
-    let buttons = ["OK", "Download", "Disable updates"];
+///
+/// NEW IN THIS PORT: with `can_install` (an installed copy and a release
+/// with an installer), the buttons are Install now / Later / Disable updates.
+pub fn update_available(release: &Release, can_install: bool) -> UpdateChoice {
+    let version = env!("CARGO_PKG_VERSION");
+    let (text, buttons) = if can_install {
+        (
+            format!(
+                "perry {} is available (you have {version}).\n\nInstall it now? perry closes, \
+                 updates and starts again.",
+                release.version
+            ),
+            ["Install now", "Later", "Disable updates"],
+        )
+    } else {
+        (
+            format!(
+                "perry {} is available (you have {version}).\n\nIt can be downloaded at {}",
+                release.version, release.page_url
+            ),
+            ["OK", "Download", "Disable updates"],
+        )
+    };
     match native::ask(Level::Info, "Update available", &text, &buttons).as_deref() {
+        Some("Install now") => UpdateChoice::Install,
         Some("Download") => UpdateChoice::Download,
         Some("Disable updates") => UpdateChoice::Disable,
         _ => UpdateChoice::Later,

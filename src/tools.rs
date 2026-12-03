@@ -334,23 +334,12 @@ impl ManagedTool {
         path: &Path,
         expected: &str,
     ) -> Result<(), InstallError> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| self.io(e))?;
-        }
-        let file = fs::File::create(path).map_err(|e| self.io(e))?;
-        let mut sink = HashingWriter {
-            inner: io::BufWriter::new(file),
-            hasher: Sha256::new(),
-        };
-        fetch
-            .get_into(&self.url(self.tool.asset), MAX_DOWNLOAD_BYTES, &mut sink)
-            .map_err(|source| self.fetch_error(source))?;
-        sink.inner.flush().map_err(|e| self.io(e))?;
-        if to_hex(&sink.hasher.finalize()) == expected {
-            Ok(())
-        } else {
-            Err(InstallError::BadChecksum(self.tool.name))
-        }
+        let url = self.url(self.tool.asset);
+        download_verified(fetch, &url, MAX_DOWNLOAD_BYTES, path, expected).map_err(|e| match e {
+            VerifyError::Fetch(source) => self.fetch_error(source),
+            VerifyError::Io(source) => self.io(source),
+            VerifyError::BadChecksum => InstallError::BadChecksum(self.tool.name),
+        })
     }
 
     fn io(&self, source: io::Error) -> InstallError {
@@ -407,6 +396,51 @@ impl ManagedTool {
             #[cfg(not(windows))]
             Package::Zip => Err(InstallError::Unsupported(self.tool.name)),
         }
+    }
+}
+
+/// Why [`download_verified`] failed.
+#[derive(Debug, Error)]
+pub enum VerifyError {
+    /// The download failed.
+    #[error("download failed: {0}")]
+    Fetch(#[from] FetchError),
+    /// The file could not be written.
+    #[error("cannot save the download: {0}")]
+    Io(#[from] io::Error),
+    /// The file is not the one the checksum list names.
+    #[error("the download does not match its published checksum")]
+    BadChecksum,
+}
+
+/// Download `url` (at most `limit` bytes) into the file `path`, hashing it
+/// as it arrives (it is never held in memory whole), and check that its
+/// SHA-256 is `expected` (lowercase hex). Shared by perry's tools and its
+/// own updates.
+///
+/// # Errors
+///
+/// Returns [`VerifyError`]; the file is left for the caller to remove.
+pub fn download_verified(
+    fetch: &impl Fetch,
+    url: &str,
+    limit: u64,
+    path: &Path,
+    expected: &str,
+) -> Result<(), VerifyError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut sink = HashingWriter {
+        inner: io::BufWriter::new(fs::File::create(path)?),
+        hasher: Sha256::new(),
+    };
+    fetch.get_into(url, limit, &mut sink)?;
+    sink.inner.flush()?;
+    if to_hex(&sink.hasher.finalize()) == expected {
+        Ok(())
+    } else {
+        Err(VerifyError::BadChecksum)
     }
 }
 

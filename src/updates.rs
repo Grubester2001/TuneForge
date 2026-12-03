@@ -4,15 +4,26 @@
 //! (release builds, `options.autoUpdates` on) the original asks GitHub for
 //! the latest release, and if it is newer shows a dialog: OK, Download (opens
 //! the release page) or Disable Updates. `autoDownload` is off, so it never
-//! downloads or installs anything itself; neither does this port.
+//! downloads or installs anything itself.
+//!
+//! NEW IN THIS PORT: a copy installed with perry's installer (in
+//! `%LOCALAPPDATA%\Programs\perry`, see [`installed_copy`]) is offered
+//! "Install now" instead: [`download_installer`] fetches the release's
+//! Windows installer, checks it against the release's `SHA256SUMS.txt`, and
+//! main.rs runs it silently ([`INSTALLER_ARGS`]) and quits; the installer
+//! replaces perry and starts the new version. Portable copies and Linux keep
+//! "Download" (the release page).
 //!
 //! The releases checked are this project's own, from `repository` in
 //! Cargo.toml, via GitHub's REST API (`/repos/{owner}/{repo}/releases/latest`,
 //! which skips drafts and pre-releases). A private repository answers 404
 //! to anonymous requests, which counts as "no release found".
 
+use crate::http::Fetch;
+use crate::tools::{self, VerifyError};
 use semver::Version;
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
 
 /// A release newer than the running version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +32,90 @@ pub struct Release {
     pub version: Version,
     /// The release page, for the "Download" button.
     pub page_url: String,
+    /// Its installer for this system and checksum list, if it has them
+    /// (Windows x86-64 only).
+    pub installer: Option<Installer>,
+}
+
+/// A release's installer and the checksum list that vouches for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installer {
+    /// The installer's file name.
+    pub name: String,
+    /// Where to download it.
+    pub url: String,
+    /// Where to download `SHA256SUMS.txt`.
+    pub sums_url: String,
+}
+
+/// The release's checksum list (made by the release workflow).
+const SUMS_NAME: &str = "SHA256SUMS.txt";
+
+/// The installer runs without questions, closes the running perry, and
+/// starts the new one when done (see packaging/windows/perry.iss).
+pub const INSTALLER_ARGS: [&str; 4] = [
+    "/SILENT",
+    "/SUPPRESSMSGBOXES",
+    "/NORESTART",
+    "/CLOSEAPPLICATIONS",
+];
+
+/// The release workflow's installer name for `version` on this system.
+pub fn installer_name(version: &Version) -> Option<String> {
+    cfg!(all(windows, target_arch = "x86_64"))
+        .then(|| format!("perry-{version}-setup-windows-x86_64.exe"))
+}
+
+/// Whether `exe` is the copy perry's installer installed (it installs per
+/// user into `%LOCALAPPDATA%\Programs\perry`). Only such a copy may update
+/// itself with the installer; a portable copy would get a second one.
+pub fn installed_copy(exe: &Path) -> bool {
+    let Some(expected) = dirs::data_local_dir().map(|d| d.join("Programs").join("perry")) else {
+        return false;
+    };
+    // Letter case is ignored: Windows paths are not case sensitive.
+    exe.parent().is_some_and(|dir| {
+        dir.to_string_lossy()
+            .eq_ignore_ascii_case(&expected.to_string_lossy())
+    })
+}
+
+/// Download `installer` into `dir` and check it against the release's
+/// checksum list.
+///
+/// # Returns
+///
+/// The installer's path.
+///
+/// # Errors
+///
+/// Returns [`UpdateError::BadData`] if the checksum list does not name it or
+/// it does not match, [`UpdateError::Download`] if a download fails.
+pub fn download_installer(
+    installer: &Installer,
+    fetch: &impl Fetch,
+    dir: &Path,
+) -> Result<PathBuf, UpdateError> {
+    let sums = fetch
+        .get(&installer.sums_url, 64 * 1024)
+        .map_err(|e| UpdateError::Download(e.to_string()))?;
+    let expected = tools::listed_hash(&String::from_utf8_lossy(&sums), &installer.name)
+        .ok_or_else(|| {
+            UpdateError::BadData(format!("{SUMS_NAME} does not list {}", installer.name))
+        })?;
+    let path = dir.join(&installer.name);
+    match tools::download_verified(fetch, &installer.url, 256 * 1024 * 1024, &path, &expected) {
+        Ok(()) => Ok(path),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(match e {
+                VerifyError::BadChecksum => {
+                    UpdateError::BadData("the installer does not match its checksum".into())
+                }
+                other => UpdateError::Download(other.to_string()),
+            })
+        }
+    }
 }
 
 /// Why the check could not tell.
@@ -38,6 +133,9 @@ pub enum UpdateError {
     /// GitHub answered with something unexpected.
     #[error("GitHub returned unexpected data: {0}")]
     BadData(String),
+    /// Downloading the installer failed.
+    #[error("cannot download the update: {0}")]
+    Download(String),
 }
 
 /// The fields of GitHub's release JSON that matter here.
@@ -45,6 +143,15 @@ pub enum UpdateError {
 struct GitHubRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+/// One file attached to a release.
+#[derive(Debug, Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
 }
 
 /// Where the latest-release JSON comes from. [`GitHubReleases`] in the app,
@@ -131,9 +238,24 @@ pub fn newer_release(json: &str, current: &Version) -> Result<Option<Release>, U
     let tag = release.tag_name.trim();
     let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
         .map_err(|e| UpdateError::BadData(format!("tag {tag:?}: {e}")))?;
+    let url_of = |name: &str| {
+        release
+            .assets
+            .iter()
+            .find(|asset| asset.name == name)
+            .map(|asset| asset.browser_download_url.clone())
+    };
+    let installer = installer_name(&version).and_then(|name| {
+        Some(Installer {
+            url: url_of(&name)?,
+            sums_url: url_of(SUMS_NAME)?,
+            name,
+        })
+    });
     Ok((version > *current).then_some(Release {
         version,
         page_url: release.html_url,
+        installer,
     }))
 }
 
@@ -167,7 +289,8 @@ mod tests {
             found,
             Some(Release {
                 version: v("0.2.0"),
-                page_url: "https://github.com/o/r/releases/tag/v0.2.0".into()
+                page_url: "https://github.com/o/r/releases/tag/v0.2.0".into(),
+                installer: None,
             })
         );
         // Tags without the "v" work too.
@@ -176,6 +299,95 @@ mod tests {
                 .expect("parses")
                 .is_some()
         );
+    }
+
+    /// A release with an installer and checksum list attached.
+    fn release_with_assets() -> String {
+        r#"{"tag_name":"v2.0.0","html_url":"https://x/r/v2.0.0","assets":[
+            {"name":"perry-2.0.0-setup-windows-x86_64.exe","browser_download_url":"https://x/setup.exe"},
+            {"name":"perry-2.0.0-linux-x86_64.tar.gz","browser_download_url":"https://x/linux.tar.gz"},
+            {"name":"SHA256SUMS.txt","browser_download_url":"https://x/sums"}]}"#
+            .to_owned()
+    }
+
+    #[test]
+    fn the_installer_is_found_where_there_is_one_for_this_system() {
+        let release = newer_release(&release_with_assets(), &v("1.0.0"))
+            .expect("parses")
+            .expect("newer");
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            assert_eq!(
+                release.installer,
+                Some(Installer {
+                    name: "perry-2.0.0-setup-windows-x86_64.exe".into(),
+                    url: "https://x/setup.exe".into(),
+                    sums_url: "https://x/sums".into(),
+                })
+            );
+        } else {
+            assert_eq!(release.installer, None);
+        }
+    }
+
+    /// A release server in memory: URL to body.
+    struct FakeServer(Vec<(&'static str, Vec<u8>)>);
+
+    impl Fetch for FakeServer {
+        fn get_into(
+            &self,
+            url: &str,
+            _limit: u64,
+            sink: &mut dyn std::io::Write,
+        ) -> Result<u64, crate::http::FetchError> {
+            let (_, body) = self
+                .0
+                .iter()
+                .find(|(u, _)| *u == url)
+                .ok_or_else(|| crate::http::FetchError::from(ureq::Error::StatusCode(404)))?;
+            sink.write_all(body)?;
+            Ok(body.len() as u64)
+        }
+    }
+
+    #[test]
+    fn the_installer_is_downloaded_only_if_it_matches_its_checksum() {
+        use sha2::{Digest, Sha256};
+        let installer = Installer {
+            name: "perry-setup.exe".into(),
+            url: "https://x/setup.exe".into(),
+            sums_url: "https://x/sums".into(),
+        };
+        let hash: String = Sha256::digest(b"installer")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let dir = std::env::temp_dir().join(format!("perry-update-{}", std::process::id()));
+        let server = |body: &[u8]| {
+            FakeServer(vec![
+                (
+                    "https://x/sums",
+                    format!("{hash}  perry-setup.exe\n").into_bytes(),
+                ),
+                ("https://x/setup.exe", body.to_vec()),
+            ])
+        };
+
+        let path = download_installer(&installer, &server(b"installer"), &dir).expect("good");
+        assert_eq!(std::fs::read(&path).expect("file"), b"installer");
+
+        let error = download_installer(&installer, &server(b"tampered"), &dir).expect_err("bad");
+        assert!(matches!(error, UpdateError::BadData(_)), "{error}");
+        assert!(!path.exists(), "a refused installer is deleted");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_installed_copy_installs_updates() {
+        let programs = dirs::data_local_dir()
+            .expect("data folder")
+            .join("Programs");
+        assert!(installed_copy(&programs.join("perry").join("perry.exe")));
+        assert!(!installed_copy(Path::new("/downloads/perry/perry.exe")));
     }
 
     #[test]

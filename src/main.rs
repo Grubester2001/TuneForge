@@ -100,6 +100,8 @@ pub enum UserEvent {
     LoadFailed(i32),
     /// The page's process crashed or hung.
     PageFailed(webview::PageFailure),
+    /// The update's installer is downloaded and checked: run it and quit.
+    InstallUpdate(std::path::PathBuf),
     /// "Disable updates" was chosen in the update dialog.
     DisableAutoUpdates,
     /// The ad blocker's filter engine finished loading.
@@ -572,10 +574,26 @@ fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
                 Ok(None) => return eprintln!("[updates] up to date"),
                 Err(e) => return eprintln!("[updates] {e}"),
             };
-            match dialogs::update_available(&release) {
-                dialogs::UpdateChoice::Download => {
-                    if let Err(e) = open::that_detached(&release.page_url) {
-                        eprintln!("[updates] cannot open {}: {e}", release.page_url);
+            let installed = std::env::current_exe().is_ok_and(|exe| updates::installed_copy(&exe));
+            let installer = release.installer.clone().filter(|_| installed);
+            let open_page = || {
+                if let Err(e) = open::that_detached(&release.page_url) {
+                    eprintln!("[updates] cannot open {}: {e}", release.page_url);
+                }
+            };
+            match dialogs::update_available(&release, installer.is_some()) {
+                dialogs::UpdateChoice::Download => open_page(),
+                dialogs::UpdateChoice::Install => {
+                    let Some(installer) = installer else { return };
+                    let fetch = HttpFetch::with_timeout(perry::tools::DOWNLOAD_TIMEOUT);
+                    match updates::download_installer(&installer, &fetch, &std::env::temp_dir()) {
+                        Ok(path) => {
+                            let _ = proxy.send_event(UserEvent::InstallUpdate(path));
+                        }
+                        Err(e) => {
+                            eprintln!("[updates] {e}; opening the release page instead");
+                            open_page();
+                        }
                     }
                 }
                 dialogs::UpdateChoice::Disable => {
@@ -772,6 +790,7 @@ impl App {
                 self.show_download_progress(percent, item);
             }
             UserEvent::DownloadFinished(result) => self.on_download_finished(result),
+            UserEvent::InstallUpdate(installer) => self.install_update(&installer, control_flow),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -1048,6 +1067,21 @@ impl App {
                     tray.set_status(None);
                 }
             }
+        }
+    }
+
+    /// Run the downloaded installer silently and quit, so it can replace
+    /// perry; it starts the new version when done.
+    fn install_update(&mut self, installer: &std::path::Path, control_flow: &mut ControlFlow) {
+        match std::process::Command::new(installer)
+            .args(updates::INSTALLER_ARGS)
+            .spawn()
+        {
+            Ok(_) => {
+                eprintln!("[updates] installing {}", installer.display());
+                self.quit(control_flow);
+            }
+            Err(e) => eprintln!("[updates] cannot run the installer: {e}"),
         }
     }
 

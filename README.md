@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 245 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 248 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -315,7 +315,7 @@ one starts. *About > Open log folder* opens the folder. Debug builds
 |---|---|---|
 | `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
 | `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (see below) |
-| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates** (Download opens the release page). A copy installed with the installer is offered **Install now / Later / Disable updates** instead: perry downloads the release's installer, checks it against the release's `SHA256SUMS.txt`, runs it silently, and quits; the installer starts the new perry. Nothing happens without that click |
 | `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
 The first two are applied on every start of a **release** build, so they keep

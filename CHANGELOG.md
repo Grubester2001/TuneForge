@@ -10,6 +10,10 @@
 
 ### Added
 
+- Updates install from the app: a copy installed with the installer is offered *Install now*,
+  which downloads the release's installer, checks it against `SHA256SUMS.txt` (the same verified,
+  streamed download the tools use, now `tools::download_verified`), runs it silently and quits;
+  the installer starts the new perry. Portable copies and Linux keep *Download*.
 - Whole albums and playlists (*Download > Album or playlist*): every song of the list the current
   song plays from, after a confirmation, into a folder named after it with numbered files;
   unavailable songs are skipped (`-i`), progress shows "song 3 of 25", and cancelling keeps the

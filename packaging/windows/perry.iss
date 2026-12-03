@@ -61,6 +61,8 @@ Type: filesandordirs; Name: "{localappdata}\perry\ffmpeg"
 
 [Run]
 Filename: "{app}\perry.exe"; Description: "{cm:LaunchProgram,perry}"; Flags: nowait postinstall skipifsilent
+; An update started from perry runs silently: start the new perry afterwards.
+Filename: "{app}\perry.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 const
