@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-02
+
+The first stable release. It adds downloads: the current song as Opus or MP3 audio, or as MP4
+or MKV video, with yt-dlp and ffmpeg fetched and kept up to date by perry itself.
+
 ### Added
 
 - Downloads with yt-dlp (`plugins.downloader`, "Downloader (yt-dlp)" in the Plugins menu): a
