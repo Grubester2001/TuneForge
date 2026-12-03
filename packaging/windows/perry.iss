@@ -55,8 +55,9 @@ Name: "{userprograms}\perry"; Filename: "{app}\perry.exe"
 Name: "{userdesktop}\perry"; Filename: "{app}\perry.exe"; Tasks: desktopicon
 
 [UninstallDelete]
-; perry's own copy of yt-dlp (fetched by perry; see src/ytdlp.rs).
+; perry's own yt-dlp and ffmpeg (fetched by perry; see src/tools.rs).
 Type: filesandordirs; Name: "{localappdata}\perry\yt-dlp"
+Type: filesandordirs; Name: "{localappdata}\perry\ffmpeg"
 
 [Run]
 Filename: "{app}\perry.exe"; Description: "{cm:LaunchProgram,perry}"; Flags: nowait postinstall skipifsilent

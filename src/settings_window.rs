@@ -534,10 +534,9 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
         ui.label(
             "\"Best video and audio\" is saved as .mp4, or .mkv when the codecs do not fit in \
-             an MP4. Both, and the audio types above, need ffmpeg; without it, files are saved \
-             as YouTube serves them (often .webm).",
+             an MP4. The conversions use ffmpeg, which perry also fetches on the first \
+             download (about 90 MB) and keeps up to date.",
         );
-        ui.hyperlink_to("Get ffmpeg", "https://ffmpeg.org/download.html");
     }
 
     /// Change the downloader's settings with `edit` and save them, if that

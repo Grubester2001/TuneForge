@@ -17,6 +17,12 @@
   yt-dlp's latest release on the first download, checks it against the published SHA-256
   checksums, keeps it in its data folder and looks for a newer release at most once a day.
   A program set in Settings > Downloads is used instead. The uninstaller removes perry's copy.
+- ffmpeg needs no separate install either: perry fetches yt-dlp's FFmpeg build for the system
+  (Windows: the 92 MB "shared" zip; Linux: the static tar.xz), checks its SHA-256, keeps only
+  its `bin` folder in `perryfmpeg`, passes it to yt-dlp with `--ffmpeg-location`, and checks
+  for a newer build monthly. An installed ffmpeg is the fallback. yt-dlp and ffmpeg share one
+  "managed tool" module (`tools.rs`, formerly `ytdlp.rs`); updates are unpacked into a staging
+  folder and swapped in only when complete.
 - One "download a URL" interface (`http::Fetch`) for covers and yt-dlp.
 - The settings window's file and folder dialogs are shared (`pickers`, `rfd` on Windows, GTK on
   Linux), and its text settings use one helper.

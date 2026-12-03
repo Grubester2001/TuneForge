@@ -4,22 +4,23 @@
 //! JavaScript YouTube client. This port runs
 //! [yt-dlp](https://github.com/yt-dlp/yt-dlp) instead, which is maintained
 //! against YouTube's changes: perry's own copy, fetched and kept up to date
-//! by perry (src/ytdlp.rs), unless a program is set
+//! by perry (src/tools.rs), unless a program is set
 //! (`plugins.downloader.ytDlpPath`). The download folder (`downloadFolder`,
 //! empty: the Downloads folder) and that path are set in the settings window.
 //!
 //! Two qualities ([`Quality`]): the best audio only, saved as `.opus` or
 //! `.mp3` (`plugins.downloader.audioFormat`), or the best video and audio,
 //! saved as `.mp4`, or `.mkv` when the codecs do not fit in an MP4. Those
-//! conversions are done by ffmpeg; without it, yt-dlp saves the best file as
-//! YouTube serves it (often `.webm`), and the result notice says so.
+//! conversions are done by ffmpeg, also a copy perry keeps itself. If that
+//! cannot be had, an installed ffmpeg is used; with none, yt-dlp saves the
+//! best file as YouTube serves it (often `.webm`), and the notice says so.
 //!
 //! [`download`] runs yt-dlp and reports progress through a callback. It
 //! blocks, so main.rs calls it on a background thread.
 
 use crate::config::{AudioFormat, DownloaderConfig};
 use crate::http::HttpFetch;
-use crate::ytdlp::{self, InstallError, ManagedYtDlp};
+use crate::tools::{self, InstallError, ManagedTool, Tool};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -81,8 +82,9 @@ pub enum DownloadError {
 /// What a download reports while it runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// perry is fetching (or updating) its copy of yt-dlp first.
-    FetchingYtDlp,
+    /// perry is fetching (or updating) its copy of this tool first
+    /// (`"yt-dlp"` or `"ffmpeg"`).
+    Fetching(&'static str),
     /// Download progress, 0 to 100.
     Progress(f32),
     /// The finished file.
@@ -95,7 +97,7 @@ pub fn configured_program(cfg: &DownloaderConfig) -> Option<&str> {
 }
 
 /// The yt-dlp to run: the configured one, else perry's own copy (fetched or
-/// updated first if needed, reported as [`Event::FetchingYtDlp`]), else
+/// updated first if needed, reported as [`Event::Fetching`]), else
 /// [`DEFAULT_PROGRAM`] where yt-dlp has no build for this system.
 fn resolve_program(
     cfg: &DownloaderConfig,
@@ -104,15 +106,43 @@ fn resolve_program(
     if let Some(path) = configured_program(cfg) {
         return Ok(PathBuf::from(path));
     }
-    match ManagedYtDlp::for_this_system() {
-        Ok(copy) => Ok(copy.ensure(
-            &HttpFetch::with_timeout(ytdlp::DOWNLOAD_TIMEOUT),
-            SystemTime::now(),
-            || on_event(&Event::FetchingYtDlp),
-        )?),
-        Err(InstallError::Unsupported) => Ok(PathBuf::from(DEFAULT_PROGRAM)),
+    match ensure_tool(Tool::yt_dlp(), "yt-dlp", on_event) {
+        Ok((_, program)) => Ok(program),
+        Err(InstallError::Unsupported(_)) => Ok(PathBuf::from(DEFAULT_PROGRAM)),
         Err(e) => Err(e.into()),
     }
+}
+
+/// ffmpeg for yt-dlp: perry's own copy (fetched or updated first if
+/// needed), else an installed one found next to `yt_dlp` or on the PATH.
+fn resolve_ffmpeg(yt_dlp: &Path, on_event: &mut impl FnMut(&Event)) -> Ffmpeg {
+    match ensure_tool(Tool::ffmpeg(), "ffmpeg", on_event) {
+        Ok((copy, _)) => Ffmpeg::At(copy.dir().to_path_buf()),
+        Err(e) => {
+            eprintln!("[downloader] {e}; looking for an installed ffmpeg");
+            if ffmpeg_available(yt_dlp) {
+                Ffmpeg::Installed
+            } else {
+                Ffmpeg::Missing
+            }
+        }
+    }
+}
+
+/// perry's copy of `tool` (`None`: no build for this system), made ready;
+/// reports [`Event::Fetching`] before a long download.
+fn ensure_tool(
+    tool: Option<Tool>,
+    name: &'static str,
+    on_event: &mut impl FnMut(&Event),
+) -> Result<(ManagedTool, PathBuf), InstallError> {
+    let copy = ManagedTool::in_data_folder(tool.ok_or(InstallError::Unsupported(name))?)?;
+    let program = copy.ensure(
+        &HttpFetch::with_timeout(tools::DOWNLOAD_TIMEOUT),
+        SystemTime::now(),
+        || on_event(&Event::Fetching(name)),
+    )?;
+    Ok((copy, program))
 }
 
 /// The folder downloads go to: the configured one, or the user's Downloads
@@ -125,14 +155,32 @@ pub fn folder(cfg: &DownloaderConfig) -> PathBuf {
 }
 
 /// One download: what to get, and how it can be saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
     /// Audio only, or video and audio.
     pub quality: Quality,
     /// The file type for audio only.
     pub audio_format: AudioFormat,
-    /// ffmpeg is there to convert and join files.
-    pub ffmpeg: bool,
+    /// Where yt-dlp finds ffmpeg, for converting and joining files.
+    pub ffmpeg: Ffmpeg,
+}
+
+/// Where yt-dlp finds ffmpeg.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ffmpeg {
+    /// There is none: no conversions are asked for.
+    Missing,
+    /// An installed one, which yt-dlp finds itself (PATH or next to it).
+    Installed,
+    /// perry's own copy in this folder (`--ffmpeg-location`).
+    At(PathBuf),
+}
+
+impl Ffmpeg {
+    /// Whether conversions can be asked for.
+    pub fn available(&self) -> bool {
+        !matches!(self, Ffmpeg::Missing)
+    }
 }
 
 /// A finished download.
@@ -180,8 +228,9 @@ pub fn video_url(video_id: &str) -> String {
 ///   the two are joined into an `.mp4`, or an `.mkv` when the codecs do not
 ///   fit in an MP4 (`--merge-output-format mp4/mkv`), and a single `.webm`
 ///   file is repackaged as `.mkv` (`--remux-video webm>mkv`).
-/// * Without ffmpeg none of the conversions are asked for (yt-dlp would fail
-///   on them), so the file stays as YouTube serves it.
+/// * perry's own ffmpeg is passed with `--ffmpeg-location`. Without any
+///   ffmpeg none of the conversions are asked for (yt-dlp would fail on
+///   them), so the file stays as YouTube serves it.
 /// * Files are named `Title [video id].ext`, videos `Title [video id]
 ///   (video).ext`: both can come out as `.webm`, and with one name yt-dlp
 ///   would skip the second download as "already downloaded". Only this
@@ -190,8 +239,11 @@ pub fn video_url(video_id: &str) -> String {
 ///   [`parse_line`] understands; `--print` silences everything else.
 /// * `--encoding utf-8`: into a pipe, yt-dlp on Windows otherwise writes in
 ///   the old Windows code page, which drops or garbles characters in titles.
-pub fn arguments(job: Job, folder: &Path, url: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = Vec::with_capacity(28);
+pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::with_capacity(30);
+    if let Ffmpeg::At(dir) = &job.ffmpeg {
+        args.extend(["--ffmpeg-location".into(), dir.as_os_str().to_owned()]);
+    }
     let name = match job.quality {
         Quality::Audio => {
             args.extend([
@@ -200,7 +252,7 @@ pub fn arguments(job: Job, folder: &Path, url: &str) -> Vec<OsString> {
                 "-S".into(),
                 "acodec:opus".into(),
             ]);
-            if job.ffmpeg {
+            if job.ffmpeg.available() {
                 args.extend([
                     "-x".into(),
                     "--audio-format".into(),
@@ -213,7 +265,7 @@ pub fn arguments(job: Job, folder: &Path, url: &str) -> Vec<OsString> {
         }
         Quality::Video => {
             args.extend(["-S".into(), "res,fps,vcodec,acodec,ext:mp4:m4a".into()]);
-            if job.ffmpeg {
+            if job.ffmpeg.available() {
                 args.extend([
                     "--merge-output-format".into(),
                     "mp4/mkv".into(),
@@ -277,19 +329,20 @@ pub fn download(
     let job = Job {
         quality,
         audio_format: cfg.audio_format,
-        ffmpeg: ffmpeg_available(&program),
+        ffmpeg: resolve_ffmpeg(&program, &mut on_event),
     };
-    let args = arguments(job, &folder(cfg), &video_url(video_id));
+    let args = arguments(&job, &folder(cfg), &video_url(video_id));
     let file = run(&program, &args, on_event)?;
     Ok(Saved {
         file,
-        ffmpeg: job.ffmpeg,
+        ffmpeg: job.ffmpeg.available(),
     })
 }
 
-/// The page notice while perry fetches or updates its copy of yt-dlp.
-pub const FETCHING_YT_DLP_MESSAGE: &str =
-    "Getting yt-dlp for downloads (first time or an update; this takes a moment)...";
+/// The page notice while perry fetches or updates its copy of `tool`.
+pub fn fetching_message(tool: &str) -> String {
+    format!("Getting {tool} for downloads (first time or an update; this takes a moment)...")
+}
 
 /// The page notice while `title` downloads (`percent` done).
 pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
@@ -399,11 +452,20 @@ mod tests {
 
     /// The arguments for a job, as text.
     fn args_for(quality: Quality, audio_format: AudioFormat, ffmpeg: bool) -> Vec<String> {
-        let job = Job {
+        let ffmpeg = if ffmpeg {
+            Ffmpeg::Installed
+        } else {
+            Ffmpeg::Missing
+        };
+        job_args(&Job {
             quality,
             audio_format,
             ffmpeg,
-        };
+        })
+    }
+
+    /// The arguments for `job`, as text.
+    fn job_args(job: &Job) -> Vec<String> {
         arguments(job, Path::new("/music"), "https://x/watch?v=abc")
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -445,6 +507,19 @@ mod tests {
         assert!(has(&plain, "-S", "res,fps,vcodec,acodec,ext:mp4:m4a"));
         assert!(!plain.contains(&"--merge-output-format".to_owned()));
         assert!(!plain.contains(&"--remux-video".to_owned()));
+    }
+
+    #[test]
+    fn perrys_own_ffmpeg_is_passed_to_yt_dlp() {
+        let own = job_args(&Job {
+            quality: Quality::Video,
+            audio_format: AudioFormat::Opus,
+            ffmpeg: Ffmpeg::At(PathBuf::from("/data/perry/ffmpeg")),
+        });
+        assert!(has(&own, "--ffmpeg-location", "/data/perry/ffmpeg"));
+        assert!(has(&own, "--merge-output-format", "mp4/mkv"));
+        let installed = args_for(Quality::Video, AudioFormat::Opus, true);
+        assert!(!installed.contains(&"--ffmpeg-location".to_owned()));
     }
 
     #[test]

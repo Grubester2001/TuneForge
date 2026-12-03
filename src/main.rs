@@ -114,8 +114,9 @@ pub enum UserEvent {
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
     },
-    /// A download is first fetching or updating perry's copy of yt-dlp.
-    FetchingYtDlp,
+    /// A download is first fetching or updating perry's copy of a tool
+    /// (yt-dlp or ffmpeg).
+    FetchingTool(&'static str),
     /// A download moved on (percent done; see [`App::start_download`]).
     DownloadProgress(f32),
     /// The download finished: the saved file, or why it failed.
@@ -720,8 +721,8 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
-            UserEvent::FetchingYtDlp => {
-                self.show_notice(downloader::FETCHING_YT_DLP_MESSAGE, true);
+            UserEvent::FetchingTool(tool) => {
+                self.show_notice(&downloader::fetching_message(tool), true);
             }
             UserEvent::DownloadProgress(percent) => {
                 if let Some((title, quality)) = &self.download {
@@ -842,8 +843,8 @@ impl App {
                 // notice is not redrawn for every progress line.
                 let mut shown = None;
                 let result = downloader::download(&cfg, quality, &video_id, |event| match event {
-                    downloader::Event::FetchingYtDlp => {
-                        let _ = proxy.send_event(UserEvent::FetchingYtDlp);
+                    downloader::Event::Fetching(tool) => {
+                        let _ = proxy.send_event(UserEvent::FetchingTool(tool));
                     }
                     downloader::Event::Progress(percent) => {
                         let whole = percent.round();

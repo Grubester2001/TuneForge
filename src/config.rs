@@ -531,7 +531,7 @@ pub struct DownloaderConfig {
     pub enabled: bool,
     /// Where downloads go; empty: the user's Downloads folder.
     pub download_folder: String,
-    /// The yt-dlp program; empty: perry's own copy (src/ytdlp.rs).
+    /// The yt-dlp program; empty: perry's own copy (src/tools.rs).
     pub yt_dlp_path: String,
     /// The file type of "best audio only" downloads.
     pub audio_format: AudioFormat,
