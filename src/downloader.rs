@@ -106,16 +106,26 @@ pub fn video_url(video_id: &str) -> String {
 ///   there is none. Video: no `-f`, so yt-dlp's own default applies (best
 ///   video plus best audio when ffmpeg can merge them, else the best file
 ///   that has both).
-/// * Files are named `Title [video id].ext`, and only this song is
-///   downloaded, never the playlist the address belongs to.
+/// * Files are named `Title [video id].ext`, videos `Title [video id]
+///   (video).ext`: both can come out as `.webm`, and with one name yt-dlp
+///   would skip the second download as "already downloaded". Only this
+///   song is downloaded, never the playlist the address belongs to.
 /// * `--progress-template` and `--print` make yt-dlp print lines
 ///   [`parse_line`] understands; `--print` silences everything else.
+/// * `--encoding utf-8`: into a pipe, yt-dlp on Windows otherwise writes in
+///   the old Windows code page, which drops or garbles characters in titles.
 pub fn arguments(quality: Quality, folder: &Path, url: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = Vec::with_capacity(16);
-    if quality == Quality::Audio {
-        args.extend(["-f".into(), "ba/b".into()]);
-    }
+    let mut args: Vec<OsString> = Vec::with_capacity(18);
+    let name = match quality {
+        Quality::Audio => {
+            args.extend(["-f".into(), "ba/b".into()]);
+            "%(title)s [%(id)s].%(ext)s"
+        }
+        Quality::Video => "%(title)s [%(id)s] (video).%(ext)s",
+    };
     args.extend([
+        "--encoding".into(),
+        "utf-8".into(),
         "--no-playlist".into(),
         "--newline".into(),
         "--progress".into(),
@@ -126,7 +136,7 @@ pub fn arguments(quality: Quality, folder: &Path, url: &str) -> Vec<OsString> {
         "-P".into(),
         folder.as_os_str().to_owned(),
         "-o".into(),
-        "%(title)s [%(id)s].%(ext)s".into(),
+        name.into(),
         url.into(),
     ]);
     args
@@ -241,8 +251,10 @@ fn run(
 
     let mut done = None;
     if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines() {
-            if let Some(event) = parse_line(&line?) {
+        // Lines are read as bytes and decoded leniently: a stray byte that is
+        // not UTF-8 must not end the download.
+        for line in BufReader::new(stdout).split(b'\n') {
+            if let Some(event) = parse_line(&String::from_utf8_lossy(&line?)) {
                 on_event(&event);
                 if let Event::Done(path) = event {
                     done = Some(path);
@@ -275,9 +287,17 @@ mod tests {
         assert_eq!(&audio[..2], ["-f", "ba/b"]);
         let video = arguments(Quality::Video, folder, "https://x/watch?v=abc");
         assert!(!video.iter().any(|a| a == "-f"));
+        // Different names, so one never stands in for the other.
+        let name = |args: &[OsString]| {
+            let o = args.iter().position(|a| a == "-o").expect("-o");
+            args[o + 1].clone()
+        };
+        assert_eq!(name(&audio), "%(title)s [%(id)s].%(ext)s");
+        assert_eq!(name(&video), "%(title)s [%(id)s] (video).%(ext)s");
         for args in [&audio, &video] {
             let joined: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
             assert!(joined.contains(&"--no-playlist"));
+            assert!(joined.windows(2).any(|w| w == ["--encoding", "utf-8"]));
             let p = joined.iter().position(|a| *a == "-P").expect("-P");
             assert_eq!(joined[p + 1], "/music");
             assert_eq!(*joined.last().expect("url"), "https://x/watch?v=abc");

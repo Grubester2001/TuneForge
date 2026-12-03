@@ -570,8 +570,8 @@ restart), a **Download** menu downloads the song that is playing:
 perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp), which you install
 yourself (perry does not bundle it), in the background and shows its progress
 and the result in a small notice in the page. Files are named
-`Title [video id].ext`; only the song is downloaded, never the playlist it was
-played from. One download runs at a time.
+`Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
+downloaded, never the playlist it was played from. One download runs at a time.
 
 | Setting (`plugins.downloader.`) | Default | Meaning |
 |---|---|---|
