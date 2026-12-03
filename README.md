@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 224 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 226 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -561,12 +561,21 @@ filters, then to the speakers, and the visualizer reads a copy.
 With *Downloader (yt-dlp)* switched on (Plugins menu or settings window, then a
 restart), a **Download** menu downloads the song that is playing:
 
-* **Best audio only**: the best audio stream (`yt-dlp -f ba/b`), usually an
-  `.m4a` or `.webm` file;
-* **Best video and audio**: yt-dlp's default, best video plus best audio. They
-  are joined into one file if [ffmpeg](https://ffmpeg.org) is installed;
-  without it, yt-dlp saves the best file that already has both;
+* **Best audio only**: the best audio stream, preferring Opus, YouTube's best
+  audio codec (`-f ba/b -S acodec:opus`). It is saved as **`.opus`** (only the
+  container changes, nothing is re-encoded) or, with `audioFormat: "mp3"`, as
+  **`.mp3`** (re-encoded at the best variable bit rate, `--audio-quality 0`);
+* **Best video and audio**: sorted by resolution, frame rate, video codec,
+  audio codec, then MP4/M4A as the tie-breaker
+  (`-S res,fps,vcodec,acodec,ext:mp4:m4a`), and saved as **`.mp4`**, or
+  **`.mkv`** when the codecs do not fit in an MP4 (`--merge-output-format
+  mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
+  are usually AV1 or VP9 with Opus, which gives an `.mkv`;
 * **Open download folder**.
+
+The conversions need [ffmpeg](https://ffmpeg.org) (on the PATH or next to
+yt-dlp). Without it, files are saved as YouTube serves them (often `.webm`)
+and the result notice says so.
 
 perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background and
 shows its progress and the result in a small notice in the page. **There is
@@ -586,8 +595,9 @@ downloaded, never the playlist it was played from. One download runs at a time.
 | `enabled` | `false` | show the Download menu |
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
 | `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
+| `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |
 
-Both paths are set on the settings window's **Downloads** page (with *Choose
+All three are set on the settings window's **Downloads** page (with *Choose
 folder...* and *Choose program...*) and apply to the next download without a
 restart. Downloading may go against YouTube's terms of service; it is up to you.
 

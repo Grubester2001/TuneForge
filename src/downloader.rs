@@ -8,14 +8,16 @@
 //! (`plugins.downloader.ytDlpPath`). The download folder (`downloadFolder`,
 //! empty: the Downloads folder) and that path are set in the settings window.
 //!
-//! Two qualities ([`Quality`]): the best audio only, or the best video and
-//! audio. For the latter, yt-dlp merges the two streams with ffmpeg if it is
-//! installed, and otherwise picks the best file that already has both.
+//! Two qualities ([`Quality`]): the best audio only, saved as `.opus` or
+//! `.mp3` (`plugins.downloader.audioFormat`), or the best video and audio,
+//! saved as `.mp4`, or `.mkv` when the codecs do not fit in an MP4. Those
+//! conversions are done by ffmpeg; without it, yt-dlp saves the best file as
+//! YouTube serves it (often `.webm`), and the result notice says so.
 //!
 //! [`download`] runs yt-dlp and reports progress through a callback. It
 //! blocks, so main.rs calls it on a background thread.
 
-use crate::config::DownloaderConfig;
+use crate::config::{AudioFormat, DownloaderConfig};
 use crate::http::HttpFetch;
 use crate::ytdlp::{self, InstallError, ManagedYtDlp};
 use std::ffi::OsString;
@@ -122,17 +124,64 @@ pub fn folder(cfg: &DownloaderConfig) -> PathBuf {
     }
 }
 
+/// One download: what to get, and how it can be saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Job {
+    /// Audio only, or video and audio.
+    pub quality: Quality,
+    /// The file type for audio only.
+    pub audio_format: AudioFormat,
+    /// ffmpeg is there to convert and join files.
+    pub ffmpeg: bool,
+}
+
+/// A finished download.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The file, as yt-dlp reported it.
+    pub file: PathBuf,
+    /// ffmpeg was found, so the preferred file types were used.
+    pub ffmpeg: bool,
+}
+
+/// Whether ffmpeg can be found: next to yt-dlp (where yt-dlp looks first)
+/// or on the PATH.
+pub fn ffmpeg_available(yt_dlp: &Path) -> bool {
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let beside = yt_dlp.parent().map(Path::to_path_buf);
+    let on_path = std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
+        .unwrap_or_default();
+    beside
+        .into_iter()
+        .chain(on_path)
+        .any(|dir| dir.join(name).is_file())
+}
+
 /// The page address yt-dlp gets for a video.
 pub fn video_url(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
 
-/// yt-dlp's arguments for downloading `url` into `folder`.
+/// yt-dlp's arguments for `job`, downloading `url` into `folder`.
 ///
-/// * Audio: `-f ba/b`, the best audio-only stream, or the best file if
-///   there is none. Video: no `-f`, so yt-dlp's own default applies (best
-///   video plus best audio when ffmpeg can merge them, else the best file
-///   that has both).
+/// * Audio: `-f ba/b`, the best audio-only stream (or the best file if there
+///   is none), sorted to prefer Opus (`-S acodec:opus`), YouTube's best audio
+///   codec. With ffmpeg, `-x --audio-format` saves it as `.opus` (only the
+///   container changes) or `.mp3` (re-encoded at `--audio-quality 0`, the
+///   best variable bit rate).
+/// * Video: yt-dlp's default format (best video plus best audio), sorted by
+///   resolution, frame rate, video codec, audio codec, and then MP4/M4A as
+///   the tie-breaker (`-S res,fps,vcodec,acodec,ext:mp4:m4a`). With ffmpeg,
+///   the two are joined into an `.mp4`, or an `.mkv` when the codecs do not
+///   fit in an MP4 (`--merge-output-format mp4/mkv`), and a single `.webm`
+///   file is repackaged as `.mkv` (`--remux-video webm>mkv`).
+/// * Without ffmpeg none of the conversions are asked for (yt-dlp would fail
+///   on them), so the file stays as YouTube serves it.
 /// * Files are named `Title [video id].ext`, videos `Title [video id]
 ///   (video).ext`: both can come out as `.webm`, and with one name yt-dlp
 ///   would skip the second download as "already downloaded". Only this
@@ -141,14 +190,39 @@ pub fn video_url(video_id: &str) -> String {
 ///   [`parse_line`] understands; `--print` silences everything else.
 /// * `--encoding utf-8`: into a pipe, yt-dlp on Windows otherwise writes in
 ///   the old Windows code page, which drops or garbles characters in titles.
-pub fn arguments(quality: Quality, folder: &Path, url: &str) -> Vec<OsString> {
-    let mut args: Vec<OsString> = Vec::with_capacity(18);
-    let name = match quality {
+pub fn arguments(job: Job, folder: &Path, url: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::with_capacity(28);
+    let name = match job.quality {
         Quality::Audio => {
-            args.extend(["-f".into(), "ba/b".into()]);
+            args.extend([
+                "-f".into(),
+                "ba/b".into(),
+                "-S".into(),
+                "acodec:opus".into(),
+            ]);
+            if job.ffmpeg {
+                args.extend([
+                    "-x".into(),
+                    "--audio-format".into(),
+                    job.audio_format.extension().into(),
+                    "--audio-quality".into(),
+                    "0".into(),
+                ]);
+            }
             "%(title)s [%(id)s].%(ext)s"
         }
-        Quality::Video => "%(title)s [%(id)s] (video).%(ext)s",
+        Quality::Video => {
+            args.extend(["-S".into(), "res,fps,vcodec,acodec,ext:mp4:m4a".into()]);
+            if job.ffmpeg {
+                args.extend([
+                    "--merge-output-format".into(),
+                    "mp4/mkv".into(),
+                    "--remux-video".into(),
+                    "webm>mkv".into(),
+                ]);
+            }
+            "%(title)s [%(id)s] (video).%(ext)s"
+        }
     };
     args.extend([
         "--encoding".into(),
@@ -185,7 +259,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
 ///
 /// # Returns
 ///
-/// The downloaded file (as yt-dlp reported it).
+/// The downloaded file (as yt-dlp reported it), and whether ffmpeg was used.
 ///
 /// # Errors
 ///
@@ -198,14 +272,19 @@ pub fn download(
     quality: Quality,
     video_id: &str,
     mut on_event: impl FnMut(&Event),
-) -> Result<PathBuf, DownloadError> {
+) -> Result<Saved, DownloadError> {
     let program = resolve_program(cfg, &mut on_event)?;
-    let folder = folder(cfg);
-    run(
-        &program,
-        &arguments(quality, &folder, &video_url(video_id)),
-        on_event,
-    )
+    let job = Job {
+        quality,
+        audio_format: cfg.audio_format,
+        ffmpeg: ffmpeg_available(&program),
+    };
+    let args = arguments(job, &folder(cfg), &video_url(video_id));
+    let file = run(&program, &args, on_event)?;
+    Ok(Saved {
+        file,
+        ffmpeg: job.ffmpeg,
+    })
 }
 
 /// The page notice while perry fetches or updates its copy of yt-dlp.
@@ -221,14 +300,19 @@ pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
 }
 
 /// The page notice when a download has finished.
-pub fn result_message(title: &str, result: &Result<PathBuf, DownloadError>) -> String {
+pub fn result_message(title: &str, result: &Result<Saved, DownloadError>) -> String {
     match result {
-        Ok(file) => format!(
-            "Saved \"{title}\" as {}",
+        Ok(Saved { file, ffmpeg }) => format!(
+            "Saved \"{title}\" as {}{}",
             file.file_name().map_or_else(
                 || file.display().to_string(),
                 |name| name.to_string_lossy().into_owned()
-            )
+            ),
+            if *ffmpeg {
+                ""
+            } else {
+                " (install ffmpeg to get .opus/.mp3 and .mp4/.mkv files)"
+            }
         ),
         Err(e) => format!("Could not download \"{title}\": {e}"),
     }
@@ -313,27 +397,71 @@ fn run(
 mod tests {
     use super::*;
 
-    #[test]
-    fn audio_asks_for_the_best_audio_and_video_uses_the_default() {
-        let folder = Path::new("/music");
-        let audio = arguments(Quality::Audio, folder, "https://x/watch?v=abc");
-        assert_eq!(&audio[..2], ["-f", "ba/b"]);
-        let video = arguments(Quality::Video, folder, "https://x/watch?v=abc");
-        assert!(!video.iter().any(|a| a == "-f"));
-        // Different names, so one never stands in for the other.
-        let name = |args: &[OsString]| {
-            let o = args.iter().position(|a| a == "-o").expect("-o");
-            args[o + 1].clone()
+    /// The arguments for a job, as text.
+    fn args_for(quality: Quality, audio_format: AudioFormat, ffmpeg: bool) -> Vec<String> {
+        let job = Job {
+            quality,
+            audio_format,
+            ffmpeg,
         };
-        assert_eq!(name(&audio), "%(title)s [%(id)s].%(ext)s");
-        assert_eq!(name(&video), "%(title)s [%(id)s] (video).%(ext)s");
+        arguments(job, Path::new("/music"), "https://x/watch?v=abc")
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Whether `args` has `option` followed by `value`.
+    fn has(args: &[String], option: &str, value: &str) -> bool {
+        args.windows(2).any(|w| w[0] == option && w[1] == value)
+    }
+
+    #[test]
+    fn audio_prefers_opus_and_is_saved_as_the_chosen_type() {
+        let opus = args_for(Quality::Audio, AudioFormat::Opus, true);
+        assert!(has(&opus, "-f", "ba/b") && has(&opus, "-S", "acodec:opus"));
+        assert!(opus.contains(&"-x".to_owned()));
+        assert!(has(&opus, "--audio-format", "opus"));
+        assert!(has(&opus, "--audio-quality", "0"));
+        let mp3 = args_for(Quality::Audio, AudioFormat::Mp3, true);
+        assert!(has(&mp3, "--audio-format", "mp3"));
+
+        // Without ffmpeg: the best audio as served, no conversion.
+        let plain = args_for(Quality::Audio, AudioFormat::Mp3, false);
+        assert!(has(&plain, "-S", "acodec:opus"));
+        assert!(!plain.contains(&"-x".to_owned()));
+        assert!(!plain.contains(&"--audio-format".to_owned()));
+    }
+
+    #[test]
+    fn video_sorts_by_quality_then_codec_and_prefers_mp4_then_mkv() {
+        let video = args_for(Quality::Video, AudioFormat::Opus, true);
+        assert!(!video.contains(&"-f".to_owned()));
+        assert!(has(&video, "-S", "res,fps,vcodec,acodec,ext:mp4:m4a"));
+        assert!(has(&video, "--merge-output-format", "mp4/mkv"));
+        assert!(has(&video, "--remux-video", "webm>mkv"));
+        assert!(!video.contains(&"-x".to_owned()));
+
+        let plain = args_for(Quality::Video, AudioFormat::Opus, false);
+        assert!(has(&plain, "-S", "res,fps,vcodec,acodec,ext:mp4:m4a"));
+        assert!(!plain.contains(&"--merge-output-format".to_owned()));
+        assert!(!plain.contains(&"--remux-video".to_owned()));
+    }
+
+    #[test]
+    fn common_arguments_and_file_names() {
+        let audio = args_for(Quality::Audio, AudioFormat::Opus, true);
+        let video = args_for(Quality::Video, AudioFormat::Opus, true);
+        // Different names, so one never stands in for the other.
+        assert!(has(&audio, "-o", "%(title)s [%(id)s].%(ext)s"));
+        assert!(has(&video, "-o", "%(title)s [%(id)s] (video).%(ext)s"));
         for args in [&audio, &video] {
-            let joined: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
-            assert!(joined.contains(&"--no-playlist"));
-            assert!(joined.windows(2).any(|w| w == ["--encoding", "utf-8"]));
-            let p = joined.iter().position(|a| *a == "-P").expect("-P");
-            assert_eq!(joined[p + 1], "/music");
-            assert_eq!(*joined.last().expect("url"), "https://x/watch?v=abc");
+            assert!(args.contains(&"--no-playlist".to_owned()));
+            assert!(has(args, "--encoding", "utf-8"));
+            assert!(has(args, "-P", "/music"));
+            assert_eq!(
+                args.last().map(String::as_str),
+                Some("https://x/watch?v=abc")
+            );
         }
     }
 
@@ -379,10 +507,19 @@ mod tests {
             progress_message("Song", Quality::Audio, 45.6),
             "Downloading \"Song\" (best audio only): 46%"
         );
-        let saved = Ok(PathBuf::from("/music/Song [abc].m4a"));
+        let saved = |ffmpeg| {
+            Ok(Saved {
+                file: PathBuf::from("/music/Song [abc].opus"),
+                ffmpeg,
+            })
+        };
         assert_eq!(
-            result_message("Song", &saved),
-            "Saved \"Song\" as Song [abc].m4a"
+            result_message("Song", &saved(true)),
+            "Saved \"Song\" as Song [abc].opus"
+        );
+        assert!(
+            result_message("Song", &saved(false))
+                .ends_with("(install ffmpeg to get .opus/.mp3 and .mp4/.mkv files)")
         );
         let failed = Err(DownloadError::Failed("ERROR: Video unavailable".into()));
         assert_eq!(

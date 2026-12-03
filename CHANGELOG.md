@@ -8,6 +8,11 @@
   Download menu saves the current song as the best audio only or the best video and audio, with
   progress and the result shown in a notice in the page. The download folder and the yt-dlp
   program are set on the settings window's new Downloads page and need no restart.
+- Download formats: audio is saved as `.opus` (no re-encoding) or `.mp3` (`audioFormat`, chosen
+  on the Downloads page), and video as `.mp4`, or `.mkv` when the codecs do not fit, instead of
+  `.webm`. yt-dlp sorts formats by resolution, frame rate, video and audio codec, preferring
+  Opus audio and MP4/M4A as the tie-breaker. Without ffmpeg the files are saved as served, and
+  the notice says so.
 - yt-dlp needs no separate install: perry fetches the official build for the system from
   yt-dlp's latest release on the first download, checks it against the published SHA-256
   checksums, keeps it in its data folder and looks for a newer release at most once a day.

@@ -119,7 +119,7 @@ pub enum UserEvent {
     /// A download moved on (percent done; see [`App::start_download`]).
     DownloadProgress(f32),
     /// The download finished: the saved file, or why it failed.
-    DownloadFinished(Result<std::path::PathBuf, DownloadError>),
+    DownloadFinished(Result<downloader::Saved, DownloadError>),
     /// A song's cover was read from the cache or downloaded (see
     /// [`App::start_cover_fetch`]).
     CoverReady {
@@ -732,7 +732,7 @@ impl App {
             UserEvent::DownloadFinished(result) => {
                 if let Some((title, _)) = self.download.take() {
                     match &result {
-                        Ok(file) => eprintln!("[downloader] saved {}", file.display()),
+                        Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
                         Err(e) => eprintln!("[downloader] {e}"),
                     }
                     self.show_notice(&downloader::result_message(&title, &result), false);

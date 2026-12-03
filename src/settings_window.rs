@@ -22,7 +22,7 @@
 //! tests (with `egui_kittest`, which clicks through the UI headlessly) use a
 //! fake instead of the real config.json.
 
-use crate::config::{Config, DownloaderConfig};
+use crate::config::{AudioFormat, Config, DownloaderConfig};
 use crate::instance::{self, Lock};
 use crate::pickers;
 use crate::settings::{self, MenuAction, PLUGINS, TrayMode};
@@ -493,13 +493,13 @@ impl<H: SettingsHost> SettingsApp<H> {
             &mut self.download_folder,
         );
         if let Some(folder) = edited {
-            self.set_downloader(|d| &mut d.download_folder, folder);
+            self.edit_downloader(|d| d.download_folder.clone_from(&folder));
         }
         if ui.button("Choose folder...").clicked()
             && let Some(folder) = self.host.pick_folder("Download folder")
         {
             self.download_folder.clone_from(&folder);
-            self.set_downloader(|d| &mut d.download_folder, folder);
+            self.edit_downloader(|d| d.download_folder.clone_from(&folder));
         }
 
         ui.separator();
@@ -509,38 +509,50 @@ impl<H: SettingsHost> SettingsApp<H> {
             &mut self.yt_dlp_path,
         );
         if let Some(program) = edited {
-            self.set_downloader(|d| &mut d.yt_dlp_path, program);
+            self.edit_downloader(|d| d.yt_dlp_path.clone_from(&program));
         }
         let programs: &[&str] = if cfg!(windows) { &["exe"] } else { &[] };
         if ui.button("Choose program...").clicked()
             && let Some(program) = self.host.pick_file("yt-dlp program", "Programs", programs)
         {
             self.yt_dlp_path.clone_from(&program);
-            self.set_downloader(|d| &mut d.yt_dlp_path, program);
+            self.edit_downloader(|d| d.yt_dlp_path.clone_from(&program));
         }
 
-        ui.separator();
         ui.label(
             "Leave the program empty unless you want a yt-dlp of your own: perry gets the \
              official one on the first download and checks for a newer one once a day.",
         );
+
+        ui.separator();
+        ui.label("\"Best audio only\" is saved as");
+        let current = self.cfg.plugin::<DownloaderConfig>(DOWNLOADER).audio_format;
+        for format in AudioFormat::ALL {
+            if ui.radio(current == format, format.label()).clicked() {
+                self.edit_downloader(|d| d.audio_format = format);
+            }
+        }
         ui.label(
-            "\"Best video and audio\" needs ffmpeg to join the two; without it, yt-dlp saves \
-             the best file that already has both.",
+            "\"Best video and audio\" is saved as .mp4, or .mkv when the codecs do not fit in \
+             an MP4. Both, and the audio types above, need ffmpeg; without it, files are saved \
+             as YouTube serves them (often .webm).",
         );
         ui.hyperlink_to("Get ffmpeg", "https://ffmpeg.org/download.html");
     }
 
-    /// Save one of the downloader's text settings, if it changed. `field`
-    /// picks which one (a function returning a mutable reference to it).
-    fn set_downloader(&mut self, field: fn(&mut DownloaderConfig) -> &mut String, value: String) {
-        let mut current: DownloaderConfig = self.cfg.plugin(DOWNLOADER);
-        if *field(&mut current) == value {
+    /// Change the downloader's settings with `edit` and save them, if that
+    /// changes anything. `edit` runs on the settings as just re-read from
+    /// config.json, so other edits made meanwhile are kept.
+    fn edit_downloader(&mut self, edit: impl Fn(&mut DownloaderConfig)) {
+        let mut wanted: DownloaderConfig = self.cfg.plugin(DOWNLOADER);
+        let before = wanted.clone();
+        edit(&mut wanted);
+        if wanted == before {
             return;
         }
         self.change(|cfg| {
             let mut downloader: DownloaderConfig = cfg.plugin(DOWNLOADER);
-            *field(&mut downloader) = value;
+            edit(&mut downloader);
             cfg.set_plugin(DOWNLOADER, &downloader);
         });
     }
@@ -919,9 +931,12 @@ mod tests {
         h.get_by_label("Choose folder...").click();
         h.run();
         assert_eq!(saved_downloader(&h).download_folder, "C:\\picked\\folder");
-        // Both are read when a download starts: no restart needed.
+        h.get_by_label(AudioFormat::Mp3.label()).click();
+        h.run();
+        assert_eq!(saved_downloader(&h).audio_format, AudioFormat::Mp3);
+        // All are read when a download starts: no restart needed.
         assert!(h.query_by_label("Restart perry now").is_none());
-        assert_eq!(h.state().host.writes.get(), 3);
+        assert_eq!(h.state().host.writes.get(), 4);
     }
 
     #[test]
