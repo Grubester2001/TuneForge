@@ -87,6 +87,10 @@ tar = "0.4.46"
 liblzma = "0.4.9"
 # The log file (src/logfile.rs): pointing stderr (fd 2) at a pipe.
 libc = "0.2.191"
+# Reading the page's cookies for downloads with the sign-in (src/webview.rs); the
+# versions wry uses, so nothing extra is built.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+soup3 = "0.5.0"
 
 [target.'cfg(windows)'.dependencies]
 # Dialogs on Windows (replace Electron's dialog.showMessageBox). Linux uses

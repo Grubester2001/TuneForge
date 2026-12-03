@@ -23,6 +23,7 @@ use perry::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
     PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
+use perry::cookies;
 use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
 use perry::downloader::{self, DownloadError, Quality};
@@ -42,6 +43,7 @@ use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
 use perry::youtube_lyrics::{self, HttpYouTube};
 use perry::{instance, logfile, offline, protocol, settings_window, system};
+use secrecy::SecretString;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,6 +53,7 @@ use tao::window::{Fullscreen, Window};
 use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+use webview::CookieResult;
 use wry::{WebContext, WebView};
 
 /// Command-line flag the app passes to itself when restarting (see [`restart`]).
@@ -117,6 +120,16 @@ pub enum UserEvent {
     /// A download is first fetching or updating perry's copy of a tool
     /// (yt-dlp or ffmpeg).
     FetchingTool(&'static str),
+    /// The page's cookies for a download that uses the sign-in (see
+    /// [`App::start_download`]).
+    CookiesReady {
+        /// The video to download.
+        video_id: String,
+        /// In what quality.
+        quality: Quality,
+        /// The cookies, or why they could not be read.
+        cookies: CookieResult,
+    },
     /// A download moved on (percent done; see [`App::start_download`]).
     DownloadProgress(f32),
     /// The download finished: the saved file, or why it failed.
@@ -168,6 +181,10 @@ fn run() -> anyhow::Result<()> {
             );
         }
     }
+
+    // Cookie files of a download that was cut short by a crash or a forced
+    // close (see `perry::cookies`) hold the sign-in: remove them.
+    remove_cookie_leftovers();
 
     // `perry --settings` is the settings window, a process of its own.
     if settings_window {
@@ -740,6 +757,11 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
+            UserEvent::CookiesReady {
+                video_id,
+                quality,
+                cookies,
+            } => self.on_cookies(video_id, quality, cookies),
             UserEvent::FetchingTool(tool) => {
                 self.show_notice(&downloader::fetching_message(tool), true);
             }
@@ -852,39 +874,84 @@ impl App {
             self.show_notice("Nothing to download: play a song first.", false);
             return;
         };
+        self.show_notice(
+            &downloader::progress_message(&song.title, quality, 0.0),
+            true,
+        );
+        self.download = Some((song.title, quality));
+        let video_id = song.video_id;
+        if self
+            .cfg
+            .plugin::<DownloaderConfig>("downloader")
+            .use_sign_in
+        {
+            // The page's cookies are read first (WebView2 answers later, on
+            // this thread); the download starts when they arrive.
+            let proxy = self.proxy.clone();
+            webview::youtube_cookies(&self.webview, move |cookies| {
+                let _ = proxy.send_event(UserEvent::CookiesReady {
+                    video_id,
+                    quality,
+                    cookies,
+                });
+            });
+        } else {
+            self.spawn_download(quality, video_id, None);
+        }
+    }
+
+    /// The page's cookies arrived for a download: pass them on as the
+    /// sign-in, or download without one if there are none.
+    fn on_cookies(&mut self, video_id: String, quality: Quality, cookies: CookieResult) {
+        let sign_in = match cookies {
+            Ok(list) if !list.is_empty() => Some(cookies::netscape(&list)),
+            Ok(_) => {
+                eprintln!("[downloader] not signed in; downloading without an account");
+                None
+            }
+            Err(e) => {
+                eprintln!("[downloader] cannot read the sign-in ({e}); downloading without it");
+                None
+            }
+        };
+        self.spawn_download(quality, video_id, sign_in);
+    }
+
+    /// Run the download on a background thread.
+    fn spawn_download(
+        &mut self,
+        quality: Quality,
+        video_id: String,
+        sign_in: Option<SecretString>,
+    ) {
         let cfg: DownloaderConfig = self.cfg.plugin("downloader");
         let proxy = self.proxy.clone();
-        let video_id = song.video_id.clone();
         let spawned = std::thread::Builder::new()
             .name("download".into())
             .spawn(move || {
                 // Only whole-percent changes are passed on, so the page
                 // notice is not redrawn for every progress line.
                 let mut shown = None;
-                let result = downloader::download(&cfg, quality, &video_id, |event| match event {
-                    downloader::Event::Fetching(tool) => {
-                        let _ = proxy.send_event(UserEvent::FetchingTool(tool));
-                    }
-                    downloader::Event::Progress(percent) => {
-                        let whole = percent.round();
-                        if shown != Some(whole) {
-                            shown = Some(whole);
-                            let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
+                let cookies = sign_in.as_ref();
+                let result =
+                    downloader::download(&cfg, quality, &video_id, cookies, |event| match event {
+                        downloader::Event::Fetching(tool) => {
+                            let _ = proxy.send_event(UserEvent::FetchingTool(tool));
                         }
-                    }
-                    downloader::Event::Done(_) => {}
-                });
+                        downloader::Event::Progress(percent) => {
+                            let whole = percent.round();
+                            if shown != Some(whole) {
+                                shown = Some(whole);
+                                let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
+                            }
+                        }
+                        downloader::Event::Done(_) => {}
+                    });
                 let _ = proxy.send_event(UserEvent::DownloadFinished(result));
             });
-        match spawned {
-            Ok(_) => {
-                self.show_notice(
-                    &downloader::progress_message(&song.title, quality, 0.0),
-                    true,
-                );
-                self.download = Some((song.title, quality));
-            }
-            Err(e) => eprintln!("[downloader] could not start the download: {e}"),
+        if let Err(e) = spawned {
+            eprintln!("[downloader] could not start the download: {e}");
+            self.download = None;
         }
     }
 
@@ -1180,6 +1247,8 @@ impl App {
         self.quitting = true;
         self.announce_stop();
         self.save_now();
+        // A download still running is cut off at exit, before it can clean up.
+        remove_cookie_leftovers();
         *control_flow = ControlFlow::Exit;
     }
 
@@ -1434,6 +1503,17 @@ fn push_lyrics(webview: &WebView, payload: &Value) {
     let js = format!("window.__ytmLyrics?.set({payload});");
     if let Err(e) = webview.evaluate_script(&js) {
         eprintln!("[lyrics] evaluate_script failed: {e}");
+    }
+}
+
+/// Delete cookie files a cut-off download left behind (they hold the
+/// sign-in; see `perry::cookies`).
+fn remove_cookie_leftovers() {
+    if let Some(dir) = cookies::cookie_dir() {
+        let removed = cookies::remove_leftovers(&dir);
+        if removed > 0 {
+            eprintln!("[downloader] removed {removed} leftover sign-in cookie file(s)");
+        }
     }
 }
 

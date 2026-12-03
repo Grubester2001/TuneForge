@@ -19,8 +19,10 @@
 //! blocks, so main.rs calls it on a background thread.
 
 use crate::config::{AudioFormat, DownloaderConfig};
+use crate::cookies::{self, CookieFile};
 use crate::http::HttpFetch;
 use crate::tools::{self, InstallError, ManagedTool, Tool};
+use secrecy::SecretString;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -71,6 +73,9 @@ pub enum DownloadError {
     /// Reading yt-dlp's output failed.
     #[error("lost contact with yt-dlp: {0}")]
     Io(#[from] io::Error),
+    /// The sign-in cookies could not be written for yt-dlp.
+    #[error("cannot pass the sign-in to yt-dlp: {0}")]
+    Cookies(#[source] io::Error),
     /// yt-dlp exited with an error.
     #[error("yt-dlp failed: {0}")]
     Failed(String),
@@ -163,6 +168,9 @@ pub struct Job {
     pub audio_format: AudioFormat,
     /// Where yt-dlp finds ffmpeg, for converting and joining files.
     pub ffmpeg: Ffmpeg,
+    /// A cookies.txt with the signed-in session, if the user opted in
+    /// (see `cookies`).
+    pub cookies: Option<PathBuf>,
 }
 
 /// Where yt-dlp finds ffmpeg.
@@ -270,6 +278,9 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
     if let Ffmpeg::At(dir) = &job.ffmpeg {
         args.extend(["--ffmpeg-location".into(), dir.as_os_str().to_owned()]);
     }
+    if let Some(cookies) = &job.cookies {
+        args.extend(["--cookies".into(), cookies.as_os_str().to_owned()]);
+    }
     let name = match job.quality {
         Quality::Audio => {
             args.extend([
@@ -353,13 +364,25 @@ pub fn download(
     cfg: &DownloaderConfig,
     quality: Quality,
     video_id: &str,
+    cookies: Option<&SecretString>,
     mut on_event: impl FnMut(&Event),
 ) -> Result<Saved, DownloadError> {
     let program = resolve_program(cfg, &mut on_event)?;
+    // Kept until the end of this function: dropping it deletes the file.
+    let cookie_file = match cookies {
+        Some(text) => Some(
+            cookies::cookie_dir()
+                .ok_or_else(|| io::Error::other("no data folder for the cookie file"))
+                .and_then(|dir| CookieFile::write(&dir, text))
+                .map_err(DownloadError::Cookies)?,
+        ),
+        None => None,
+    };
     let job = Job {
         quality,
         audio_format: cfg.audio_format,
         ffmpeg: resolve_ffmpeg(&program, &mut on_event),
+        cookies: cookie_file.as_ref().map(|f| f.path().to_path_buf()),
     };
     let args = arguments(&job, &folder(cfg), &video_url(video_id));
     let file = run(&program, &args, on_event)?;
@@ -491,6 +514,7 @@ mod tests {
             quality,
             audio_format,
             ffmpeg,
+            cookies: None,
         })
     }
 
@@ -564,8 +588,13 @@ mod tests {
             quality: Quality::Video,
             audio_format: AudioFormat::Opus,
             ffmpeg: Ffmpeg::At(PathBuf::from("/data/perry/ffmpeg")),
+            cookies: Some(PathBuf::from("/data/perry/cookies-1.txt")),
         });
         assert!(has(&own, "--ffmpeg-location", "/data/perry/ffmpeg"));
+        assert!(has(&own, "--cookies", "/data/perry/cookies-1.txt"));
+        assert!(
+            !args_for(Quality::Audio, AudioFormat::Opus, true).contains(&"--cookies".to_owned())
+        );
         assert!(has(&own, "--merge-output-format", "mp4/mkv"));
         let installed = args_for(Quality::Video, AudioFormat::Opus, true);
         assert!(!installed.contains(&"--ffmpeg-location".to_owned()));

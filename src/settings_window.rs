@@ -70,6 +70,9 @@ const ADVANCED: [MenuAction; 3] = [
     MenuAction::RestartOnConfigChanges,
 ];
 
+/// The sign-in switch on the Downloads page.
+const SIGN_IN_LABEL: &str = "Download with my YouTube Music sign-in";
+
 /// The downloader plugin's key under `plugins` in config.json.
 const DOWNLOADER: &str = "downloader";
 
@@ -525,6 +528,19 @@ impl<H: SettingsHost> SettingsApp<H> {
         );
 
         ui.separator();
+        let mut sign_in = self.cfg.plugin::<DownloaderConfig>(DOWNLOADER).use_sign_in;
+        if ui.checkbox(&mut sign_in, SIGN_IN_LABEL).changed() {
+            self.edit_downloader(|d| d.use_sign_in = sign_in);
+        }
+        ui.indent("sign-in", |ui| {
+            ui.weak(
+                "Lets age-restricted songs download, and may offer Premium audio. yt-dlp's \
+                 authors warn that YouTube may flag or block accounts used with download \
+                 tools, so only use it with an account you are willing to risk.",
+            );
+        });
+
+        ui.separator();
         ui.label("\"Best audio only\" is saved as");
         let current = self.cfg.plugin::<DownloaderConfig>(DOWNLOADER).audio_format;
         for format in AudioFormat::ALL {
@@ -933,9 +949,13 @@ mod tests {
         h.get_by_label(AudioFormat::Mp3.label()).click();
         h.run();
         assert_eq!(saved_downloader(&h).audio_format, AudioFormat::Mp3);
+        assert!(!saved_downloader(&h).use_sign_in, "off by default");
+        h.get_by_label(SIGN_IN_LABEL).click();
+        h.run();
+        assert!(saved_downloader(&h).use_sign_in);
         // All are read when a download starts: no restart needed.
         assert!(h.query_by_label("Restart perry now").is_none());
-        assert_eq!(h.state().host.writes.get(), 4);
+        assert_eq!(h.state().host.writes.get(), 5);
     }
 
     #[test]

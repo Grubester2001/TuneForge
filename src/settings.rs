@@ -496,10 +496,11 @@ const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
 ];
 /// Plugin settings read when they are used (a download reads its folder
 /// and program when it starts), so a change needs no restart.
-const READ_WHEN_NEEDED_PLUGINS: [&str; 3] = [
+const READ_WHEN_NEEDED_PLUGINS: [&str; 4] = [
     "/plugins/downloader/downloadFolder",
     "/plugins/downloader/ytDlpPath",
     "/plugins/downloader/audioFormat",
+    "/plugins/downloader/useSignIn",
 ];
 
 /// A plugin's settings with defaults filled in (through its typed config);

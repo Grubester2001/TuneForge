@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 234 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 238 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -174,6 +174,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
+| [src/cookies.rs](src/cookies.rs) | (new) | the sign-in for downloads: cookies.txt, kept secret and deleted after use |
 | [src/covers.rs](src/covers.rs) | song-info's downloaded `image` | song covers, cached on disk |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
 | [src/media_session.rs](src/media_session.rs) | (Chromium's media session) | the entry in the OS media controls |
@@ -617,10 +618,22 @@ downloaded, never the playlist it was played from. One download runs at a time.
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
 | `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
 | `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |
+| `useSignIn` | `false` | download with the YouTube Music account signed in to perry (see below) |
 
-All three are set on the settings window's **Downloads** page (with *Choose
+All four are set on the settings window's **Downloads** page (with *Choose
 folder...* and *Choose program...*) and apply to the next download without a
 restart. Downloading may go against YouTube's terms of service; it is up to you.
+
+**Downloading with your sign-in** (`useSignIn`, off by default): age-restricted
+songs only download for a signed-in account, and Premium audio may only be
+offered to one. With the switch on, perry reads the page's cookies for
+`music.youtube.com` at the moment of the download, writes them in the
+cookies.txt format to a file in its data folder (readable only by you), passes
+it to yt-dlp with `--cookies`, and deletes it when yt-dlp finishes. Cookie files
+of a download cut short by a crash or a forced close are deleted when perry
+starts or quits. Cookie values are never logged. yt-dlp's authors warn that
+YouTube may flag or block accounts used with download tools, so only switch it
+on for an account you are willing to risk.
 
 ### The API (`plugins.api-server`)
 

@@ -10,6 +10,12 @@
 
 ### Added
 
+- Downloads can use the YouTube Music sign-in (`useSignIn`, off by default, with a warning on the
+  Downloads page that YouTube may flag accounts used with download tools), so age-restricted songs
+  download. The page's cookies for music.youtube.com (WebView2 or WebKitGTK cookie manager) are
+  written as cookies.txt to a file only the user can read, passed to yt-dlp with `--cookies` and
+  deleted afterwards; leftovers of a crash are removed at start and quit; values are secrets
+  (`secrecy`) and never logged.
 - Downloads carry the song's details: title, artist, album, genre and date, and the cover as a
   JPEG, cropped square for audio files (`--embed-metadata --embed-thumbnail`; the video's
   description is left out).

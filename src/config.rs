@@ -535,6 +535,9 @@ pub struct DownloaderConfig {
     pub yt_dlp_path: String,
     /// The file type of "best audio only" downloads.
     pub audio_format: AudioFormat,
+    /// Download with the YouTube Music account signed in to perry (see
+    /// `cookies`). Off by default: YouTube may flag accounts used this way.
+    pub use_sign_in: bool,
     /// Other keys, preserved but unused.
     #[serde(flatten)]
     pub extra: Map<String, Value>,

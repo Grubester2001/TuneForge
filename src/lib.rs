@@ -55,6 +55,7 @@ pub mod api_server;
 pub mod blocklist;
 pub mod bridge;
 pub mod config;
+pub mod cookies;
 pub mod covers;
 pub mod discord;
 pub mod downloader;
