@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 219 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 224 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -191,6 +191,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 | [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
 | [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
+| [src/ytdlp.rs](src/ytdlp.rs) | (new) | perry's own copy of yt-dlp: fetched, checked, kept up to date |
 | [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
@@ -567,9 +568,16 @@ restart), a **Download** menu downloads the song that is playing:
   without it, yt-dlp saves the best file that already has both;
 * **Open download folder**.
 
-perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp), which you install
-yourself (perry does not bundle it), in the background and shows its progress
-and the result in a small notice in the page. Files are named
+perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background and
+shows its progress and the result in a small notice in the page. **There is
+nothing to install:** on the first download perry fetches the official yt-dlp
+for your system from yt-dlp's latest GitHub release, checks it against the
+release's published SHA-256 checksums, and keeps it in
+`%LOCALAPPDATA%\perry\yt-dlp` (Linux: `~/.local/share/perry/yt-dlp`). At most
+once a day, before a download, it checks for a newer release and replaces its
+copy; YouTube changes often and an old yt-dlp soon stops working, which is why
+the copy is not built into perry itself. Without a network the existing copy is
+used. Files are named
 `Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
 downloaded, never the playlist it was played from. One download runs at a time.
 
@@ -577,7 +585,7 @@ downloaded, never the playlist it was played from. One download runs at a time.
 |---|---|---|
 | `enabled` | `false` | show the Download menu |
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
-| `ytDlpPath` | `""` | the yt-dlp program; empty: `yt-dlp` found on the PATH |
+| `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
 
 Both paths are set on the settings window's **Downloads** page (with *Choose
 folder...* and *Choose program...*) and apply to the next download without a

@@ -8,6 +8,11 @@
   Download menu saves the current song as the best audio only or the best video and audio, with
   progress and the result shown in a notice in the page. The download folder and the yt-dlp
   program are set on the settings window's new Downloads page and need no restart.
+- yt-dlp needs no separate install: perry fetches the official build for the system from
+  yt-dlp's latest release on the first download, checks it against the published SHA-256
+  checksums, keeps it in its data folder and looks for a newer release at most once a day.
+  A program set in Settings > Downloads is used instead. The uninstaller removes perry's copy.
+- One "download a URL" interface (`http::Fetch`) for covers and yt-dlp.
 - The settings window's file and folder dialogs are shared (`pickers`, `rfd` on Windows, GTK on
   Linux), and its text settings use one helper.
 

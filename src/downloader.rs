@@ -1,12 +1,12 @@
 //! Downloading the current song with yt-dlp ("downloader" plugin).
 //!
 //! ORIGIN: pear-desktop's "downloader" plugin, which downloads through a
-//! JavaScript YouTube client. This port runs the user's own
-//! [yt-dlp](https://github.com/yt-dlp/yt-dlp) program instead: it is
-//! maintained against YouTube's changes, and perry does not bundle it. Its
-//! path (`plugins.downloader.ytDlpPath`, empty: `yt-dlp` on the PATH) and
-//! the download folder (`downloadFolder`, empty: the Downloads folder) are
-//! set in the settings window.
+//! JavaScript YouTube client. This port runs
+//! [yt-dlp](https://github.com/yt-dlp/yt-dlp) instead, which is maintained
+//! against YouTube's changes: perry's own copy, fetched and kept up to date
+//! by perry (src/ytdlp.rs), unless a program is set
+//! (`plugins.downloader.ytDlpPath`). The download folder (`downloadFolder`,
+//! empty: the Downloads folder) and that path are set in the settings window.
 //!
 //! Two qualities ([`Quality`]): the best audio only, or the best video and
 //! audio. For the latter, yt-dlp merges the two streams with ffmpeg if it is
@@ -16,13 +16,17 @@
 //! blocks, so main.rs calls it on a background thread.
 
 use crate::config::DownloaderConfig;
+use crate::http::HttpFetch;
+use crate::ytdlp::{self, InstallError, ManagedYtDlp};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 use thiserror::Error;
 
-/// The program run when no path is set: `yt-dlp` found on the PATH.
+/// The program run on systems yt-dlp publishes no build for, when no path
+/// is set: `yt-dlp` found on the PATH.
 pub const DEFAULT_PROGRAM: &str = "yt-dlp";
 
 /// Prefix of the progress lines perry asks yt-dlp to print.
@@ -67,22 +71,45 @@ pub enum DownloadError {
     /// yt-dlp exited with an error.
     #[error("yt-dlp failed: {0}")]
     Failed(String),
+    /// perry's copy of yt-dlp could not be fetched or updated.
+    #[error("{0}")]
+    Install(#[from] InstallError),
 }
 
-/// One line of yt-dlp's output, as perry understands it.
+/// What a download reports while it runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
+    /// perry is fetching (or updating) its copy of yt-dlp first.
+    FetchingYtDlp,
     /// Download progress, 0 to 100.
     Progress(f32),
     /// The finished file.
     Done(PathBuf),
 }
 
-/// The program to run: the configured path, or [`DEFAULT_PROGRAM`].
-pub fn program(cfg: &DownloaderConfig) -> &str {
-    match cfg.yt_dlp_path.trim() {
-        "" => DEFAULT_PROGRAM,
-        path => path,
+/// The yt-dlp program set in the settings, if any.
+pub fn configured_program(cfg: &DownloaderConfig) -> Option<&str> {
+    Some(cfg.yt_dlp_path.trim()).filter(|path| !path.is_empty())
+}
+
+/// The yt-dlp to run: the configured one, else perry's own copy (fetched or
+/// updated first if needed, reported as [`Event::FetchingYtDlp`]), else
+/// [`DEFAULT_PROGRAM`] where yt-dlp has no build for this system.
+fn resolve_program(
+    cfg: &DownloaderConfig,
+    on_event: &mut impl FnMut(&Event),
+) -> Result<PathBuf, DownloadError> {
+    if let Some(path) = configured_program(cfg) {
+        return Ok(PathBuf::from(path));
+    }
+    match ManagedYtDlp::for_this_system() {
+        Ok(copy) => Ok(copy.ensure(
+            &HttpFetch::with_timeout(ytdlp::DOWNLOAD_TIMEOUT),
+            SystemTime::now(),
+            || on_event(&Event::FetchingYtDlp),
+        )?),
+        Err(InstallError::Unsupported) => Ok(PathBuf::from(DEFAULT_PROGRAM)),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -162,6 +189,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
 ///
 /// # Errors
 ///
+/// * [`DownloadError::Install`] if perry's copy of yt-dlp cannot be fetched.
 /// * [`DownloadError::NotFound`] if yt-dlp cannot be started.
 /// * [`DownloadError::Failed`] with yt-dlp's last error line if it fails.
 /// * [`DownloadError::Io`] if its output cannot be read.
@@ -169,15 +197,20 @@ pub fn download(
     cfg: &DownloaderConfig,
     quality: Quality,
     video_id: &str,
-    on_event: impl FnMut(&Event),
+    mut on_event: impl FnMut(&Event),
 ) -> Result<PathBuf, DownloadError> {
+    let program = resolve_program(cfg, &mut on_event)?;
     let folder = folder(cfg);
     run(
-        program(cfg),
+        &program,
         &arguments(quality, &folder, &video_url(video_id)),
         on_event,
     )
 }
+
+/// The page notice while perry fetches or updates its copy of yt-dlp.
+pub const FETCHING_YT_DLP_MESSAGE: &str =
+    "Getting yt-dlp for downloads (first time or an update; this takes a moment)...";
 
 /// The page notice while `title` downloads (`percent` done).
 pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
@@ -214,7 +247,7 @@ pub fn notice_script(text: &str, sticky: bool) -> String {
 /// Run `program` with `args` and follow its output (see [`download`]).
 /// Separate so tests can run a stand-in program.
 fn run(
-    program: &str,
+    program: &Path,
     args: &[OsString],
     mut on_event: impl FnMut(&Event),
 ) -> Result<PathBuf, DownloadError> {
@@ -233,7 +266,7 @@ fn run(
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = command.spawn().map_err(|source| DownloadError::NotFound {
-        program: program.to_owned(),
+        program: program.display().to_string(),
         source,
     })?;
 
@@ -325,7 +358,7 @@ mod tests {
     #[test]
     fn empty_settings_fall_back_to_defaults() {
         let cfg = DownloaderConfig::default();
-        assert_eq!(program(&cfg), DEFAULT_PROGRAM);
+        assert_eq!(configured_program(&cfg), None);
         assert_eq!(
             folder(&cfg),
             dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
@@ -335,7 +368,7 @@ mod tests {
             download_folder: "D:\\Music".into(),
             ..DownloaderConfig::default()
         };
-        assert_eq!(program(&set), "C:\\Tools\\yt-dlp.exe");
+        assert_eq!(configured_program(&set), Some("C:\\Tools\\yt-dlp.exe"));
         assert_eq!(folder(&set), PathBuf::from("D:\\Music"));
         assert_eq!(video_url("abc"), "https://music.youtube.com/watch?v=abc");
     }
@@ -363,11 +396,11 @@ mod tests {
     }
 
     /// A stand-in for yt-dlp: the system shell printing `script`'s output.
-    fn shell(script: &str) -> (&'static str, Vec<OsString>) {
+    fn shell(script: &str) -> (&'static Path, Vec<OsString>) {
         if cfg!(windows) {
-            ("cmd", vec!["/C".into(), script.into()])
+            (Path::new("cmd"), vec!["/C".into(), script.into()])
         } else {
-            ("sh", vec!["-c".into(), script.into()])
+            (Path::new("sh"), vec!["-c".into(), script.into()])
         }
     }
 
@@ -402,7 +435,7 @@ mod tests {
             "{error}"
         );
 
-        let missing = run("perry-no-such-program", &[], |_| {}).expect_err("missing");
+        let missing = run(Path::new("perry-no-such-program"), &[], |_| {}).expect_err("missing");
         assert!(matches!(missing, DownloadError::NotFound { .. }));
     }
 }

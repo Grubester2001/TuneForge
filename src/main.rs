@@ -23,9 +23,10 @@ use perry::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
     PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
-use perry::covers::{self, Cover, CoverCache, CoverError, HttpDownload};
+use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
 use perry::downloader::{self, DownloadError, Quality};
+use perry::http::HttpFetch;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
 use perry::media_session::{self, MediaAction, MediaSession};
@@ -113,6 +114,8 @@ pub enum UserEvent {
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
     },
+    /// A download is first fetching or updating perry's copy of yt-dlp.
+    FetchingYtDlp,
     /// A download moved on (percent done; see [`App::start_download`]).
     DownloadProgress(f32),
     /// The download finished: the saved file, or why it failed.
@@ -717,6 +720,9 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
+            UserEvent::FetchingYtDlp => {
+                self.show_notice(downloader::FETCHING_YT_DLP_MESSAGE, true);
+            }
             UserEvent::DownloadProgress(percent) => {
                 if let Some((title, quality)) = &self.download {
                     let text = downloader::progress_message(title, *quality, percent);
@@ -835,14 +841,18 @@ impl App {
                 // Only whole-percent changes are passed on, so the page
                 // notice is not redrawn for every progress line.
                 let mut shown = None;
-                let result = downloader::download(&cfg, quality, &video_id, |event| {
-                    if let downloader::Event::Progress(percent) = event {
+                let result = downloader::download(&cfg, quality, &video_id, |event| match event {
+                    downloader::Event::FetchingYtDlp => {
+                        let _ = proxy.send_event(UserEvent::FetchingYtDlp);
+                    }
+                    downloader::Event::Progress(percent) => {
                         let whole = percent.round();
                         if shown != Some(whole) {
                             shown = Some(whole);
                             let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
                         }
                     }
+                    downloader::Event::Done(_) => {}
                 });
                 let _ = proxy.send_event(UserEvent::DownloadFinished(result));
             });
@@ -889,7 +899,7 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("cover".into())
             .spawn(move || {
-                let result = cache.get(&video_id, &url, &HttpDownload);
+                let result = cache.get(&video_id, &url, &HttpFetch::default());
                 let _ = proxy.send_event(UserEvent::CoverReady { video_id, result });
             });
         if let Err(e) = spawned {

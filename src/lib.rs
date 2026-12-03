@@ -81,3 +81,4 @@ pub mod updates;
 pub mod window;
 pub mod xdg;
 pub mod youtube_lyrics;
+pub mod ytdlp;

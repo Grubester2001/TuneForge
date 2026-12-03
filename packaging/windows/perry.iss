@@ -54,6 +54,10 @@ Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{userprograms}\perry"; Filename: "{app}\perry.exe"
 Name: "{userdesktop}\perry"; Filename: "{app}\perry.exe"; Tasks: desktopicon
 
+[UninstallDelete]
+; perry's own copy of yt-dlp (fetched by perry; see src/ytdlp.rs).
+Type: filesandordirs; Name: "{localappdata}\perry\yt-dlp"
+
 [Run]
 Filename: "{app}\perry.exe"; Description: "{cm:LaunchProgram,perry}"; Flags: nowait postinstall skipifsilent
 

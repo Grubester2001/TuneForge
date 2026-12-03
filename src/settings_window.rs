@@ -505,7 +505,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         ui.separator();
         let edited = text_setting(
             ui,
-            "yt-dlp program (empty: yt-dlp found on the PATH)",
+            "yt-dlp program (empty: perry fetches and updates its own copy)",
             &mut self.yt_dlp_path,
         );
         if let Some(program) = edited {
@@ -521,13 +521,14 @@ impl<H: SettingsHost> SettingsApp<H> {
 
         ui.separator();
         ui.label(
+            "Leave the program empty unless you want a yt-dlp of your own: perry gets the \
+             official one on the first download and checks for a newer one once a day.",
+        );
+        ui.label(
             "\"Best video and audio\" needs ffmpeg to join the two; without it, yt-dlp saves \
              the best file that already has both.",
         );
-        ui.hyperlink_to(
-            "Get yt-dlp",
-            "https://github.com/yt-dlp/yt-dlp#installation",
-        );
+        ui.hyperlink_to("Get ffmpeg", "https://ffmpeg.org/download.html");
     }
 
     /// Save one of the downloader's text settings, if it changed. `field`
