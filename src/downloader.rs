@@ -20,6 +20,7 @@
 
 use crate::config::{AudioFormat, DownloaderConfig};
 use crate::cookies::{self, CookieFile};
+use crate::download_queue::Request;
 use crate::http::HttpFetch;
 use crate::tools::{self, InstallError, ManagedTool, Tool};
 use secrecy::SecretString;
@@ -27,6 +28,8 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use thiserror::Error;
 
@@ -61,6 +64,9 @@ impl Quality {
 /// Why a download failed.
 #[derive(Debug, Error)]
 pub enum DownloadError {
+    /// "Cancel downloads" stopped it.
+    #[error("cancelled")]
+    Cancelled,
     /// yt-dlp could not be started (usually: not installed or wrong path).
     #[error("cannot run yt-dlp ({program}): {source}. Set its path in Settings > Downloads")]
     NotFound {
@@ -362,9 +368,9 @@ pub fn parse_line(line: &str) -> Option<Event> {
 /// * [`DownloadError::Io`] if its output cannot be read.
 pub fn download(
     cfg: &DownloaderConfig,
-    quality: Quality,
-    video_id: &str,
+    request: &Request,
     cookies: Option<&SecretString>,
+    cancel: &Canceller,
     mut on_event: impl FnMut(&Event),
 ) -> Result<Saved, DownloadError> {
     let program = resolve_program(cfg, &mut on_event)?;
@@ -379,17 +385,55 @@ pub fn download(
         None => None,
     };
     let job = Job {
-        quality,
+        quality: request.quality,
         audio_format: cfg.audio_format,
         ffmpeg: resolve_ffmpeg(&program, &mut on_event),
         cookies: cookie_file.as_ref().map(|f| f.path().to_path_buf()),
     };
-    let args = arguments(&job, &folder(cfg), &video_url(video_id));
-    let file = run(&program, &args, on_event)?;
+    let folder = folder(cfg);
+    let args = arguments(&job, &folder, &video_url(&request.video_id));
+    let started = SystemTime::now();
+    let file = run(&program, &args, cancel, on_event).inspect_err(|e| {
+        if matches!(e, DownloadError::Cancelled) {
+            remove_partial(&folder, request, started);
+        }
+    })?;
     Ok(Saved {
         file,
         ffmpeg: job.ffmpeg.available(),
     })
+}
+
+/// Delete what a cancelled download left in `folder`: yt-dlp's `.part`
+/// files, the thumbnail it fetched, streams not yet joined. Only files of
+/// this song and kind (named `... [id].ext` or `... [id] (video).ext`, see
+/// [`arguments`]) written since `since` are removed, so an earlier finished
+/// download of the same song is kept.
+///
+/// # Returns
+///
+/// How many files were removed.
+pub fn remove_partial(folder: &Path, request: &Request, since: SystemTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    let id = format!("[{}]", request.video_id);
+    let video = format!("[{}] (video)", request.video_id);
+    let ours = |name: &str| match request.quality {
+        Quality::Audio => name.contains(&id) && !name.contains(&video),
+        Quality::Video => name.contains(&video),
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| ours(&entry.file_name().to_string_lossy()))
+        .filter(|entry| {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| modified >= since)
+        })
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
 }
 
 /// The page notice while perry fetches or updates its copy of `tool`.
@@ -397,12 +441,22 @@ pub fn fetching_message(tool: &str) -> String {
     format!("Getting {tool} for downloads (first time or an update; this takes a moment)...")
 }
 
-/// The page notice while `title` downloads (`percent` done).
-pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
+/// The page notice while `title` downloads (`percent` done), with how many
+/// downloads wait after it.
+pub fn progress_message(title: &str, quality: Quality, percent: f32, waiting: usize) -> String {
+    let more = match waiting {
+        0 => String::new(),
+        n => format!(" ({n} more waiting)"),
+    };
     format!(
-        "Downloading \"{title}\" ({}): {percent:.0}%",
+        "Downloading \"{title}\" ({}): {percent:.0}%{more}",
         quality.label().to_lowercase()
     )
+}
+
+/// The page notice when `title` joins the queue at `place` (1 = next).
+pub fn queued_message(title: &str, place: usize) -> String {
+    format!("\"{title}\" will download after the current one ({place} in line)")
 }
 
 /// The page notice when a download has finished.
@@ -420,6 +474,7 @@ pub fn result_message(title: &str, result: &Result<Saved, DownloadError>) -> Str
                 " (install ffmpeg to get .opus/.mp3 and .mp4/.mkv files)"
             }
         ),
+        Err(DownloadError::Cancelled) => format!("Stopped downloading \"{title}\""),
         Err(e) => format!("Could not download \"{title}\": {e}"),
     }
 }
@@ -434,11 +489,101 @@ pub fn notice_script(text: &str, sticky: bool) -> String {
     )
 }
 
+/// Stops a running download from another thread ("Cancel downloads").
+/// Clones share the same download (`Arc` is a thread-safe shared pointer).
+#[derive(Debug, Clone, Default)]
+pub struct Canceller(Arc<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    /// The running yt-dlp's process id.
+    running: Mutex<Option<u32>>,
+}
+
+impl Canceller {
+    /// Stop the download: its yt-dlp, with every program yt-dlp started
+    /// (its own second process, ffmpeg), ends now; one not started yet
+    /// never starts.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        let running = self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pid) = *running {
+            kill_tree(pid);
+        }
+    }
+
+    /// Whether [`Canceller::cancel`] was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Note the running yt-dlp (kill it at once if already cancelled).
+    fn started(&self, pid: u32) {
+        let mut running = self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *running = Some(pid);
+        if self.is_cancelled() {
+            kill_tree(pid);
+        }
+    }
+
+    /// yt-dlp is done: nothing left to stop.
+    fn ended(&self) {
+        *self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// End process `pid` and every process it started.
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let killed = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if let Err(e) = killed {
+        eprintln!("[downloader] cannot stop yt-dlp: {e}");
+    }
+}
+
+/// End the process group `pid` leads (yt-dlp is started as a group leader,
+/// so the programs it starts are in the group).
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let Ok(group) = i32::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `kill` only sends a signal; a negative id addresses the
+    // process group, which is yt-dlp's own (see `run`).
+    if unsafe { libc::kill(-group, libc::SIGTERM) } == -1 {
+        eprintln!(
+            "[downloader] cannot stop yt-dlp: {}",
+            io::Error::last_os_error()
+        );
+    }
+}
+
 /// Run `program` with `args` and follow its output (see [`download`]).
 /// Separate so tests can run a stand-in program.
 fn run(
     program: &Path,
     args: &[OsString],
+    cancel: &Canceller,
     mut on_event: impl FnMut(&Event),
 ) -> Result<PathBuf, DownloadError> {
     let mut command = Command::new(program);
@@ -455,10 +600,21 @@ fn run(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // Linux: a process group of its own, so cancelling reaches the programs
+    // yt-dlp starts (ffmpeg) too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     let mut child = command.spawn().map_err(|source| DownloadError::NotFound {
         program: program.display().to_string(),
         source,
     })?;
+    cancel.started(child.id());
 
     // stderr is read on its own thread, so neither pipe can fill up and
     // stall yt-dlp while the other one is being read.
@@ -485,9 +641,14 @@ fn run(
             }
         }
     }
+    // Output closed: yt-dlp is ending, so there is nothing left to cancel.
+    cancel.ended();
     let status = child.wait()?;
     let last_error = stderr.and_then(|thread| thread.join().ok().flatten());
 
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     match (status.success(), done) {
         (true, Some(path)) => Ok(path),
         (true, None) => Err(DownloadError::Failed(
@@ -657,8 +818,20 @@ mod tests {
     #[test]
     fn messages_and_the_notice_script() {
         assert_eq!(
-            progress_message("Song", Quality::Audio, 45.6),
+            progress_message("Song", Quality::Audio, 45.6, 0),
             "Downloading \"Song\" (best audio only): 46%"
+        );
+        assert_eq!(
+            progress_message("Song", Quality::Video, 3.0, 2),
+            "Downloading \"Song\" (best video and audio): 3% (2 more waiting)"
+        );
+        assert_eq!(
+            queued_message("Song", 1),
+            "\"Song\" will download after the current one (1 in line)"
+        );
+        assert_eq!(
+            result_message("Song", &Err(DownloadError::Cancelled)),
+            "Stopped downloading \"Song\""
         );
         let saved = |ffmpeg| {
             Ok(Saved {
@@ -703,7 +876,10 @@ mod tests {
         });
         let mut seen = Vec::new();
 
-        let file = run(program, &args, |e| seen.push(e.clone())).expect("success");
+        let file = run(program, &args, &Canceller::default(), |e| {
+            seen.push(e.clone())
+        })
+        .expect("success");
 
         assert_eq!(file, PathBuf::from("out.m4a"));
         assert_eq!(
@@ -713,19 +889,87 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_stops_yt_dlp_and_what_it_started() {
+        // A stand-in that would run for 30 s, through a child program.
+        let (program, args) = shell(if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul & echo perry-done late.m4a"
+        } else {
+            "sleep 30; echo 'perry-done late.m4a'"
+        });
+        let cancel = Canceller::default();
+        let remote = cancel.clone();
+        let started = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            remote.cancel();
+        });
+
+        let result = run(program, &args, &cancel, |_| {});
+
+        stopper.join().expect("stopper");
+        assert!(
+            matches!(result, Err(DownloadError::Cancelled)),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // Cancelled before the start: yt-dlp never runs.
+        assert!(matches!(
+            run(program, &args, &cancel, |_| {}),
+            Err(DownloadError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_nothing_behind_but_older_files_stay() {
+        let folder = std::env::temp_dir().join(format!("perry-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        let write = |name: &str| std::fs::write(folder.join(name), b"x").expect("write");
+        // Finished earlier.
+        write("Song [abc].opus");
+        let since = SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // This (video) download's leftovers, and files that are not its own.
+        write("Song [abc] (video).f399.mp4.part");
+        write("Song [abc] (video).jpg");
+        write("Other [xyz] (video).mp4.part");
+        let request = Request {
+            title: "Song".into(),
+            video_id: "abc".into(),
+            quality: Quality::Video,
+        };
+
+        assert_eq!(remove_partial(&folder, &request, since), 2);
+
+        let mut left: Vec<String> = std::fs::read_dir(&folder)
+            .expect("folder")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["Other [xyz] (video).mp4.part", "Song [abc].opus"]);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn failures_carry_the_last_error_line() {
         let (program, args) = shell(if cfg!(windows) {
             "echo ERROR: Video unavailable 1>&2& exit 1"
         } else {
             "echo 'ERROR: Video unavailable' >&2; exit 1"
         });
-        let error = run(program, &args, |_| {}).expect_err("fails");
+        let error = run(program, &args, &Canceller::default(), |_| {}).expect_err("fails");
         assert!(
             matches!(&error, DownloadError::Failed(m) if m.contains("Video unavailable")),
             "{error}"
         );
 
-        let missing = run(Path::new("perry-no-such-program"), &[], |_| {}).expect_err("missing");
+        let missing = run(
+            Path::new("perry-no-such-program"),
+            &[],
+            &Canceller::default(),
+            |_| {},
+        )
+        .expect_err("missing");
         assert!(matches!(missing, DownloadError::NotFound { .. }));
     }
 }

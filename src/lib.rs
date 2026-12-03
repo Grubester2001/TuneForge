@@ -58,6 +58,7 @@ pub mod config;
 pub mod cookies;
 pub mod covers;
 pub mod discord;
+pub mod download_queue;
 pub mod downloader;
 pub mod http;
 pub mod instance;

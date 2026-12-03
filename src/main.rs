@@ -26,7 +26,8 @@ use perry::config::{
 use perry::cookies;
 use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
-use perry::downloader::{self, DownloadError, Quality};
+use perry::download_queue::{Added, DownloadQueue, Request};
+use perry::downloader::{self, Canceller, DownloadError, Quality};
 use perry::http::HttpFetch;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
@@ -49,7 +50,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Fullscreen, Window};
+use tao::window::{Fullscreen, ProgressBarState, ProgressState, Window};
 use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -123,10 +124,8 @@ pub enum UserEvent {
     /// The page's cookies for a download that uses the sign-in (see
     /// [`App::start_download`]).
     CookiesReady {
-        /// The video to download.
-        video_id: String,
-        /// In what quality.
-        quality: Quality,
+        /// The download waiting for them.
+        request: Request,
         /// The cookies, or why they could not be read.
         cookies: CookieResult,
     },
@@ -290,7 +289,8 @@ fn run() -> anyhow::Result<()> {
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
         covers,
-        download: None,
+        downloads: DownloadQueue::default(),
+        canceller: Canceller::default(),
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
@@ -662,8 +662,10 @@ struct App {
     discord: Option<Presence>,
     /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
     scrobbler: Option<Scrobbler>,
-    /// The running download: the song's title and the quality.
-    download: Option<(String, Quality)>,
+    /// The running download and the waiting ones.
+    downloads: DownloadQueue,
+    /// Stops the running download (a new one for each download).
+    canceller: Canceller,
     /// Where song covers are kept; `None` when nothing shows them.
     covers: Option<CoverCache>,
     /// The current song's SponsorBlock segments, once looked up, so a page
@@ -757,29 +759,12 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
-            UserEvent::CookiesReady {
-                video_id,
-                quality,
-                cookies,
-            } => self.on_cookies(video_id, quality, cookies),
+            UserEvent::CookiesReady { request, cookies } => self.on_cookies(request, cookies),
             UserEvent::FetchingTool(tool) => {
                 self.show_notice(&downloader::fetching_message(tool), true);
             }
-            UserEvent::DownloadProgress(percent) => {
-                if let Some((title, quality)) = &self.download {
-                    let text = downloader::progress_message(title, *quality, percent);
-                    self.show_notice(&text, true);
-                }
-            }
-            UserEvent::DownloadFinished(result) => {
-                if let Some((title, _)) = self.download.take() {
-                    match &result {
-                        Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
-                        Err(e) => eprintln!("[downloader] {e}"),
-                    }
-                    self.show_notice(&downloader::result_message(&title, &result), false);
-                }
-            }
+            UserEvent::DownloadProgress(percent) => self.show_download_progress(percent),
+            UserEvent::DownloadFinished(result) => self.on_download_finished(result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -861,48 +846,60 @@ impl App {
     /// Get a new song's cover on a background thread (disk, else network);
     /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
     /// no cover, rather than the last song's.
-    /// Download the current song with yt-dlp on a background thread (one
-    /// download at a time). Progress and the result come back as
-    /// [`UserEvent::DownloadProgress`] / [`UserEvent::DownloadFinished`]
-    /// and are shown in the page notice.
+    /// Download the current song with yt-dlp, or queue it if a download is
+    /// running (one at a time, see `perry::download_queue`). Progress and
+    /// the result come back as [`UserEvent::DownloadProgress`] /
+    /// [`UserEvent::DownloadFinished`] and are shown in the page notice, the
+    /// taskbar button and the tray tooltip.
     fn start_download(&mut self, quality: Quality) {
-        if self.download.is_some() {
-            self.show_notice("A download is already running.", false);
-            return;
-        }
         let Some(song) = self.now_playing.read().song.clone() else {
             self.show_notice("Nothing to download: play a song first.", false);
             return;
         };
-        self.show_notice(
-            &downloader::progress_message(&song.title, quality, 0.0),
-            true,
-        );
-        self.download = Some((song.title, quality));
-        let video_id = song.video_id;
+        let title = song.title.clone();
+        let request = Request {
+            title: song.title,
+            video_id: song.video_id,
+            quality,
+        };
+        match self.downloads.add(request) {
+            Added::Start(request) => self.begin_download(request),
+            Added::Queued(place) => {
+                self.show_notice(&downloader::queued_message(&title, place), false);
+            }
+            Added::Duplicate => {
+                self.show_notice(&format!("\"{title}\" is already being downloaded."), false);
+            }
+        }
+    }
+
+    /// Start the download the queue just made current.
+    fn begin_download(&mut self, request: Request) {
+        self.canceller = Canceller::default();
+        self.show_download_progress(0.0);
         if self
             .cfg
             .plugin::<DownloaderConfig>("downloader")
             .use_sign_in
         {
-            // The page's cookies are read first (WebView2 answers later, on
-            // this thread); the download starts when they arrive.
+            // The page's cookies are read first (the browser answers later,
+            // on this thread); the download starts when they arrive.
             let proxy = self.proxy.clone();
             webview::youtube_cookies(&self.webview, move |cookies| {
-                let _ = proxy.send_event(UserEvent::CookiesReady {
-                    video_id,
-                    quality,
-                    cookies,
-                });
+                let _ = proxy.send_event(UserEvent::CookiesReady { request, cookies });
             });
         } else {
-            self.spawn_download(quality, video_id, None);
+            self.spawn_download(request, None);
         }
     }
 
     /// The page's cookies arrived for a download: pass them on as the
     /// sign-in, or download without one if there are none.
-    fn on_cookies(&mut self, video_id: String, quality: Quality, cookies: CookieResult) {
+    fn on_cookies(&mut self, request: Request, cookies: CookieResult) {
+        if self.canceller.is_cancelled() {
+            self.on_download_finished(Err(DownloadError::Cancelled));
+            return;
+        }
         let sign_in = match cookies {
             Ok(list) if !list.is_empty() => Some(cookies::netscape(&list)),
             Ok(_) => {
@@ -914,27 +911,23 @@ impl App {
                 None
             }
         };
-        self.spawn_download(quality, video_id, sign_in);
+        self.spawn_download(request, sign_in);
     }
 
     /// Run the download on a background thread.
-    fn spawn_download(
-        &mut self,
-        quality: Quality,
-        video_id: String,
-        sign_in: Option<SecretString>,
-    ) {
+    fn spawn_download(&mut self, request: Request, sign_in: Option<SecretString>) {
         let cfg: DownloaderConfig = self.cfg.plugin("downloader");
         let proxy = self.proxy.clone();
+        let cancel = self.canceller.clone();
         let spawned = std::thread::Builder::new()
             .name("download".into())
             .spawn(move || {
-                // Only whole-percent changes are passed on, so the page
-                // notice is not redrawn for every progress line.
+                // Only whole-percent changes are passed on, so the notice is
+                // not redrawn for every progress line.
                 let mut shown = None;
                 let cookies = sign_in.as_ref();
                 let result =
-                    downloader::download(&cfg, quality, &video_id, cookies, |event| match event {
+                    downloader::download(&cfg, &request, cookies, &cancel, |event| match event {
                         downloader::Event::Fetching(tool) => {
                             let _ = proxy.send_event(UserEvent::FetchingTool(tool));
                         }
@@ -950,9 +943,71 @@ impl App {
                 let _ = proxy.send_event(UserEvent::DownloadFinished(result));
             });
         if let Err(e) = spawned {
-            eprintln!("[downloader] could not start the download: {e}");
-            self.download = None;
+            self.on_download_finished(Err(DownloadError::Io(e)));
         }
+    }
+
+    /// Show how far the running download is: page notice, taskbar button,
+    /// tray tooltip.
+    fn show_download_progress(&self, percent: f32) {
+        let Some(request) = self.downloads.current() else {
+            return;
+        };
+        let text = downloader::progress_message(
+            &request.title,
+            request.quality,
+            percent,
+            self.downloads.waiting(),
+        );
+        self.show_notice(&text, true);
+        // Whole percent, 0 to 100, as the taskbar wants it.
+        let whole = percent.clamp(0.0, 100.0).round() as u64;
+        self.window.set_progress_bar(ProgressBarState {
+            state: Some(ProgressState::Normal),
+            progress: Some(whole),
+            desktop_filename: None,
+        });
+        if let Some(tray) = &self.tray {
+            tray.set_status(Some(&text));
+        }
+    }
+
+    /// The running download ended: report it and start the next one.
+    fn on_download_finished(&mut self, result: Result<downloader::Saved, DownloadError>) {
+        let Some(request) = self.downloads.current().cloned() else {
+            return;
+        };
+        match &result {
+            Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
+            Err(e) => eprintln!("[downloader] {}: {e}", request.video_id),
+        }
+        self.show_notice(&downloader::result_message(&request.title, &result), false);
+        match self.downloads.finish() {
+            Some(next) => self.begin_download(next),
+            None => {
+                self.window.set_progress_bar(ProgressBarState {
+                    state: Some(ProgressState::None),
+                    progress: None,
+                    desktop_filename: None,
+                });
+                if let Some(tray) = &self.tray {
+                    tray.set_status(None);
+                }
+            }
+        }
+    }
+
+    /// "Cancel downloads": stop the running one and forget the waiting ones.
+    fn cancel_downloads(&mut self) {
+        if self.downloads.current().is_none() {
+            self.show_notice("No downloads are running.", false);
+            return;
+        }
+        let dropped = self.downloads.clear_waiting();
+        if dropped > 0 {
+            eprintln!("[downloader] dropped {dropped} waiting download(s)");
+        }
+        self.canceller.cancel();
     }
 
     /// Open the download folder (made first, so there is something to open).
@@ -1160,6 +1215,7 @@ impl App {
             MenuAction::OpenSettings => open_settings_window(),
             MenuAction::Download(quality) => self.start_download(quality),
             MenuAction::OpenDownloadFolder => self.open_download_folder(),
+            MenuAction::CancelDownloads => self.cancel_downloads(),
             MenuAction::OpenLogFolder => {
                 if let Err(e) = logfile::open_folder() {
                     eprintln!("[perry] cannot open the log folder: {e}");

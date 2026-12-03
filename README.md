@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 238 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 243 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -190,6 +190,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
 | [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
+| [src/download_queue.rs](src/download_queue.rs) | (new) | the running download and the waiting ones |
 | [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
 | [src/logfile.rs](src/logfile.rs) | (new) | the log file of release builds |
 | [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
@@ -583,6 +584,8 @@ restart), a **Download** menu downloads the song that is playing:
   **`.mkv`** when the codecs do not fit in an MP4 (`--merge-output-format
   mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
   are usually AV1 or VP9 with Opus, which gives an `.mkv`;
+* **Cancel downloads**: stops the running download (yt-dlp and everything it
+  started) and empties the queue; its partial files are deleted;
 * **Open download folder**.
 
 Both get the song's details written into the file: title, artist, album, genre
@@ -610,7 +613,10 @@ is used, and with none, files are saved as YouTube serves them (often `.webm`)
 and the result notice says so. The ffmpeg builds are GPL-licensed programs that
 perry runs; they are not part of perry. Files are named
 `Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
-downloaded, never the playlist it was played from. One download runs at a time.
+downloaded, never the playlist it was played from. Downloads run one at a
+time: asking for another while one runs adds it to a queue (the same song and
+quality only once). Progress shows in the page notice, on the taskbar button and
+in the tray tooltip.
 
 | Setting (`plugins.downloader.`) | Default | Meaning |
 |---|---|---|

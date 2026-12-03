@@ -185,6 +185,8 @@ pub enum MenuAction {
     Download(Quality),
     /// Download: open the download folder.
     OpenDownloadFolder,
+    /// Download: stop the running download and empty the queue.
+    CancelDownloads,
     /// About: open the folder with the log files (see `logfile`).
     OpenLogFolder,
     /// View: reload the page.
@@ -238,6 +240,7 @@ impl MenuAction {
             MenuAction::OpenSettings => "Settings...",
             MenuAction::Download(quality) => quality.label(),
             MenuAction::OpenDownloadFolder => "Open download folder",
+            MenuAction::CancelDownloads => "Cancel downloads",
             MenuAction::OpenLogFolder => "Open log folder",
             MenuAction::Reload => "Reload",
             MenuAction::ZoomIn => "Zoom in (Ctrl+=)",
@@ -372,6 +375,7 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
         | MenuAction::OpenDownloadFolder
+        | MenuAction::CancelDownloads
         | MenuAction::OpenLogFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn
@@ -439,6 +443,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
         | MenuAction::OpenDownloadFolder
+        | MenuAction::CancelDownloads
         | MenuAction::OpenLogFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn

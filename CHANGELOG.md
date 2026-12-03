@@ -10,6 +10,11 @@
 
 ### Added
 
+- A download queue: downloads asked for while one runs wait their turn (one at a time, the same
+  song and quality once), with progress in the page notice, on the taskbar button and in the tray
+  tooltip. *Download > Cancel downloads* stops the running one, with every process yt-dlp
+  started (`taskkill /T` on Windows, its process group on Linux), deletes its partial files and
+  empties the queue.
 - Downloads can use the YouTube Music sign-in (`useSignIn`, off by default, with a warning on the
   Downloads page that YouTube may flag accounts used with download tools), so age-restricted songs
   download. The page's cookies for music.youtube.com (WebView2 or WebKitGTK cookie manager) are
