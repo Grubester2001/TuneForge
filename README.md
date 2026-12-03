@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 248 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 251 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -41,10 +41,10 @@ on start, so perry shows up in the app menu.
 
 **On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
 media controls, API, lyrics and the other page plugins work as on Windows.
-Windows-only so far: the ad blocker's *With blocklists* mode and the
-stale-profile recovery (they use WebView2 events). The offline page, the crash
-dialog and the remembered page zoom work on Linux too, through WebKitGTK's
-signals. Media keys reach perry through MPRIS (with
+Windows-only so far: the stale-profile recovery (it uses WebView2 events). The
+offline page, the crash dialog and the remembered page zoom work on Linux too,
+through WebKitGTK's signals, and the ad blocker's *With blocklists* mode through
+WebKit content filters. Media keys reach perry through MPRIS (with
 `systemMediaControls` on) instead of a global key grab, and the tray icon only
 has its menu, because Linux tray icons report no clicks.
 
@@ -453,7 +453,11 @@ player never schedules the ads.
 **"With blocklists"** ([src/blocklist.rs](src/blocklist.rs)) additionally
 blocks ad and tracker requests (`doubleclick.net`, `pagead`, ...) using the same
 uBlock Origin-style filter lists as the original. It uses Brave's `adblock`
-engine instead of Ghostery's, through WebView2's request events (Windows only for now).
+engine instead of Ghostery's. On Windows it answers WebView2's request events.
+On Linux the lists are converted to WebKit content-blocker rules (about 71,000
+from the default lists), which WebKitGTK compiles once into
+`~/.local/share/perry/content-filters` and applies itself; later starts reuse
+the compiled filter.
 
 ```json
 "do-not-track": { "enabled": true, "blocker": "With blocklists",
@@ -462,7 +466,7 @@ engine instead of Ghostery's, through WebView2's request events (Windows only fo
 
 | Setting | Meaning |
 |---|---|
-| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin`; later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
+| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin` (Linux: `~/.local/share/perry/`, with the WebKit rules as `tb-rules.json`); later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
 | `additionalBlockLists` | extra list URLs. As in the original, the cache is not used when there are any |
 | `disableDefaultLists` | use only `additionalBlockLists` |
 

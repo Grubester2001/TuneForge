@@ -65,7 +65,7 @@ semver = "1.0.28"
 # Network filtering for the ad blocker's "With blocklists" mode (Brave's engine,
 # replacing Ghostery's). Without `single-thread`, so the engine can be built
 # on a background thread and shared with the UI thread.
-adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock = { version = "0.13.6", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling"] }
 dotenvy = "0.15.7"
 secrecy = "0.10.3"
 md-5 = "0.11.0"

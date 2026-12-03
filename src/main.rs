@@ -109,8 +109,9 @@ pub enum UserEvent {
     InstallUpdate(std::path::PathBuf),
     /// "Disable updates" was chosen in the update dialog.
     DisableAutoUpdates,
-    /// The ad blocker's filter engine finished loading.
-    BlocklistReady,
+    /// The ad blocker's filter engine finished loading, with the WebKit
+    /// rules on Linux.
+    BlocklistReady(Option<blocklist::ContentRules>),
     /// config.json changed on disk (maybe edited by hand).
     ConfigFileChanged,
     /// A button in the OS media controls (see `media_session`).
@@ -333,12 +334,13 @@ fn run() -> anyhow::Result<()> {
 }
 
 /// In the ad blocker's "With blocklists" mode: hook request blocking into
-/// the web view now, and build the filter engine on a background thread
-/// (downloading the lists takes a few seconds; the cache makes it instant).
+/// the web view now (Windows; Linux adds WebKit rules once they are built),
+/// and build the filter engine on a background thread (downloading the
+/// lists takes a few seconds; the cache makes it instant).
 /// Returns the engine slot, or `None` in the other modes.
 fn start_blocklist(
     cfg: &Config,
-    webview: &WebView,
+    #[cfg_attr(not(windows), allow(unused_variables))] webview: &WebView,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> Option<webview::SharedBlocklist> {
     let adblock: AdblockConfig = cfg.plugin("do-not-track");
@@ -346,6 +348,8 @@ fn start_blocklist(
         return None;
     }
     let slot = webview::SharedBlocklist::default();
+    // Linux blocks with WebKit rules once they are built (`on_blocklist_ready`).
+    #[cfg(windows)]
     if let Err(e) = webview::block_requests(webview, slot.clone()) {
         eprintln!("[adblock] cannot hook request blocking: {e}");
         return None;
@@ -361,6 +365,7 @@ fn start_blocklist(
                 .join(config::APP_DIR_NAME)
                 .join("tb-engine.bin")
         }),
+        content_rules: cfg!(target_os = "linux"),
     };
     let (filled, proxy) = (slot.clone(), proxy.clone());
     let spawned = std::thread::Builder::new()
@@ -368,10 +373,10 @@ fn start_blocklist(
         .spawn(move || {
             let started = Instant::now();
             match blocklist::load(&HttpFetcher, &opts) {
-                Ok(engine) => {
+                Ok(loaded) => {
                     eprintln!("[adblock] filter lists ready in {:.1?}", started.elapsed());
-                    let _ = filled.set(engine);
-                    let _ = proxy.send_event(UserEvent::BlocklistReady);
+                    let _ = filled.set(loaded.blocklist);
+                    let _ = proxy.send_event(UserEvent::BlocklistReady(loaded.content_rules));
                 }
                 Err(e) => eprintln!("[adblock] filter lists not loaded, nothing is blocked: {e}"),
             }
@@ -771,7 +776,7 @@ impl App {
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
             UserEvent::LoadFailed { status, url } => self.show_offline_page(status, url),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
-            UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::BlocklistReady(rules) => self.on_blocklist_ready(rules),
             UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
             UserEvent::MediaControl(event) => match media_session::action_for(&event) {
                 Some(MediaAction::Command(cmd)) => self.run_command(&cmd),
@@ -1273,6 +1278,18 @@ impl App {
         if reload.restart && !instance::settings_window_open() {
             self.apply_effect(Effect::Restart, control_flow);
         }
+    }
+
+    /// The filter lists are loaded: hide elements and (Linux) block requests.
+    fn on_blocklist_ready(&self, rules: Option<blocklist::ContentRules>) {
+        #[cfg(target_os = "linux")]
+        if let Some(rules) = rules {
+            webview::add_content_rules(&self.webview, rules);
+        }
+        // Windows asks the engine about each request (`webview::block_requests`).
+        #[cfg(not(target_os = "linux"))]
+        drop(rules);
+        self.apply_hiding_css();
     }
 
     /// Put the filter lists' element-hiding rules for YouTube Music into the

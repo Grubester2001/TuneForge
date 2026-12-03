@@ -696,14 +696,207 @@ pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_
     Ok(())
 }
 
-/// Other systems: request blocking is not hooked up yet.
-#[cfg(not(windows))]
-pub fn block_requests(
-    _webview: &WebView,
-    _blocklist: SharedBlocklist,
-) -> Result<(), std::convert::Infallible> {
-    eprintln!("[adblock] \"With blocklists\" is not available on this system yet");
-    Ok(())
+/// Block ad and tracker requests on Linux ("With blocklists" mode of the
+/// ad blocker), with the lists converted to WebKit content-blocker rules.
+///
+/// WebKitGTK cannot ask the app about each request the way WebView2 does;
+/// instead it compiles the rules once into a filter (kept in
+/// `<data dir>/perry/content-filters`) and applies it itself. Rules that are
+/// unchanged since last time ([`ContentRules::Cached`]) reuse that compiled
+/// filter, so only new lists are compiled. Failures are logged; the page
+/// then loads unfiltered.
+///
+/// [`ContentRules::Cached`]: perry::blocklist::ContentRules::Cached
+#[cfg(target_os = "linux")]
+pub fn add_content_rules(webview: &WebView, rules: perry::blocklist::ContentRules) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+
+    let Some(manager) = webview.webview().user_content_manager() else {
+        eprintln!("[adblock] the page has no content manager; nothing is blocked");
+        return;
+    };
+    let dir = dirs::data_local_dir()
+        .unwrap_or_else(|| ".".into())
+        .join(perry::config::APP_DIR_NAME)
+        .join("content-filters");
+    content_filter::add(&dir, &manager, rules);
+}
+
+/// The parts of WebKitGTK's content filter API that webkit2gtk-rs does not
+/// wrap, called through its raw C bindings (`ffi`).
+///
+/// The C functions are asynchronous: they take a callback (`on_finished`)
+/// and a `void*` for it. A Rust closure is boxed and passed as that pointer,
+/// and the callback turns it back into the box and runs it once.
+#[cfg(target_os = "linux")]
+mod content_filter {
+    use glib::ObjectType;
+    use glib::translate::{FromGlibPtrFull, ToGlibPtr};
+    use perry::blocklist::ContentRules;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::{self, NonNull};
+    use webkit2gtk::{UserContentManager, ffi, gio, glib};
+
+    type Store = ffi::WebKitUserContentFilterStore;
+
+    /// `webkit_user_content_filter_store_{save,load,save_from_file}_finish`.
+    type Finish = unsafe extern "C" fn(
+        *mut Store,
+        *mut gio::ffi::GAsyncResult,
+        *mut *mut glib::ffi::GError,
+    ) -> *mut ffi::WebKitUserContentFilter;
+
+    /// What to do with the outcome; gets the store to start another step.
+    type Done = Box<dyn FnOnce(*mut Store, Result<Filter, glib::Error>)>;
+
+    /// A compiled filter we hold a reference to (released on drop).
+    struct Filter(NonNull<ffi::WebKitUserContentFilter>);
+
+    impl Drop for Filter {
+        fn drop(&mut self) {
+            // SAFETY: we own one reference, from a `*_finish` call.
+            unsafe { ffi::webkit_user_content_filter_unref(self.0.as_ptr()) };
+        }
+    }
+
+    /// The data handed through the C callback.
+    struct Pending {
+        finish: Finish,
+        done: Done,
+    }
+
+    impl Pending {
+        /// Box `self` as the `void*` for [`on_finished`].
+        fn into_raw(finish: Finish, done: Done) -> glib::ffi::gpointer {
+            Box::into_raw(Box::new(Self { finish, done })).cast()
+        }
+    }
+
+    /// Callback of every store call: finish it and run the [`Done`].
+    unsafe extern "C" fn on_finished(
+        source: *mut glib::gobject_ffi::GObject,
+        result: *mut gio::ffi::GAsyncResult,
+        data: glib::ffi::gpointer,
+    ) {
+        // SAFETY: `data` is the box `Pending::into_raw` made for this call,
+        // and GLib calls this exactly once; `source` is the store (kept alive
+        // by GLib for the duration of the call).
+        let (pending, store) = unsafe { (Box::from_raw(data.cast::<Pending>()), source.cast()) };
+        let mut error = ptr::null_mut();
+        // SAFETY: arguments as GLib passed them; `error` is a valid out-pointer.
+        let filter = unsafe { (pending.finish)(store, result, &mut error) };
+        let outcome = match NonNull::new(filter) {
+            Some(filter) => Ok(Filter(filter)),
+            // SAFETY: a `*_finish` that returns NULL sets `error`, which we
+            // now own.
+            None => Err(unsafe { glib::Error::from_glib_full(error) }),
+        };
+        (pending.done)(store, outcome);
+    }
+
+    /// Compile (or reuse) `rules` and add them to `manager`.
+    pub fn add(dir: &Path, manager: &UserContentManager, rules: ContentRules) {
+        let (Ok(dir), Ok(id)) = (
+            CString::new(dir.as_os_str().as_bytes()),
+            CString::new(rules.identifier()),
+        ) else {
+            eprintln!("[adblock] the filter folder name is not usable; nothing is blocked");
+            return;
+        };
+        let manager = manager.clone();
+        let use_filter = move |_: *mut Store, outcome: Result<Filter, glib::Error>| {
+            match outcome {
+                // SAFETY: both are live; the manager takes its own reference.
+                Ok(filter) => unsafe {
+                    ffi::webkit_user_content_manager_add_filter(
+                        manager.to_glib_none().0,
+                        filter.0.as_ptr(),
+                    );
+                },
+                Err(e) => eprintln!("[adblock] WebKit cannot use the rules: {e}"),
+            }
+        };
+        // SAFETY: `dir` is a valid C string; we own the returned reference
+        // and `glib::Object` releases it (each pending call holds its own).
+        let owned_store = unsafe {
+            glib::Object::from_glib_full(
+                ffi::webkit_user_content_filter_store_new(dir.as_ptr())
+                    .cast::<glib::gobject_ffi::GObject>(),
+            )
+        };
+        let store: *mut Store = owned_store.as_ptr().cast();
+        match rules {
+            ContentRules::Built { json, .. } => {
+                let bytes = glib::Bytes::from_owned(json.into_bytes());
+                save(store, &id, &bytes, Box::new(use_filter));
+            }
+            ContentRules::Cached(file) => {
+                // Compiled last time? Else compile the cached JSON.
+                let load_id = id.clone();
+                let compile = move |store: *mut Store, outcome: Result<Filter, glib::Error>| {
+                    if outcome.is_ok() {
+                        use_filter(store, outcome);
+                    } else {
+                        save_from_file(store, &id, &file, Box::new(use_filter));
+                    }
+                };
+                load(store, &load_id, Box::new(compile));
+            }
+        }
+    }
+
+    /// Compile `json` and store it as `id`.
+    fn save(store: *mut Store, id: &CString, json: &glib::Bytes, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_save_finish;
+        // SAFETY: `store` is live, the strings and bytes outlive the call
+        // (WebKit copies or references them), and `on_finished` receives
+        // the matching `Pending`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_save(
+                store,
+                id.as_ptr(),
+                json.to_glib_none().0,
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
+
+    /// Compile the JSON in `file` and store it as `id`.
+    fn save_from_file(store: *mut Store, id: &CString, file: &Path, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_save_from_file_finish;
+        let file = gio::File::for_path(file);
+        // SAFETY: as in `save`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_save_from_file(
+                store,
+                id.as_ptr(),
+                file.to_glib_none().0,
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
+
+    /// Load the filter stored as `id` (fails if there is none).
+    fn load(store: *mut Store, id: &CString, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_load_finish;
+        // SAFETY: as in `save`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_load(
+                store,
+                id.as_ptr(),
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
 }
 
 /// Add the lists' element-hiding CSS to the page (replacing earlier CSS).

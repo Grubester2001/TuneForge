@@ -10,6 +10,12 @@
 
 ### Added
 
+- Linux: the ad blocker's "With blocklists" mode. The lists are converted to WebKit
+  content-blocker rules (`blocklist::content_rules`, on a second thread while the engine is
+  built), cached as `tb-rules.json` next to the engine, and compiled by WebKitGTK's
+  `UserContentFilterStore`, which keeps the compiled filter; unchanged rules reuse it.
+  Rules from `additionalBlockLists` are stored under their own name, so they never replace the
+  cached ones. `blocklist::load` now returns `Loaded` (engine plus rules).
 - Linux: the offline page and the crash / unresponsive dialog (WebKitGTK's `load-failed`,
   `web-process-terminated` and responsiveness signals), and the page zoom is remembered
   (`zoom_level`). A failed load reports its own address, so Retry returns to it.
