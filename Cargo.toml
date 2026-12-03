@@ -52,11 +52,13 @@ auto-launch = "0.6.0"
 # Open the release page in the default browser ("Download" in the update dialog).
 open = "5.4.5"
 # The settings window (`perry --settings`): egui, drawn with OpenGL (glow).
-# No persistence or web features; Wayland and X11 for Linux.
+# No persistence or web features; Wayland and X11 for Linux. `system_fonts` draws
+# characters egui's own font lacks (the lyrics placeholder "♪") with a system font.
 eframe = { version = "0.37.0", default-features = false, features = [
     "accesskit",
     "default_fonts",
     "glow",
+    "system_fonts",
     "wayland",
     "x11",
 ] }

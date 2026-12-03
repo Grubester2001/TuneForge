@@ -10,6 +10,12 @@
 
 ### Added
 
+- Settings window: the details of four plugins, in a section under each switch on the Plugins
+  page: the API server's address, port, approval rule and approved programs; SponsorBlock's
+  categories; synced lyrics' search, time codes, placeholder and line effect; and the scrobbler's
+  services, Last.fm sign-out, ListenBrainz token (hidden) and rules. One generic
+  `edit_plugin` replaces the downloader-only helper. eframe's `system_fonts` feature is on, so
+  characters egui's font lacks (the lyrics placeholder "♪") are drawn with a system font.
 - Linux: the ad blocker's "With blocklists" mode. The lists are converted to WebKit
   content-blocker rules (`blocklist::content_rules`, on a second thread while the engine is
   built), cached as `tb-rules.json` next to the engine, and compiled by WebKitGTK's

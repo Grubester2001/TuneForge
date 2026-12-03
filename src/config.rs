@@ -270,7 +270,7 @@ impl Default for Options {
 /// * `secret` is 32 random bytes instead of the current time in base 36,
 ///   which anyone could guess.
 /// * `useHttps`, `certPath` and `keyPath` are kept in `extra` but unused.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ApiServerConfig {
     /// Start the server.
@@ -486,7 +486,7 @@ impl PreciseVolumeConfig {
 /// DIFFERENCE: enabled by default here. `preciseTiming`, `romanization`,
 /// `preferredProvider` and `convertChineseCharacter` are kept in `extra`
 /// but unused (timing is always precise; the rest are not ported).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncedLyricsConfig {
     /// Search for and show synced lyrics.
@@ -581,7 +581,7 @@ impl AudioFormat {
 /// ORIGINAL DEFAULTS (src/plugins/sponsorblock/index.ts):
 /// `{ enabled: false, apiURL: "https://sponsor.ajay.app",
 ///    categories: ["sponsor", "intro", "outro", "interaction", "selfpromo", "music_offtopic"] }`
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SponsorBlockConfig {
     /// Skip segments.
@@ -687,7 +687,7 @@ impl Default for DiscordConfig {
 /// original ships its author's). They come from `LASTFM_API_KEY` and
 /// `LASTFM_SECRET` in a `.env` file; see `scrobbler::Credentials`. Any
 /// `apiKey`/`secret` left in the file are ignored.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ScrobblerConfig {
     /// Scrobble at all.
@@ -719,7 +719,7 @@ impl Default for ScrobblerConfig {
 }
 
 /// `plugins.scrobbler.scrobblers`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Scrobblers {
     /// Last.fm.
@@ -729,7 +729,7 @@ pub struct Scrobblers {
 }
 
 /// `plugins.scrobbler.scrobblers.lastfm`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LastFmConfig {
     /// Scrobble to Last.fm.
@@ -757,7 +757,7 @@ impl Default for LastFmConfig {
 }
 
 /// `plugins.scrobbler.scrobblers.listenbrainz`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ListenBrainzConfig {
     /// Submit listens to ListenBrainz.

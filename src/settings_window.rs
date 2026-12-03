@@ -3,9 +3,11 @@
 //! NEW IN THIS PORT: the original has no settings window, only its menu.
 //! This one shows the same settings as the menu bar (it uses the same
 //! [`MenuAction`]s, labels and rules from [`crate::settings`]), plus the
-//! ones the menu cannot hold: the proxy, a fixed window title and the
-//! custom CSS files. Plugin details (API port, SponsorBlock categories,
-//! ...) are still edited in config.json ("Edit config.json" under Advanced).
+//! ones the menu cannot hold: the proxy, a fixed window title, the custom
+//! CSS files, the downloader, and the details of the API server,
+//! SponsorBlock, synced lyrics and the scrobbler (under their switches on the
+//! Plugins page). Everything else is edited in config.json ("Edit
+//! config.json" under Advanced).
 //!
 //! HOW IT WORKS: the window is a separate process with its own toolkit
 //! (`egui` through `eframe`; it needs its own event loop, which cannot share
@@ -22,12 +24,18 @@
 //! tests (with `egui_kittest`, which clicks through the UI headlessly) use a
 //! fake instead of the real config.json.
 
-use crate::config::{AudioFormat, Config, DownloaderConfig};
+use crate::config::{
+    ApiServerConfig, AudioFormat, AuthStrategy, Config, DownloaderConfig, ScrobblerConfig,
+    SponsorBlockConfig, SyncedLyricsConfig,
+};
 use crate::instance::{self, Lock};
 use crate::pickers;
-use crate::settings::{self, MenuAction, PLUGINS, TrayMode};
+use crate::settings::{self, MenuAction, PLUGINS, PluginSwitch, TrayMode};
 use crate::themes::ColorTheme;
 use eframe::egui::{self, Color32, ScrollArea, ViewportCommand};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
@@ -75,6 +83,57 @@ const SIGN_IN_LABEL: &str = "Download with my YouTube Music sign-in";
 
 /// The downloader plugin's key under `plugins` in config.json.
 const DOWNLOADER: &str = "downloader";
+/// The API server's key under `plugins`.
+const API_SERVER: &str = "api-server";
+/// SponsorBlock's key under `plugins`.
+const SPONSORBLOCK: &str = "sponsorblock";
+/// Synced lyrics' key under `plugins`.
+const SYNCED_LYRICS: &str = "synced-lyrics";
+/// The scrobbler's key under `plugins`.
+const SCROBBLER: &str = "scrobbler";
+
+/// The SponsorBlock categories that can be skipped (name, label), in the
+/// order SponsorBlock lists them. Categories in config.json that are not
+/// here are kept as they are.
+const SPONSORBLOCK_CATEGORIES: [(&str, &str); 8] = [
+    ("sponsor", "Sponsor"),
+    ("selfpromo", "Unpaid or self promotion"),
+    ("interaction", "Interaction reminder (subscribe, like)"),
+    ("intro", "Intermission or intro animation"),
+    ("outro", "Endcards or credits"),
+    ("preview", "Preview or recap"),
+    ("filler", "Filler tangent"),
+    ("music_offtopic", "Non-music part of a music video"),
+];
+
+/// The synced lyrics' line effects (value, label).
+const LINE_EFFECTS: [(&str, &str); 4] = [
+    ("fancy", "Fancy (large, glowing)"),
+    ("scale", "Scale"),
+    ("offset", "Offset"),
+    ("focus", "Focus"),
+];
+
+/// A yes/no scrobbler rule: its label, and a function giving the setting
+/// it switches (a plain function pointer, like a Python lambda without
+/// captured variables).
+type ScrobblerRule = (&'static str, fn(&mut ScrobblerConfig) -> &mut bool);
+
+/// The scrobbler's yes/no rules.
+const SCROBBLER_RULES: [ScrobblerRule; 3] = [
+    ("Also scrobble podcasts and other videos", |s| {
+        &mut s.scrobble_other_media
+    }),
+    ("Use YouTube's alternative title when there is one", |s| {
+        &mut s.alternative_titles
+    }),
+    ("Use the first tag as the artist when there is one", |s| {
+        &mut s.alternative_artist
+    }),
+];
+
+/// The button that forgets the Last.fm session.
+const LASTFM_SIGN_OUT: &str = "Sign out of Last.fm";
 
 /// Plugin sub-options, shown under their plugin (plugin id, option).
 const PLUGIN_OPTIONS: [(&str, MenuAction); 3] = [
@@ -225,6 +284,14 @@ pub struct SettingsApp<H: SettingsHost> {
     download_folder: String,
     /// The yt-dlp program text box, saved when it loses focus.
     yt_dlp_path: String,
+    /// The API server's address text box, saved when it loses focus.
+    api_hostname: String,
+    /// The API server's port text box, saved when it loses focus.
+    api_port: String,
+    /// The lyrics placeholder text box, saved when it loses focus.
+    lyrics_placeholder: String,
+    /// The ListenBrainz token text box (shown hidden), saved when it loses focus.
+    listenbrainz_token: String,
     /// A change was saved that only takes effect after a restart.
     restart_needed: bool,
     /// The last problem or note, shown at the bottom.
@@ -248,6 +315,10 @@ impl<H: SettingsHost> SettingsApp<H> {
             window_title: String::new(),
             download_folder: String::new(),
             yt_dlp_path: String::new(),
+            api_hostname: String::new(),
+            api_port: String::new(),
+            lyrics_placeholder: String::new(),
+            listenbrainz_token: String::new(),
             restart_needed: false,
             status: None,
             shown_theme: None,
@@ -292,6 +363,16 @@ impl<H: SettingsHost> SettingsApp<H> {
         let downloader: DownloaderConfig = cfg.plugin(DOWNLOADER);
         self.download_folder = downloader.download_folder;
         self.yt_dlp_path = downloader.yt_dlp_path;
+        let api: ApiServerConfig = cfg.plugin(API_SERVER);
+        self.api_hostname = api.hostname;
+        self.api_port = api.port.to_string();
+        // Only a plain-text placeholder is editable here (not an animation).
+        let lyrics: SyncedLyricsConfig = cfg.plugin(SYNCED_LYRICS);
+        if let Value::String(text) = lyrics.default_text_string {
+            self.lyrics_placeholder = text;
+        }
+        let scrobbler: ScrobblerConfig = cfg.plugin(SCROBBLER);
+        self.listenbrainz_token = scrobbler.scrobblers.listenbrainz.token.unwrap_or_default();
         self.cfg = cfg;
         self.seen = modified;
     }
@@ -474,11 +555,226 @@ impl<H: SettingsHost> SettingsApp<H> {
     fn plugins(&mut self, ui: &mut egui::Ui) {
         for (i, plugin) in PLUGINS.iter().enumerate() {
             self.check(ui, MenuAction::Plugin(i));
+            let on = settings::plugin_flag(&self.cfg, plugin);
             if let Some((_, option)) = PLUGIN_OPTIONS.iter().find(|(id, _)| *id == plugin.id) {
-                let on = settings::plugin_flag(&self.cfg, plugin);
                 ui.indent(plugin.id, |ui| {
                     ui.add_enabled_ui(on, |ui| self.check(ui, *option));
                 });
+            }
+            if let Some(details) = Self::details_of(plugin) {
+                ui.indent(plugin.id, |ui| {
+                    ui.add_enabled_ui(on, |ui| {
+                        egui::CollapsingHeader::new(format!("{} settings", plugin.label))
+                            .id_salt(plugin.id)
+                            .show(ui, |ui| details(self, ui));
+                    });
+                });
+            }
+        }
+    }
+
+    /// The panel with `plugin`'s details, for the plugins that have one.
+    /// (`fn(&mut Self, ...)` is a plain function pointer to one of the
+    /// methods below.)
+    fn details_of(plugin: &PluginSwitch) -> Option<fn(&mut Self, &mut egui::Ui)> {
+        match plugin.id {
+            API_SERVER => Some(Self::api_server),
+            SPONSORBLOCK => Some(Self::sponsorblock),
+            SYNCED_LYRICS => Some(Self::synced_lyrics),
+            SCROBBLER => Some(Self::scrobbler),
+            _ => None,
+        }
+    }
+
+    /// API server: address, port, approval, approved programs.
+    fn api_server(&mut self, ui: &mut egui::Ui) {
+        let api: ApiServerConfig = self.cfg.plugin(API_SERVER);
+        let edited = text_setting(
+            ui,
+            "Address (127.0.0.1: this computer only; 0.0.0.0: other devices too)",
+            &mut self.api_hostname,
+        );
+        if let Some(hostname) = edited {
+            if hostname.is_empty() {
+                self.api_hostname.clone_from(&api.hostname);
+            } else {
+                self.edit_plugin(API_SERVER, |a: &mut ApiServerConfig| {
+                    a.hostname.clone_from(&hostname);
+                });
+            }
+        }
+        if let Some(port) = text_setting(ui, "Port", &mut self.api_port) {
+            // `parse::<u16>` accepts 0-65535; port 0 would pick a random one.
+            match port.parse::<u16>() {
+                Ok(port) if port > 0 => {
+                    self.edit_plugin(API_SERVER, |a: &mut ApiServerConfig| a.port = port);
+                }
+                _ => {
+                    self.api_port = api.port.to_string();
+                    self.status = Some("The port must be a number from 1 to 65535.".into());
+                }
+            }
+        }
+
+        ui.label("Programs on other devices");
+        for (strategy, label) in [
+            (
+                AuthStrategy::AuthAtFirst,
+                "must be approved once (perry asks)",
+            ),
+            (
+                AuthStrategy::Disabled,
+                "need no approval (anyone who can reach the port has control)",
+            ),
+        ] {
+            if ui.radio(api.auth_strategy == strategy, label).clicked() {
+                self.edit_plugin(API_SERVER, |a: &mut ApiServerConfig| {
+                    a.auth_strategy = strategy;
+                });
+            }
+        }
+
+        ui.label("Approved programs");
+        if api.authorized_clients.is_empty() {
+            ui.weak("(none)");
+        }
+        let mut revoke = None;
+        for client in &api.authorized_clients {
+            ui.horizontal(|ui| {
+                if ui.button("Revoke").clicked() {
+                    revoke = Some(client.clone());
+                }
+                ui.label(client);
+            });
+        }
+        if let Some(client) = revoke {
+            self.edit_plugin(API_SERVER, |a: &mut ApiServerConfig| {
+                a.authorized_clients.retain(|c| *c != client);
+            });
+        }
+    }
+
+    /// SponsorBlock: which segments to skip.
+    fn sponsorblock(&mut self, ui: &mut egui::Ui) {
+        ui.label("Skip these parts");
+        let categories = self
+            .cfg
+            .plugin::<SponsorBlockConfig>(SPONSORBLOCK)
+            .categories;
+        for (name, label) in SPONSORBLOCK_CATEGORIES {
+            let mut on = categories.iter().any(|c| c == name);
+            if ui.checkbox(&mut on, label).changed() {
+                self.edit_plugin(SPONSORBLOCK, |s: &mut SponsorBlockConfig| {
+                    s.categories.retain(|c| c != name);
+                    if on {
+                        s.categories.push(name.to_owned());
+                    }
+                });
+            }
+        }
+    }
+
+    /// Synced lyrics: search, time codes, placeholder, line effect.
+    fn synced_lyrics(&mut self, ui: &mut egui::Ui) {
+        let lyrics: SyncedLyricsConfig = self.cfg.plugin(SYNCED_LYRICS);
+        let mut inexact = lyrics.show_lyrics_even_if_inexact;
+        if ui
+            .checkbox(&mut inexact, "Also show lyrics from a looser search")
+            .changed()
+        {
+            self.edit_plugin(SYNCED_LYRICS, |l: &mut SyncedLyricsConfig| {
+                l.show_lyrics_even_if_inexact = inexact;
+            });
+        }
+        let mut time_codes = lyrics.show_time_codes;
+        if ui
+            .checkbox(&mut time_codes, "Show time codes before each line")
+            .changed()
+        {
+            self.edit_plugin(SYNCED_LYRICS, |l: &mut SyncedLyricsConfig| {
+                l.show_time_codes = time_codes;
+            });
+        }
+
+        if lyrics.default_text_string.is_string() {
+            let edited = text_setting(
+                ui,
+                "Shown during instrumental parts",
+                &mut self.lyrics_placeholder,
+            );
+            if let Some(text) = edited {
+                self.edit_plugin(SYNCED_LYRICS, |l: &mut SyncedLyricsConfig| {
+                    l.default_text_string = Value::String(text.clone());
+                });
+            }
+        } else {
+            ui.weak("Instrumental parts show an animation (set in config.json).");
+        }
+
+        ui.label("Line effect");
+        for (effect, label) in LINE_EFFECTS {
+            if ui.radio(lyrics.line_effect == effect, label).clicked() {
+                self.edit_plugin(SYNCED_LYRICS, |l: &mut SyncedLyricsConfig| {
+                    effect.clone_into(&mut l.line_effect);
+                });
+            }
+        }
+    }
+
+    /// Scrobbler: the services, Last.fm sign-in, ListenBrainz token, rules.
+    fn scrobbler(&mut self, ui: &mut egui::Ui) {
+        let mut scrobbler: ScrobblerConfig = self.cfg.plugin(SCROBBLER);
+        let lastfm = &scrobbler.scrobblers.lastfm;
+        let mut on = lastfm.enabled;
+        if ui.checkbox(&mut on, "Last.fm").changed() {
+            self.edit_plugin(SCROBBLER, |s: &mut ScrobblerConfig| {
+                s.scrobblers.lastfm.enabled = on;
+            });
+        }
+        ui.indent("lastfm", |ui| {
+            if lastfm.session_key.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label("Signed in.");
+                    if ui.button(LASTFM_SIGN_OUT).clicked() {
+                        self.edit_plugin(SCROBBLER, |s: &mut ScrobblerConfig| {
+                            s.scrobblers.lastfm.session_key = None;
+                        });
+                        // The app only reads the session when it starts.
+                        self.restart_needed = true;
+                    }
+                });
+            } else {
+                ui.weak(
+                    "Not signed in. When perry starts, it opens last.fm in your browser to \
+                     approve it. Needs LASTFM_API_KEY and LASTFM_SECRET in perry's .env file.",
+                );
+            }
+        });
+
+        let mut on = scrobbler.scrobblers.listenbrainz.enabled;
+        if ui.checkbox(&mut on, "ListenBrainz").changed() {
+            self.edit_plugin(SCROBBLER, |s: &mut ScrobblerConfig| {
+                s.scrobblers.listenbrainz.enabled = on;
+            });
+        }
+        ui.indent("listenbrainz", |ui| {
+            let edited = text_field(
+                ui,
+                "User token (LISTENBRAINZ_TOKEN in .env, if set, is used instead)",
+                &mut self.listenbrainz_token,
+                true,
+            );
+            if let Some(token) = edited {
+                self.edit_plugin(SCROBBLER, |s: &mut ScrobblerConfig| {
+                    s.scrobblers.listenbrainz.token = (!token.is_empty()).then(|| token.clone());
+                });
+            }
+        });
+
+        for (label, field) in SCROBBLER_RULES {
+            let mut on = *field(&mut scrobbler);
+            if ui.checkbox(&mut on, label).changed() {
+                self.edit_plugin(SCROBBLER, |s: &mut ScrobblerConfig| *field(s) = on);
             }
         }
     }
@@ -555,21 +851,29 @@ impl<H: SettingsHost> SettingsApp<H> {
         );
     }
 
-    /// Change the downloader's settings with `edit` and save them, if that
-    /// changes anything. `edit` runs on the settings as just re-read from
-    /// config.json, so other edits made meanwhile are kept.
-    fn edit_downloader(&mut self, edit: impl Fn(&mut DownloaderConfig)) {
-        let mut wanted: DownloaderConfig = self.cfg.plugin(DOWNLOADER);
-        let before = wanted.clone();
+    /// Change plugin `id`'s settings (typed as `T`) with `edit` and save
+    /// them, if that changes anything. `edit` runs again on the settings as
+    /// just re-read from config.json, so other edits made meanwhile are kept.
+    fn edit_plugin<T>(&mut self, id: &str, edit: impl Fn(&mut T))
+    where
+        T: DeserializeOwned + Serialize + Default + Clone + PartialEq,
+    {
+        let before: T = self.cfg.plugin(id);
+        let mut wanted = before.clone();
         edit(&mut wanted);
         if wanted == before {
             return;
         }
         self.change(|cfg| {
-            let mut downloader: DownloaderConfig = cfg.plugin(DOWNLOADER);
-            edit(&mut downloader);
-            cfg.set_plugin(DOWNLOADER, &downloader);
+            let mut plugin: T = cfg.plugin(id);
+            edit(&mut plugin);
+            cfg.set_plugin(id, &plugin);
         });
+    }
+
+    /// [`Self::edit_plugin`] for the downloader.
+    fn edit_downloader(&mut self, edit: impl Fn(&mut DownloaderConfig)) {
+        self.edit_plugin(DOWNLOADER, edit);
     }
 
     fn advanced(&mut self, ui: &mut egui::Ui) {
@@ -588,7 +892,7 @@ impl<H: SettingsHost> SettingsApp<H> {
             self.change(|cfg| cfg.options.proxy = proxy);
         }
         ui.separator();
-        ui.label("Plugin details (API port, SponsorBlock categories, ...) are in config.json.");
+        ui.label("Other details (Discord, the equalizer's filters, ...) are in config.json.");
         if ui.button(MenuAction::EditConfig.label()).clicked() {
             self.host.open_config_file();
         }
@@ -599,8 +903,15 @@ impl<H: SettingsHost> SettingsApp<H> {
 /// leaves it (Enter, Tab or a click elsewhere), so a setting is saved once
 /// rather than on every key.
 fn text_setting(ui: &mut egui::Ui, label: &str, text: &mut String) -> Option<String> {
+    text_field(ui, label, text, false)
+}
+
+/// [`text_setting`], with the text shown as dots when `hidden` (a token).
+fn text_field(ui: &mut egui::Ui, label: &str, text: &mut String, hidden: bool) -> Option<String> {
     let label = ui.label(label);
-    let edit = ui.text_edit_singleline(text).labelled_by(label.id);
+    let edit = ui
+        .add(egui::TextEdit::singleline(text).password(hidden))
+        .labelled_by(label.id);
     edit.lost_focus().then(|| text.trim().to_owned())
 }
 
@@ -977,6 +1288,149 @@ mod tests {
         h.get_by_label("Equalizer: bass booster").click();
         h.run();
         assert_eq!(h.state().host.writes.get(), 1);
+    }
+
+    /// A harness on the Plugins page with `plugin`'s details opened.
+    fn plugin_details(config: &str, plugin: &str) -> Harness<'static, App> {
+        // The lyrics placeholder "♪" is not in egui's font; the real window
+        // draws it with a system font (eframe's `system_fonts`), the test
+        // harness has none. Tall, so every option is on screen to click.
+        let mut h = Harness::builder()
+            .with_size([620.0, 1600.0])
+            .allow_missing_glyphs()
+            .build_ui_state(
+                |ui, app: &mut App| app.show(ui),
+                SettingsApp::new(FakeHost::with(config)),
+            );
+        h.get_by_label("Plugins").click();
+        h.run();
+        h.get_by_label(&format!("{plugin} settings")).click();
+        h.run();
+        h
+    }
+
+    /// Type `text` into the box labelled `label` and leave it.
+    fn type_into(h: &mut Harness<'static, App>, label: &str, text: &str) {
+        let field = h.get_by_label(label);
+        field.focus();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        h.get_by_label(label).type_text(text);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+    }
+
+    #[test]
+    fn api_server_details() {
+        let mut h = plugin_details(
+            r#"{"plugins":{"api-server":{"enabled":true,"authorizedClients":["phone","tv"]}}}"#,
+            "API server",
+        );
+        let saved = |h: &Harness<'static, App>| -> ApiServerConfig {
+            h.state().host.saved().plugin(API_SERVER)
+        };
+
+        type_into(&mut h, "Port", "8080");
+        assert_eq!(saved(&h).port, 8080);
+        assert!(h.query_by_label("Restart perry now").is_some());
+
+        type_into(&mut h, "Port", "99999");
+        assert_eq!(saved(&h).port, 8080, "an impossible port is not saved");
+        assert!(h.query_by_label_contains("from 1 to 65535").is_some());
+        assert_eq!(h.state().api_port, "8080");
+
+        h.get_by_label_contains("need no approval").click();
+        h.run();
+        assert_eq!(saved(&h).auth_strategy, AuthStrategy::Disabled);
+
+        h.get_all_by_label("Revoke")
+            .next()
+            .expect("a revoke button")
+            .click();
+        h.run();
+        assert_eq!(saved(&h).authorized_clients, ["tv"]);
+    }
+
+    #[test]
+    fn sponsorblock_categories_keep_unknown_ones() {
+        let mut h = plugin_details(
+            r#"{"plugins":{"sponsorblock":{"enabled":true,"categories":["sponsor","custom"]}}}"#,
+            "SponsorBlock",
+        );
+
+        h.get_by_label("Sponsor").click();
+        h.run();
+        h.get_by_label("Filler tangent").click();
+        h.run();
+
+        let saved: SponsorBlockConfig = h.state().host.saved().plugin(SPONSORBLOCK);
+        assert_eq!(saved.categories, ["custom", "filler"]);
+    }
+
+    #[test]
+    fn synced_lyrics_options() {
+        // Synced lyrics are on by default.
+        let mut h = plugin_details("{}", "Synced lyrics");
+
+        h.get_by_label("Show time codes before each line").click();
+        h.run();
+        h.get_by_label("Focus").click();
+        h.run();
+        type_into(&mut h, "Shown during instrumental parts", "...");
+
+        let saved: SyncedLyricsConfig = h.state().host.saved().plugin(SYNCED_LYRICS);
+        assert!(saved.show_time_codes);
+        assert_eq!(saved.line_effect, "focus");
+        assert_eq!(saved.default_text_string, Value::String("...".into()));
+    }
+
+    #[test]
+    fn scrobbler_sign_out_and_token() {
+        let mut h = plugin_details(
+            r#"{"plugins":{"scrobbler":{"enabled":true,
+                "scrobblers":{"lastfm":{"enabled":true,"sessionKey":"abc"}}}}}"#,
+            "Scrobbler (Last.fm, ListenBrainz)",
+        );
+        let saved = |h: &Harness<'static, App>| -> ScrobblerConfig {
+            h.state().host.saved().plugin(SCROBBLER)
+        };
+
+        h.get_by_label(LASTFM_SIGN_OUT).click();
+        h.run();
+        assert_eq!(saved(&h).scrobblers.lastfm.session_key, None);
+        // The app ignores session changes, so the window offers the restart.
+        assert!(h.query_by_label("Restart perry now").is_some());
+        assert!(h.query_by_label_contains("Not signed in").is_some());
+
+        h.get_by_label("ListenBrainz").click();
+        h.run();
+        let token_label = "User token (LISTENBRAINZ_TOKEN in .env, if set, is used instead)";
+        type_into(&mut h, token_label, " secret-token ");
+        let listenbrainz = saved(&h).scrobblers.listenbrainz;
+        assert!(listenbrainz.enabled);
+        assert_eq!(listenbrainz.token.as_deref(), Some("secret-token"));
+        assert!(
+            h.query_by_label_contains("secret-token").is_none(),
+            "the token is not shown"
+        );
+
+        h.get_by_label("Also scrobble podcasts and other videos")
+            .click();
+        h.run();
+        assert!(!saved(&h).scrobble_other_media);
+    }
+
+    #[test]
+    fn details_of_a_plugin_that_is_off_stay_closed() {
+        let mut h = harness(FakeHost::with("{}"));
+        h.get_by_label("Plugins").click();
+        h.run();
+
+        h.get_by_label("API server settings").click();
+        h.run();
+
+        assert!(h.query_by_label("Port").is_none());
     }
 
     #[test]

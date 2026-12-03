@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 251 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 256 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -295,10 +295,21 @@ not ask every time: the window shows *Restart perry now* once instead. Opening
 it again brings the open one to the front.
 
 It uses the same colour theme as perry (dark by default, light, dark blue or
-gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Plugin details
-(API port, SponsorBlock categories, ...) are still edited in config.json
-(*Advanced > Edit config.json*). Text fields are saved when you press Enter or
-leave them.
+gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Text fields are
+saved when you press Enter or leave them.
+
+On the Plugins page, four plugins have a *... settings* section under their
+switch (greyed out while the plugin is off):
+
+| Plugin | Settings |
+|---|---|
+| API server | address, port, whether programs on other devices must be approved, and the approved programs (each with *Revoke*) |
+| SponsorBlock | which parts to skip (sponsor, self promotion, intro, ...); categories it does not list are kept |
+| Synced lyrics | the looser search, time codes, the text shown during instrumental parts, the line effect |
+| Scrobbler | Last.fm on/off and *Sign out of Last.fm* (perry asks you to approve it again on the next start), ListenBrainz on/off and its user token (shown hidden), and the scrobbling rules |
+
+The rest (Discord, the equalizer's filters, ...) is edited in config.json
+(*Advanced > Edit config.json*).
 
 ### Log files
 
