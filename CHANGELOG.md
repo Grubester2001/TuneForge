@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- perry's yt-dlp and ffmpeg downloads are written straight to disk and hashed as they arrive, instead
+  of being held in memory (the ffmpeg build is 92 MB); archives are unpacked from that file.
+  `http::Fetch` streams (`get_into`); `get` stays for small files.
+
 ### Added
 
 - Downloads carry the song's details: title, artist, album, genre and date, and the cover as a

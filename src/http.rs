@@ -2,6 +2,7 @@
 //! (LRCLib lyrics search, the GitHub update check, song covers, yt-dlp),
 //! and [`Fetch`], the "download this URL" interface tests replace with a fake.
 
+use std::io::{self, Write};
 use std::sync::LazyLock;
 use std::time::Duration;
 use thiserror::Error;
@@ -28,22 +29,45 @@ pub static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-/// A download that failed: no connection, an error status, a timeout, or a
-/// body larger than allowed.
+/// A download that failed: no connection, an error status, a timeout, a
+/// body larger than allowed, or the body could not be written.
 #[derive(Debug, Error)]
 #[error("{0}")]
 pub struct FetchError(#[from] ureq::Error);
 
+impl From<io::Error> for FetchError {
+    fn from(e: io::Error) -> Self {
+        Self(ureq::Error::Io(e))
+    }
+}
+
 /// Something that can download a URL. [`HttpFetch`] in the app, a fake in
 /// tests. (A trait is Rust's version of an abstract base class / Protocol.)
 pub trait Fetch {
-    /// The body at `url`, at most `limit` bytes.
+    /// Write the body at `url`, at most `limit` bytes, into `sink` as it
+    /// arrives, so a large file never has to fit in memory.
+    ///
+    /// # Returns
+    ///
+    /// How many bytes were written.
     ///
     /// # Errors
     ///
-    /// Returns [`FetchError`] if the request fails or the body is larger
-    /// than `limit`.
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, FetchError>;
+    /// Returns [`FetchError`] if the request fails, the body is larger than
+    /// `limit`, or `sink` refuses it.
+    fn get_into(&self, url: &str, limit: u64, sink: &mut dyn Write) -> Result<u64, FetchError>;
+
+    /// The whole body at `url`, at most `limit` bytes, in memory (for small
+    /// files such as covers and checksum lists).
+    ///
+    /// # Errors
+    ///
+    /// As [`Fetch::get_into`].
+    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+        let mut body = Vec::new();
+        self.get_into(url, limit, &mut body)?;
+        Ok(body)
+    }
 }
 
 /// Downloads through the shared [`AGENT`], with a time limit for the whole
@@ -67,16 +91,14 @@ impl Default for HttpFetch {
 }
 
 impl Fetch for HttpFetch {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
-        Ok(AGENT
+    fn get_into(&self, url: &str, limit: u64, sink: &mut dyn Write) -> Result<u64, FetchError> {
+        let mut response = AGENT
             .get(url)
             .config()
             .timeout_global(Some(self.timeout))
             .build()
-            .call()?
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()?)
+            .call()?;
+        let mut body = response.body_mut().with_config().limit(limit).reader();
+        Ok(io::copy(&mut body, sink)?)
     }
 }

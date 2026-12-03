@@ -265,10 +265,16 @@ mod tests {
     }
 
     impl Fetch for FakeDownload {
-        fn get(&self, _url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+        fn get_into(
+            &self,
+            _url: &str,
+            limit: u64,
+            sink: &mut dyn io::Write,
+        ) -> Result<u64, FetchError> {
             self.calls.set(self.calls.get() + 1);
             assert_eq!(limit, MAX_DOWNLOAD_BYTES);
-            Ok(self.body.clone())
+            sink.write_all(&self.body)?;
+            Ok(self.body.len() as u64)
         }
     }
 

@@ -28,7 +28,7 @@ use crate::http::{Fetch, FetchError};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use thiserror::Error;
@@ -289,25 +289,21 @@ impl ManagedTool {
         on_fetch: impl FnOnce(),
     ) -> Result<(), InstallError> {
         let tool = self.tool;
-        let get = |file: &str, limit| {
-            fetch
-                .get(&format!("{}/{file}", tool.releases), limit)
-                .map_err(|source| InstallError::Fetch {
-                    tool: tool.name,
-                    source,
-                })
-        };
-        let sums = get(tool.sums, MAX_SUMS_BYTES)?;
+        let sums = fetch
+            .get(&self.url(tool.sums), MAX_SUMS_BYTES)
+            .map_err(|source| self.fetch_error(source))?;
         let expected = listed_hash(&String::from_utf8_lossy(&sums), tool.asset)
             .ok_or(InstallError::NotListed(tool.asset))?;
         let recorded = fs::read_to_string(self.dir.join(INSTALLED_RECORD)).ok();
         if !(installed && recorded.as_deref().map(str::trim) == Some(expected.as_str())) {
             on_fetch();
-            let bytes = get(tool.asset, MAX_DOWNLOAD_BYTES)?;
-            if to_hex(&Sha256::digest(&bytes)) != expected {
-                return Err(InstallError::BadChecksum(tool.name));
-            }
-            self.install(&bytes, &expected)?;
+            // Downloaded next to the copy, so it can be renamed into place.
+            let download = self.dir.with_extension("download");
+            let result = self
+                .download_checked(fetch, &download, &expected)
+                .and_then(|()| self.install(&download, &expected));
+            let _ = fs::remove_file(&download);
+            result?;
             eprintln!(
                 "[tools] installed the latest {} in {}",
                 tool.name,
@@ -317,6 +313,46 @@ impl ManagedTool {
         fs::write(self.dir.join(CHECK_MARKER), b"").map_err(|source| self.io(source))
     }
 
+    /// The URL of a file in the tool's release.
+    fn url(&self, file: &str) -> String {
+        format!("{}/{file}", self.tool.releases)
+    }
+
+    fn fetch_error(&self, source: FetchError) -> InstallError {
+        InstallError::Fetch {
+            tool: self.tool.name,
+            source,
+        }
+    }
+
+    /// Download the release file into `path`, hashing it as it arrives (it
+    /// is never held in memory whole), and check it is the file the
+    /// checksum list names.
+    fn download_checked(
+        &self,
+        fetch: &impl Fetch,
+        path: &Path,
+        expected: &str,
+    ) -> Result<(), InstallError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| self.io(e))?;
+        }
+        let file = fs::File::create(path).map_err(|e| self.io(e))?;
+        let mut sink = HashingWriter {
+            inner: io::BufWriter::new(file),
+            hasher: Sha256::new(),
+        };
+        fetch
+            .get_into(&self.url(self.tool.asset), MAX_DOWNLOAD_BYTES, &mut sink)
+            .map_err(|source| self.fetch_error(source))?;
+        sink.inner.flush().map_err(|e| self.io(e))?;
+        if to_hex(&sink.hasher.finalize()) == expected {
+            Ok(())
+        } else {
+            Err(InstallError::BadChecksum(self.tool.name))
+        }
+    }
+
     fn io(&self, source: io::Error) -> InstallError {
         InstallError::Io {
             tool: self.tool.name,
@@ -324,13 +360,14 @@ impl ManagedTool {
         }
     }
 
-    /// Unpack `bytes` into a staging folder, then swap it in for the copy.
-    fn install(&self, bytes: &[u8], hash: &str) -> Result<(), InstallError> {
+    /// Unpack the downloaded `file` into a staging folder, then swap it in
+    /// for the copy.
+    fn install(&self, file: &Path, hash: &str) -> Result<(), InstallError> {
         let staging = self.dir.with_extension("new");
         let old = self.dir.with_extension("old");
         let _ = fs::remove_dir_all(&staging);
         fs::create_dir_all(&staging).map_err(|e| self.io(e))?;
-        let unpacked = self.unpack(bytes, &staging).and_then(|()| {
+        let unpacked = self.unpack(file, &staging).and_then(|()| {
             if staging.join(self.tool.program).is_file() {
                 Ok(())
             } else {
@@ -351,16 +388,19 @@ impl ManagedTool {
         Ok(())
     }
 
-    /// Put the release file's program(s) into `into`.
-    fn unpack(&self, bytes: &[u8], into: &Path) -> Result<(), InstallError> {
+    /// Put the release `file`'s program(s) into `into`.
+    fn unpack(&self, file: &Path, into: &Path) -> Result<(), InstallError> {
         match self.tool.package {
             Package::Program => {
-                write_program(&into.join(self.tool.program), bytes).map_err(|e| self.io(e))
+                let program = into.join(self.tool.program);
+                fs::rename(file, &program)
+                    .and_then(|()| make_runnable(&program))
+                    .map_err(|e| self.io(e))
             }
             #[cfg(windows)]
-            Package::Zip => unzip_bin(bytes, into).map_err(|e| self.io(e)),
+            Package::Zip => unzip_bin(file, into).map_err(|e| self.io(e)),
             #[cfg(not(windows))]
-            Package::TarXz => untar_xz_bin(bytes, into).map_err(|e| self.io(e)),
+            Package::TarXz => untar_xz_bin(file, into).map_err(|e| self.io(e)),
             // The other system's archive type is never fetched here.
             #[cfg(windows)]
             Package::TarXz => Err(InstallError::Unsupported(self.tool.name)),
@@ -370,21 +410,40 @@ impl ManagedTool {
     }
 }
 
-/// Write a program file, runnable (on Linux, mode 755).
-fn write_program(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    fs::write(path, bytes)?;
+/// A writer that also hashes everything written through it.
+struct HashingWriter<W> {
+    inner: W,
+    hasher: Sha256,
+}
+
+impl<W: Write> Write for HashingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Make a program file runnable (on Linux, mode 755; Windows needs nothing).
+fn make_runnable(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
     }
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 
 /// Copy the files in a zip archive's `bin` folder into `into`.
 #[cfg(windows)]
-fn unzip_bin(bytes: &[u8], into: &Path) -> io::Result<()> {
-    let mut archive = zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(io::Error::other)?;
+fn unzip_bin(archive: &Path, into: &Path) -> io::Result<()> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(archive)?).map_err(io::Error::other)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(io::Error::other)?;
         if !entry.is_file() {
@@ -400,10 +459,11 @@ fn unzip_bin(bytes: &[u8], into: &Path) -> io::Result<()> {
 }
 
 /// Copy the files in a tar.xz archive's `bin` folder into `into`. The
-/// archive is decompressed while it is read, never held unpacked in memory.
+/// archive is decompressed while it is read, never held in memory.
 #[cfg(not(windows))]
-fn untar_xz_bin(bytes: &[u8], into: &Path) -> io::Result<()> {
-    let mut archive = tar::Archive::new(liblzma::read::XzDecoder::new(bytes));
+fn untar_xz_bin(archive: &Path, into: &Path) -> io::Result<()> {
+    let compressed = io::BufReader::new(fs::File::open(archive)?);
+    let mut archive = tar::Archive::new(liblzma::read::XzDecoder::new(compressed));
     for entry in archive.entries()? {
         let mut entry = entry?;
         if !entry.header().entry_type().is_file() {
@@ -411,9 +471,9 @@ fn untar_xz_bin(bytes: &[u8], into: &Path) -> io::Result<()> {
         }
         let path = entry.path()?.to_string_lossy().into_owned();
         if let Some(name) = bin_file_name(&path) {
-            let mut contents = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or(0));
-            io::Read::read_to_end(&mut entry, &mut contents)?;
-            write_program(&into.join(name), &contents)?;
+            let target = into.join(name);
+            io::copy(&mut entry, &mut fs::File::create(&target)?)?;
+            make_runnable(&target)?;
         }
     }
     Ok(())
@@ -472,14 +532,20 @@ mod tests {
     }
 
     impl Fetch for FakeRelease {
-        fn get(&self, url: &str, _limit: u64) -> Result<Vec<u8>, FetchError> {
+        fn get_into(
+            &self,
+            url: &str,
+            _limit: u64,
+            sink: &mut dyn Write,
+        ) -> Result<u64, FetchError> {
             self.requests.borrow_mut().push(url.to_owned());
-            self.files
-                .borrow()
+            let files = self.files.borrow();
+            let (_, bytes) = files
                 .iter()
                 .find(|(name, _)| url == format!("{RELEASES}/{name}"))
-                .map(|(_, bytes)| bytes.clone())
-                .ok_or_else(|| FetchError::from(ureq::Error::StatusCode(404)))
+                .ok_or_else(|| FetchError::from(ureq::Error::StatusCode(404)))?;
+            sink.write_all(bytes)?;
+            Ok(bytes.len() as u64)
         }
     }
 
@@ -563,6 +629,21 @@ mod tests {
     }
 
     #[test]
+    fn the_hashing_writer_hashes_what_it_writes() {
+        let mut sink = HashingWriter {
+            inner: Vec::new(),
+            hasher: Sha256::new(),
+        };
+        sink.write_all(b"ab").expect("write");
+        sink.write_all(b"c").expect("write");
+        assert_eq!(sink.inner, b"abc");
+        assert_eq!(
+            to_hex(&sink.hasher.finalize()),
+            to_hex(&Sha256::digest(b"abc"))
+        );
+    }
+
+    #[test]
     fn a_download_that_does_not_match_its_checksum_is_refused() {
         let copy = managed("bad", test_tool(Package::Program, "tool.bin", "tool.bin"));
         let release = FakeRelease::with("tool.bin", b"tampered", Some(b"original"));
@@ -573,6 +654,8 @@ mod tests {
 
         assert!(matches!(error, InstallError::BadChecksum(_)), "{error}");
         assert!(!copy.program().exists());
+        // The refused download is not left behind.
+        assert!(!copy.dir().with_extension("download").exists());
     }
 
     #[test]
