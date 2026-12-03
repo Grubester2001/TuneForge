@@ -82,6 +82,9 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 # Linux dialogs (message boxes, the CSS file picker). Same version as the one
 # tao and wry already use for the window, so nothing extra is built.
 gtk = "0.18.2"
+# Unpacking perry's own ffmpeg (src/tools.rs): tar.xz, decompressed while read.
+tar = "0.4.46"
+liblzma = "0.4.9"
 
 [target.'cfg(windows)'.dependencies]
 # Dialogs on Windows (replace Electron's dialog.showMessageBox). Linux uses
@@ -89,6 +92,8 @@ gtk = "0.18.2"
 # `common-controls-v6` allows button labels like "Relaunch"; it needs the
 # application manifest that build.rs embeds.
 rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
+# Unpacking perry's own ffmpeg (src/tools.rs): only the zip decoder for deflate.
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 # WebView2 events wry does not expose: failed page loads (offline page) and
 # crashed or hung page processes (unresponsive dialog). Same versions as wry.
 webview2-com = "0.39"

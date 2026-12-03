@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+### Added
+
+- Downloads with yt-dlp (`plugins.downloader`, "Downloader (yt-dlp)" in the Plugins menu): a
+  Download menu saves the current song as the best audio only or the best video and audio, with
+  progress and the result shown in a notice in the page. The download folder and the yt-dlp
+  program are set on the settings window's new Downloads page and need no restart.
+- Download formats: audio is saved as `.opus` (no re-encoding) or `.mp3` (`audioFormat`, chosen
+  on the Downloads page), and video as `.mp4`, or `.mkv` when the codecs do not fit, instead of
+  `.webm`. yt-dlp sorts formats by resolution, frame rate, video and audio codec, preferring
+  Opus audio and MP4/M4A as the tie-breaker. Without ffmpeg the files are saved as served, and
+  the notice says so.
+- yt-dlp needs no separate install: perry fetches the official build for the system from
+  yt-dlp's latest release on the first download, checks it against the published SHA-256
+  checksums, keeps it in its data folder and looks for a newer release at most once a day.
+  A program set in Settings > Downloads is used instead. The uninstaller removes perry's copy.
+- ffmpeg needs no separate install either: perry fetches yt-dlp's FFmpeg build for the system
+  (Windows: the 92 MB "shared" zip; Linux: the static tar.xz), checks its SHA-256, keeps only
+  its `bin` folder in `perryfmpeg`, passes it to yt-dlp with `--ffmpeg-location`, and checks
+  for a newer build monthly. An installed ffmpeg is the fallback. yt-dlp and ffmpeg share one
+  "managed tool" module (`tools.rs`, formerly `ytdlp.rs`); updates are unpacked into a staging
+  folder and swapped in only when complete.
+- One "download a URL" interface (`http::Fetch`) for covers and yt-dlp.
+- The settings window's file and folder dialogs are shared (`pickers`, `rfd` on Windows, GTK on
+  Linux), and its text settings use one helper.
+
 ## [0.1.0] - 2026-12-01
 
 The first release.

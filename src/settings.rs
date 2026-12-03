@@ -10,6 +10,7 @@ use crate::config::{
     AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
     VisualizerConfig,
 };
+use crate::downloader::Quality;
 use crate::themes::ColorTheme;
 use serde_json::{Map, Value};
 
@@ -28,7 +29,7 @@ pub struct PluginSwitch {
 }
 
 /// Every plugin in the Plugins menu, alphabetical by label.
-pub const PLUGINS: [PluginSwitch; 11] = [
+pub const PLUGINS: [PluginSwitch; 12] = [
     PluginSwitch {
         id: "do-not-track",
         label: "Ad blocker",
@@ -44,6 +45,12 @@ pub const PLUGINS: [PluginSwitch; 11] = [
     PluginSwitch {
         id: "discord",
         label: "Discord Rich Presence",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "downloader",
+        label: "Downloader (yt-dlp)",
         flag: "enabled",
         default: false,
     },
@@ -174,6 +181,10 @@ pub enum MenuAction {
     EditConfig,
     /// Options: open the settings window (`perry --settings`).
     OpenSettings,
+    /// Download: the current song, in this quality (see `downloader`).
+    Download(Quality),
+    /// Download: open the download folder.
+    OpenDownloadFolder,
     /// View: reload the page.
     Reload,
     /// View: zoom in.
@@ -223,6 +234,8 @@ impl MenuAction {
             MenuAction::RemoveCss(_) => "Remove",
             MenuAction::EditConfig => "Edit config.json",
             MenuAction::OpenSettings => "Settings...",
+            MenuAction::Download(quality) => quality.label(),
+            MenuAction::OpenDownloadFolder => "Open download folder",
             MenuAction::Reload => "Reload",
             MenuAction::ZoomIn => "Zoom in (Ctrl+=)",
             MenuAction::ZoomOut => "Zoom out (Ctrl+-)",
@@ -354,6 +367,8 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         MenuAction::ImportCss
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
+        | MenuAction::Download(_)
+        | MenuAction::OpenDownloadFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -418,6 +433,8 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::ImportCss
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
+        | MenuAction::Download(_)
+        | MenuAction::OpenDownloadFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -472,13 +489,20 @@ const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
     "/plugins/video-toggle/hideVideo",
     "/plugins/scrobbler/scrobblers/lastfm/sessionKey",
 ];
+/// Plugin settings read when they are used (a download reads its folder
+/// and program when it starts), so a change needs no restart.
+const READ_WHEN_NEEDED_PLUGINS: [&str; 3] = [
+    "/plugins/downloader/downloadFolder",
+    "/plugins/downloader/ytDlpPath",
+    "/plugins/downloader/audioFormat",
+];
 
 /// A plugin's settings with defaults filled in (through its typed config);
 /// a plugin this port does not know is compared as written.
 fn effective_plugin(cfg: &Config, id: &str) -> Value {
     use crate::config::{
-        ApiServerConfig, DiscordConfig, PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig,
-        SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
+        ApiServerConfig, DiscordConfig, DownloaderConfig, PreciseVolumeConfig, ScrobblerConfig,
+        ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
     };
     fn typed<T: serde::de::DeserializeOwned + serde::Serialize + Default>(
         cfg: &Config,
@@ -490,6 +514,7 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "do-not-track" => typed::<AdblockConfig>(cfg, id),
         "api-server" => typed::<ApiServerConfig>(cfg, id),
         "discord" => typed::<DiscordConfig>(cfg, id),
+        "downloader" => typed::<DownloaderConfig>(cfg, id),
         "equalizer" => typed::<EqualizerConfig>(cfg, id),
         "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
         "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
@@ -549,7 +574,10 @@ pub fn compare(old: &Config, new: &Config) -> Reload {
     let ids: std::collections::BTreeSet<&String> =
         old.plugins.keys().chain(new.plugins.keys()).collect();
     let strip = |id: &str, mut value: Value| {
-        for pointer in WRITTEN_BY_APP_PLUGINS {
+        for pointer in WRITTEN_BY_APP_PLUGINS
+            .iter()
+            .chain(&READ_WHEN_NEEDED_PLUGINS)
+        {
             if let Some(rest) = pointer.strip_prefix(&format!("/plugins/{id}"))
                 && let Some((parent, key)) = rest.rsplit_once('/')
                 && let Some(Value::Object(map)) = value.pointer_mut(parent)
@@ -572,8 +600,8 @@ pub fn compare(old: &Config, new: &Config) -> Reload {
 mod tests {
     use super::*;
     use crate::config::{
-        ApiServerConfig, DiscordConfig, PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig,
-        SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
+        ApiServerConfig, DiscordConfig, DownloaderConfig, PreciseVolumeConfig, ScrobblerConfig,
+        ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
     };
     use serde::Serialize;
 
@@ -591,6 +619,10 @@ mod tests {
         assert_eq!(MenuAction::ColorTheme(ColorTheme::Gray).label(), "Gray");
         assert_eq!(MenuAction::OpenSettings.label(), "Settings...");
         assert_eq!(
+            MenuAction::Download(Quality::Audio).label(),
+            "Best audio only"
+        );
+        assert_eq!(
             apply(MenuAction::OpenSettings, &mut Config::default()),
             None
         );
@@ -603,6 +635,7 @@ mod tests {
                 "do-not-track" => typed_default::<AdblockConfig>(plugin.flag),
                 "api-server" => typed_default::<ApiServerConfig>(plugin.flag),
                 "discord" => typed_default::<DiscordConfig>(plugin.flag),
+                "downloader" => typed_default::<DownloaderConfig>(plugin.flag),
                 "equalizer" => typed_default::<EqualizerConfig>(plugin.flag),
                 "shortcuts" => typed_default::<ShortcutsConfig>(plugin.flag),
                 "precise-volume" => typed_default::<PreciseVolumeConfig>(plugin.flag),
@@ -721,6 +754,23 @@ mod tests {
     #[test]
     fn nothing_changed_means_nothing_to_do() {
         assert_eq!(edited(|_| {}), Reload::default());
+    }
+
+    #[test]
+    fn download_folder_and_program_need_no_restart_but_the_switch_does() {
+        let with = |enabled: bool, folder: &'static str| {
+            move |c: &mut Config| {
+                let downloader = DownloaderConfig {
+                    enabled,
+                    download_folder: folder.into(),
+                    yt_dlp_path: "/usr/bin/yt-dlp".into(),
+                    ..DownloaderConfig::default()
+                };
+                c.set_plugin("downloader", &downloader);
+            }
+        };
+        assert_eq!(edited(with(false, "/music")), Reload::default());
+        assert!(edited(with(true, "")).restart);
     }
 
     #[test]

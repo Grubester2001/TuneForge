@@ -519,6 +519,60 @@ impl Default for SyncedLyricsConfig {
     }
 }
 
+/// `plugins.downloader` — see src/downloader.rs.
+///
+/// Keeps the original's `downloadFolder` key; its other keys (presets,
+/// playlist options) are preserved but unused. `ytDlpPath` is new: this
+/// port downloads with yt-dlp.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DownloaderConfig {
+    /// Show the Download menu.
+    pub enabled: bool,
+    /// Where downloads go; empty: the user's Downloads folder.
+    pub download_folder: String,
+    /// The yt-dlp program; empty: perry's own copy (src/tools.rs).
+    pub yt_dlp_path: String,
+    /// The file type of "best audio only" downloads.
+    pub audio_format: AudioFormat,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The file type audio downloads are saved as (`plugins.downloader.audioFormat`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioFormat {
+    /// `.opus`: YouTube's own audio codec, so only the container changes and
+    /// nothing is lost.
+    #[default]
+    Opus,
+    /// `.mp3`: re-encoded at the best variable bit rate; plays everywhere.
+    Mp3,
+}
+
+impl AudioFormat {
+    /// Every choice, in the order shown.
+    pub const ALL: [AudioFormat; 2] = [AudioFormat::Opus, AudioFormat::Mp3];
+
+    /// The name yt-dlp uses for it (`--audio-format`), also the file extension.
+    pub fn extension(self) -> &'static str {
+        match self {
+            AudioFormat::Opus => "opus",
+            AudioFormat::Mp3 => "mp3",
+        }
+    }
+
+    /// The name shown in the settings window.
+    pub fn label(self) -> &'static str {
+        match self {
+            AudioFormat::Opus => "Opus (best quality, nothing re-encoded)",
+            AudioFormat::Mp3 => "MP3 (re-encoded; plays everywhere)",
+        }
+    }
+}
+
 /// `plugins.sponsorblock` — see src/sponsorblock.rs and src/sponsorblock.js.
 ///
 /// ORIGINAL DEFAULTS (src/plugins/sponsorblock/index.ts):

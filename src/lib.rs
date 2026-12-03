@@ -34,6 +34,7 @@
 //! | "video-toggle" plugin                           | `video_toggle.js`               |
 //! | "sponsorblock" plugin                           | [`sponsorblock`] + `sponsorblock.js` |
 //! | "discord" plugin (Rich Presence)                | [`discord`]                     |
+//! | "downloader" plugin (yt-dlp here)               | [`downloader`]                  |
 //! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
@@ -56,12 +57,14 @@ pub mod bridge;
 pub mod config;
 pub mod covers;
 pub mod discord;
+pub mod downloader;
 pub mod http;
 pub mod instance;
 pub mod lyrics;
 pub mod media_keys;
 pub mod media_session;
 pub mod offline;
+pub mod pickers;
 pub mod player;
 pub mod profile_lock;
 pub mod protocol;
@@ -73,6 +76,7 @@ pub mod song_info;
 pub mod sponsorblock;
 pub mod system;
 pub mod themes;
+pub mod tools;
 pub mod tray;
 pub mod updates;
 pub mod window;

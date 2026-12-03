@@ -20,11 +20,13 @@ use global_hotkey::GlobalHotKeyEvent;
 use perry::api_server::{self, ApiEvent, CoverImage, PageRequest, PageRequests, SharedNowPlaying};
 use perry::blocklist::{self, HttpFetcher, LoadOptions};
 use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, PreciseVolumeConfig,
-    ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
+    PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
-use perry::covers::{self, Cover, CoverCache, CoverError, HttpDownload};
+use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
+use perry::downloader::{self, DownloadError, Quality};
+use perry::http::HttpFetch;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
 use perry::media_session::{self, MediaAction, MediaSession};
@@ -112,6 +114,13 @@ pub enum UserEvent {
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
     },
+    /// A download is first fetching or updating perry's copy of a tool
+    /// (yt-dlp or ffmpeg).
+    FetchingTool(&'static str),
+    /// A download moved on (percent done; see [`App::start_download`]).
+    DownloadProgress(f32),
+    /// The download finished: the saved file, or why it failed.
+    DownloadFinished(Result<downloader::Saved, DownloadError>),
     /// A song's cover was read from the cache or downloaded (see
     /// [`App::start_cover_fetch`]).
     CoverReady {
@@ -245,6 +254,7 @@ fn run() -> anyhow::Result<()> {
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
         covers,
+        download: None,
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
@@ -616,6 +626,8 @@ struct App {
     discord: Option<Presence>,
     /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
     scrobbler: Option<Scrobbler>,
+    /// The running download: the song's title and the quality.
+    download: Option<(String, Quality)>,
     /// Where song covers are kept; `None` when nothing shows them.
     covers: Option<CoverCache>,
     /// The current song's SponsorBlock segments, once looked up, so a page
@@ -709,6 +721,24 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
+            UserEvent::FetchingTool(tool) => {
+                self.show_notice(&downloader::fetching_message(tool), true);
+            }
+            UserEvent::DownloadProgress(percent) => {
+                if let Some((title, quality)) = &self.download {
+                    let text = downloader::progress_message(title, *quality, percent);
+                    self.show_notice(&text, true);
+                }
+            }
+            UserEvent::DownloadFinished(result) => {
+                if let Some((title, _)) = self.download.take() {
+                    match &result {
+                        Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
+                        Err(e) => eprintln!("[downloader] {e}"),
+                    }
+                    self.show_notice(&downloader::result_message(&title, &result), false);
+                }
+            }
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -790,6 +820,74 @@ impl App {
     /// Get a new song's cover on a background thread (disk, else network);
     /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
     /// no cover, rather than the last song's.
+    /// Download the current song with yt-dlp on a background thread (one
+    /// download at a time). Progress and the result come back as
+    /// [`UserEvent::DownloadProgress`] / [`UserEvent::DownloadFinished`]
+    /// and are shown in the page notice.
+    fn start_download(&mut self, quality: Quality) {
+        if self.download.is_some() {
+            self.show_notice("A download is already running.", false);
+            return;
+        }
+        let Some(song) = self.now_playing.read().song.clone() else {
+            self.show_notice("Nothing to download: play a song first.", false);
+            return;
+        };
+        let cfg: DownloaderConfig = self.cfg.plugin("downloader");
+        let proxy = self.proxy.clone();
+        let video_id = song.video_id.clone();
+        let spawned = std::thread::Builder::new()
+            .name("download".into())
+            .spawn(move || {
+                // Only whole-percent changes are passed on, so the page
+                // notice is not redrawn for every progress line.
+                let mut shown = None;
+                let result = downloader::download(&cfg, quality, &video_id, |event| match event {
+                    downloader::Event::Fetching(tool) => {
+                        let _ = proxy.send_event(UserEvent::FetchingTool(tool));
+                    }
+                    downloader::Event::Progress(percent) => {
+                        let whole = percent.round();
+                        if shown != Some(whole) {
+                            shown = Some(whole);
+                            let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
+                        }
+                    }
+                    downloader::Event::Done(_) => {}
+                });
+                let _ = proxy.send_event(UserEvent::DownloadFinished(result));
+            });
+        match spawned {
+            Ok(_) => {
+                self.show_notice(
+                    &downloader::progress_message(&song.title, quality, 0.0),
+                    true,
+                );
+                self.download = Some((song.title, quality));
+            }
+            Err(e) => eprintln!("[downloader] could not start the download: {e}"),
+        }
+    }
+
+    /// Open the download folder (made first, so there is something to open).
+    fn open_download_folder(&self) {
+        let folder = downloader::folder(&self.cfg.plugin("downloader"));
+        let opened = std::fs::create_dir_all(&folder).and_then(|()| open::that_detached(&folder));
+        if let Err(e) = opened {
+            eprintln!("[downloader] cannot open {}: {e}", folder.display());
+        }
+    }
+
+    /// Show `text` in the page notice (src/toast.js).
+    fn show_notice(&self, text: &str, sticky: bool) {
+        if let Err(e) = self
+            .webview
+            .evaluate_script(&downloader::notice_script(text, sticky))
+        {
+            eprintln!("[webview] evaluate_script failed: {e}");
+        }
+    }
+
     fn start_cover_fetch(&self, song: &SongInfo) {
         if let Some(tray) = &self.tray {
             tray.set_cover(None);
@@ -802,7 +900,7 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("cover".into())
             .spawn(move || {
-                let result = cache.get(&video_id, &url, &HttpDownload);
+                let result = cache.get(&video_id, &url, &HttpFetch::default());
                 let _ = proxy.send_event(UserEvent::CoverReady { video_id, result });
             });
         if let Err(e) = spawned {
@@ -974,6 +1072,8 @@ impl App {
                 }
             }
             MenuAction::OpenSettings => open_settings_window(),
+            MenuAction::Download(quality) => self.start_download(quality),
+            MenuAction::OpenDownloadFolder => self.open_download_folder(),
             MenuAction::EditConfig => {
                 self.save_now();
                 if let Err(e) = open::that_detached(Config::path()) {

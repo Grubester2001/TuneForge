@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 211 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 230 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 81 tests for the injected scripts (src/*.js)
+npm test             # 84 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -189,6 +189,10 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
 | [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
+| [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
+| [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
+| [src/tools.rs](src/tools.rs) | (new) | perry's own yt-dlp and ffmpeg: fetched, checked, kept up to date |
+| [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
 `song_info.rs`, then the rest as needed.
@@ -278,8 +282,9 @@ CSS is applied after the scheme, so it can override it.
 ### Settings window
 
 *Options > Settings...* opens a window with every menu setting, grouped into
-General, Appearance, Tray, Plugins and Advanced, plus what the menu cannot hold: a
-fixed window title, the custom CSS files and the proxy. It is a separate process
+General, Appearance, Tray, Plugins, Downloads and Advanced, plus what the menu
+cannot hold: a fixed window title, the custom CSS files, the proxy, and the
+download folder and yt-dlp program. It is a separate process
 (`perry --settings`, built with egui) that only edits config.json, so perry
 applies each change the same way as a hand edit. Changes that need a restart do
 not ask every time: the window shows *Restart perry now* once instead. Opening
@@ -551,6 +556,57 @@ filters, then to the speakers, and the visualizer reads a copy.
   WebGL library that is not included, so it draws bars. Drawing pauses while
   the music is paused or the window is hidden.
 
+### Downloads (`plugins.downloader`)
+
+With *Downloader (yt-dlp)* switched on (Plugins menu or settings window, then a
+restart), a **Download** menu downloads the song that is playing:
+
+* **Best audio only**: the best audio stream, preferring Opus, YouTube's best
+  audio codec (`-f ba/b -S acodec:opus`). It is saved as **`.opus`** (only the
+  container changes, nothing is re-encoded) or, with `audioFormat: "mp3"`, as
+  **`.mp3`** (re-encoded at the best variable bit rate, `--audio-quality 0`);
+* **Best video and audio**: sorted by resolution, frame rate, video codec,
+  audio codec, then MP4/M4A as the tie-breaker
+  (`-S res,fps,vcodec,acodec,ext:mp4:m4a`), and saved as **`.mp4`**, or
+  **`.mkv`** when the codecs do not fit in an MP4 (`--merge-output-format
+  mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
+  are usually AV1 or VP9 with Opus, which gives an `.mkv`;
+* **Open download folder**.
+
+perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background, with
+[ffmpeg](https://ffmpeg.org) for the conversions, and shows the progress and
+the result in a small notice in the page. **There is nothing to install:**
+perry fetches both on the first download and keeps them up to date
+([src/tools.rs](src/tools.rs)):
+
+| Tool | From | Kept in (Linux: `~/.local/share/perry/...`) | Checked for updates |
+|---|---|---|---|
+| yt-dlp | yt-dlp's latest GitHub release (`yt-dlp.exe`, `yt-dlp_linux`, ...) | `%LOCALAPPDATA%\perry\yt-dlp` | daily |
+| ffmpeg + ffprobe | yt-dlp's [FFmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds), which yt-dlp recommends (Windows: the 92 MB "shared" build; Linux: the static build) | `%LOCALAPPDATA%\perry\ffmpeg` | monthly |
+
+Each download is checked against the release's published SHA-256 checksums
+before it is kept, and an update is unpacked next to the old copy and swapped
+in only when complete. Without a network the existing copies are used. YouTube
+changes often and an old yt-dlp soon stops working, which is why the tools are
+fetched rather than built into perry. A yt-dlp program set in the settings is
+used instead of perry's copy; if perry's ffmpeg cannot be had, an installed one
+is used, and with none, files are saved as YouTube serves them (often `.webm`)
+and the result notice says so. The ffmpeg builds are GPL-licensed programs that
+perry runs; they are not part of perry. Files are named
+`Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
+downloaded, never the playlist it was played from. One download runs at a time.
+
+| Setting (`plugins.downloader.`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | show the Download menu |
+| `downloadFolder` | `""` | where files go; empty: your Downloads folder |
+| `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
+| `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |
+
+All three are set on the settings window's **Downloads** page (with *Choose
+folder...* and *Choose program...*) and apply to the next download without a
+restart. Downloading may go against YouTube's terms of service; it is up to you.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -663,8 +719,7 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
   when the tray or the API is on.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (the downloader is
-deliberately left out, as it goes against YouTube's terms), the visualizer's Butterchurn type, the API's HTTPS option and translations
+**Not ported:** the other optional plugins, the visualizer's Butterchurn type, the API's HTTPS option and translations
 (English only).
 
 ### Known quirks

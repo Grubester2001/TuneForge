@@ -10,7 +10,8 @@
 //! ([`AppMenu::refresh`]), so groups that act like radio buttons (tray
 //! mode, colour theme) always show the real state.
 
-use perry::config::Config;
+use perry::config::{Config, DownloaderConfig};
+use perry::downloader::Quality;
 use perry::settings::{self, MenuAction, PLUGINS, TrayMode};
 use perry::themes::ColorTheme;
 use tao::window::Window;
@@ -189,8 +190,23 @@ impl AppMenu {
         );
         let about = submenu("About", &[&about_item]);
 
+        // ---- Download (only with the downloader plugin) -------------------------
+        let download = cfg
+            .plugin::<DownloaderConfig>("downloader")
+            .enabled
+            .then(|| {
+                let audio = b.item(MenuAction::Download(Quality::Audio));
+                let video = b.item(MenuAction::Download(Quality::Video));
+                let folder = b.item(MenuAction::OpenDownloadFolder);
+                submenu("Download", &[&audio, &video, &separator(), &folder])
+            });
+
         let bar = Menu::new();
-        for top in [&plugins, &options, &view, &navigation, &about] {
+        let tops = [&plugins, &options, &view, &navigation]
+            .into_iter()
+            .chain(download.as_ref())
+            .chain([&about]);
+        for top in tops {
             if let Err(e) = bar.append(top) {
                 eprintln!("[menu] cannot add a menu: {e}");
             }

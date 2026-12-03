@@ -12,9 +12,10 @@
 //! The folder holds at most [`MAX_CACHED`] covers; the ones used least
 //! recently are removed first (each use refreshes the file's modified time).
 //!
-//! TESTING: downloads go through the [`Download`] trait, so tests use a fake
+//! TESTING: downloads go through the [`Fetch`] trait, so tests use a fake
 //! instead of the network, and a temporary folder instead of the real cache.
 
+use crate::http::{Fetch, FetchError};
 use image::imageops::FilterType;
 use std::fs;
 use std::io;
@@ -48,44 +49,13 @@ pub enum CoverError {
     NotHttps(String),
     /// The download failed.
     #[error("cover download failed: {0}")]
-    Download(String),
+    Download(#[from] FetchError),
     /// The cache folder could not be read or written.
     #[error("cover cache: {0}")]
     Io(#[from] io::Error),
     /// The bytes are not an image this build can read (JPEG or PNG).
     #[error("cover is not a readable image: {0}")]
     Decode(#[from] image::ImageError),
-}
-
-/// Something that can download a URL. [`HttpDownload`] in the app, a fake in
-/// tests. (A trait is Rust's version of an abstract base class / Protocol.)
-pub trait Download {
-    /// The body at `url`, at most `limit` bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoverError::Download`] if the request fails or the body is
-    /// larger than `limit`.
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, CoverError>;
-}
-
-/// Downloads through the app's shared HTTP client.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HttpDownload;
-
-impl Download for HttpDownload {
-    fn get(&self, url: &str, limit: u64) -> Result<Vec<u8>, CoverError> {
-        let fail = |e: ureq::Error| CoverError::Download(e.to_string());
-        crate::http::AGENT
-            .get(url)
-            .call()
-            .map_err(fail)?
-            .body_mut()
-            .with_config()
-            .limit(limit)
-            .read_to_vec()
-            .map_err(fail)
-    }
 }
 
 /// A song's cover: the image file's bytes, plus a small picture for menus.
@@ -185,7 +155,7 @@ impl CoverCache {
         &self,
         video_id: &str,
         url: &str,
-        download: &impl Download,
+        download: &impl Fetch,
     ) -> Result<Cover, CoverError> {
         if !is_video_id(video_id) {
             return Err(CoverError::BadVideoId(video_id.to_owned()));
@@ -294,8 +264,8 @@ mod tests {
         }
     }
 
-    impl Download for FakeDownload {
-        fn get(&self, _url: &str, limit: u64) -> Result<Vec<u8>, CoverError> {
+    impl Fetch for FakeDownload {
+        fn get(&self, _url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
             self.calls.set(self.calls.get() + 1);
             assert_eq!(limit, MAX_DOWNLOAD_BYTES);
             Ok(self.body.clone())
