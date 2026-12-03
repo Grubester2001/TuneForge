@@ -215,6 +215,29 @@ pub fn video_url(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
 
+/// With ffmpeg: write the title, artist, album, genre and date into the
+/// file, and the cover (as JPEG, which every player and container takes).
+/// The video's description is left out: for a song it is usually a wall
+/// of links that players show as the song's comment.
+const TAG_ARGS: [&str; 8] = [
+    "--embed-metadata",
+    "--embed-thumbnail",
+    "--convert-thumbnails",
+    "jpg",
+    "--parse-metadata",
+    ":(?P<meta_description>)",
+    "--parse-metadata",
+    ":(?P<meta_synopsis>)",
+];
+
+/// With ffmpeg, for audio: crop the cover to a square, the shape of album
+/// art (YouTube's thumbnails are often 16:9 video frames).
+const SQUARE_COVER_ARGS: [&str; 2] = [
+    "--ppa",
+    "ThumbnailsConvertor+FFmpeg_o:-c:v mjpeg -vf \
+     crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\"",
+];
+
 /// yt-dlp's arguments for `job`, downloading `url` into `folder`.
 ///
 /// * Audio: `-f ba/b`, the best audio-only stream (or the best file if there
@@ -228,6 +251,9 @@ pub fn video_url(video_id: &str) -> String {
 ///   the two are joined into an `.mp4`, or an `.mkv` when the codecs do not
 ///   fit in an MP4 (`--merge-output-format mp4/mkv`), and a single `.webm`
 ///   file is repackaged as `.mkv` (`--remux-video webm>mkv`).
+/// * With ffmpeg, the song's details and cover are written into the file
+///   ([`TAG_ARGS`]; for audio the cover is cropped square,
+///   [`SQUARE_COVER_ARGS`]).
 /// * perry's own ffmpeg is passed with `--ffmpeg-location`. Without any
 ///   ffmpeg none of the conversions are asked for (yt-dlp would fail on
 ///   them), so the file stays as YouTube serves it.
@@ -260,6 +286,7 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
                     "--audio-quality".into(),
                     "0".into(),
                 ]);
+                args.extend(SQUARE_COVER_ARGS.map(OsString::from));
             }
             "%(title)s [%(id)s].%(ext)s"
         }
@@ -276,6 +303,9 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
             "%(title)s [%(id)s] (video).%(ext)s"
         }
     };
+    if job.ffmpeg.available() {
+        args.extend(TAG_ARGS.map(OsString::from));
+    }
     args.extend([
         "--encoding".into(),
         "utf-8".into(),
@@ -507,6 +537,25 @@ mod tests {
         assert!(has(&plain, "-S", "res,fps,vcodec,acodec,ext:mp4:m4a"));
         assert!(!plain.contains(&"--merge-output-format".to_owned()));
         assert!(!plain.contains(&"--remux-video".to_owned()));
+    }
+
+    #[test]
+    fn with_ffmpeg_details_and_cover_are_written_into_the_file() {
+        let audio = args_for(Quality::Audio, AudioFormat::Opus, true);
+        let video = args_for(Quality::Video, AudioFormat::Opus, true);
+        for args in [&audio, &video] {
+            assert!(args.contains(&"--embed-metadata".to_owned()));
+            assert!(args.contains(&"--embed-thumbnail".to_owned()));
+            assert!(has(args, "--convert-thumbnails", "jpg"));
+            assert!(has(args, "--parse-metadata", ":(?P<meta_description>)"));
+        }
+        // Only audio gets a square cover.
+        assert!(audio.iter().any(|a| a.contains("crop=")));
+        assert!(!video.iter().any(|a| a.contains("crop=")));
+        // Without ffmpeg none of it (yt-dlp would fail).
+        let plain = args_for(Quality::Audio, AudioFormat::Opus, false);
+        assert!(!plain.contains(&"--embed-metadata".to_owned()));
+        assert!(!plain.iter().any(|a| a.contains("crop=")));
     }
 
     #[test]

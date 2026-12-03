@@ -4,6 +4,9 @@
 
 ### Added
 
+- Downloads carry the song's details: title, artist, album, genre and date, and the cover as a
+  JPEG, cropped square for audio files (`--embed-metadata --embed-thumbnail`; the video's
+  description is left out).
 - A log file for release builds, which have no console: stderr (every message, and panics) goes
   through a pipe to `perry.log` in `%LOCALAPPDATA%\perry\logs` (Linux:
   `~/.local/share/perry/logs`), each line with a UTC timestamp, rotated at 2 MB with one older

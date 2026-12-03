@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 232 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 233 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -583,6 +583,10 @@ restart), a **Download** menu downloads the song that is playing:
   mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
   are usually AV1 or VP9 with Opus, which gives an `.mkv`;
 * **Open download folder**.
+
+Both get the song's details written into the file: title, artist, album, genre
+and date (`--embed-metadata`; the video description is left out), and the cover
+as a JPEG (`--embed-thumbnail`), cropped square for audio like album art.
 
 perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background, with
 [ffmpeg](https://ffmpeg.org) for the conversions, and shows the progress and
