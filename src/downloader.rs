@@ -1,0 +1,388 @@
+//! Downloading the current song with yt-dlp ("downloader" plugin).
+//!
+//! ORIGIN: pear-desktop's "downloader" plugin, which downloads through a
+//! JavaScript YouTube client. This port runs the user's own
+//! [yt-dlp](https://github.com/yt-dlp/yt-dlp) program instead: it is
+//! maintained against YouTube's changes, and perry does not bundle it. Its
+//! path (`plugins.downloader.ytDlpPath`, empty: `yt-dlp` on the PATH) and
+//! the download folder (`downloadFolder`, empty: the Downloads folder) are
+//! set in the settings window.
+//!
+//! Two qualities ([`Quality`]): the best audio only, or the best video and
+//! audio. For the latter, yt-dlp merges the two streams with ffmpeg if it is
+//! installed, and otherwise picks the best file that already has both.
+//!
+//! [`download`] runs yt-dlp and reports progress through a callback. It
+//! blocks, so main.rs calls it on a background thread.
+
+use crate::config::DownloaderConfig;
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use thiserror::Error;
+
+/// The program run when no path is set: `yt-dlp` found on the PATH.
+pub const DEFAULT_PROGRAM: &str = "yt-dlp";
+
+/// Prefix of the progress lines perry asks yt-dlp to print.
+const PROGRESS_PREFIX: &str = "perry-progress ";
+/// Prefix of the line with the finished file's path.
+const DONE_PREFIX: &str = "perry-done ";
+
+/// What to download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    /// The best audio stream only (no video).
+    Audio,
+    /// The best video and the best audio.
+    Video,
+}
+
+impl Quality {
+    /// How the quality is named in menus and messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Quality::Audio => "Best audio only",
+            Quality::Video => "Best video and audio",
+        }
+    }
+}
+
+/// Why a download failed.
+#[derive(Debug, Error)]
+pub enum DownloadError {
+    /// yt-dlp could not be started (usually: not installed or wrong path).
+    #[error("cannot run yt-dlp ({program}): {source}. Set its path in Settings > Downloads")]
+    NotFound {
+        /// The program perry tried to run.
+        program: String,
+        /// The OS error.
+        #[source]
+        source: io::Error,
+    },
+    /// Reading yt-dlp's output failed.
+    #[error("lost contact with yt-dlp: {0}")]
+    Io(#[from] io::Error),
+    /// yt-dlp exited with an error.
+    #[error("yt-dlp failed: {0}")]
+    Failed(String),
+}
+
+/// One line of yt-dlp's output, as perry understands it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// Download progress, 0 to 100.
+    Progress(f32),
+    /// The finished file.
+    Done(PathBuf),
+}
+
+/// The program to run: the configured path, or [`DEFAULT_PROGRAM`].
+pub fn program(cfg: &DownloaderConfig) -> &str {
+    match cfg.yt_dlp_path.trim() {
+        "" => DEFAULT_PROGRAM,
+        path => path,
+    }
+}
+
+/// The folder downloads go to: the configured one, or the user's Downloads
+/// folder (the original's default), or the current folder as a last resort.
+pub fn folder(cfg: &DownloaderConfig) -> PathBuf {
+    match cfg.download_folder.trim() {
+        "" => dirs::download_dir().unwrap_or_else(|| PathBuf::from(".")),
+        path => PathBuf::from(path),
+    }
+}
+
+/// The page address yt-dlp gets for a video.
+pub fn video_url(video_id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video_id}")
+}
+
+/// yt-dlp's arguments for downloading `url` into `folder`.
+///
+/// * Audio: `-f ba/b`, the best audio-only stream, or the best file if
+///   there is none. Video: no `-f`, so yt-dlp's own default applies (best
+///   video plus best audio when ffmpeg can merge them, else the best file
+///   that has both).
+/// * Files are named `Title [video id].ext`, and only this song is
+///   downloaded, never the playlist the address belongs to.
+/// * `--progress-template` and `--print` make yt-dlp print lines
+///   [`parse_line`] understands; `--print` silences everything else.
+pub fn arguments(quality: Quality, folder: &Path, url: &str) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::with_capacity(16);
+    if quality == Quality::Audio {
+        args.extend(["-f".into(), "ba/b".into()]);
+    }
+    args.extend([
+        "--no-playlist".into(),
+        "--newline".into(),
+        "--progress".into(),
+        "--progress-template".into(),
+        format!("download:{PROGRESS_PREFIX}%(progress._percent_str)s").into(),
+        "--print".into(),
+        format!("after_move:{DONE_PREFIX}%(filepath)s").into(),
+        "-P".into(),
+        folder.as_os_str().to_owned(),
+        "-o".into(),
+        "%(title)s [%(id)s].%(ext)s".into(),
+        url.into(),
+    ]);
+    args
+}
+
+/// Understand one line of yt-dlp's output, if it is one perry asked for.
+pub fn parse_line(line: &str) -> Option<Event> {
+    let line = line.trim();
+    if let Some(percent) = line.strip_prefix(PROGRESS_PREFIX) {
+        let value: f32 = percent.trim().trim_end_matches('%').trim().parse().ok()?;
+        return Some(Event::Progress(value.clamp(0.0, 100.0)));
+    }
+    line.strip_prefix(DONE_PREFIX)
+        .map(|path| Event::Done(PathBuf::from(path.trim())))
+}
+
+/// Download `video_id` in `quality` with the settings in `cfg`, calling
+/// `on_event` for each progress line. Blocks until yt-dlp exits.
+///
+/// # Returns
+///
+/// The downloaded file (as yt-dlp reported it).
+///
+/// # Errors
+///
+/// * [`DownloadError::NotFound`] if yt-dlp cannot be started.
+/// * [`DownloadError::Failed`] with yt-dlp's last error line if it fails.
+/// * [`DownloadError::Io`] if its output cannot be read.
+pub fn download(
+    cfg: &DownloaderConfig,
+    quality: Quality,
+    video_id: &str,
+    on_event: impl FnMut(&Event),
+) -> Result<PathBuf, DownloadError> {
+    let folder = folder(cfg);
+    run(
+        program(cfg),
+        &arguments(quality, &folder, &video_url(video_id)),
+        on_event,
+    )
+}
+
+/// The page notice while `title` downloads (`percent` done).
+pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
+    format!(
+        "Downloading \"{title}\" ({}): {percent:.0}%",
+        quality.label().to_lowercase()
+    )
+}
+
+/// The page notice when a download has finished.
+pub fn result_message(title: &str, result: &Result<PathBuf, DownloadError>) -> String {
+    match result {
+        Ok(file) => format!(
+            "Saved \"{title}\" as {}",
+            file.file_name().map_or_else(
+                || file.display().to_string(),
+                |name| name.to_string_lossy().into_owned()
+            )
+        ),
+        Err(e) => format!("Could not download \"{title}\": {e}"),
+    }
+}
+
+/// JavaScript that shows `text` in the page notice (src/toast.js);
+/// `sticky` keeps it up until the next one. serde_json output is a safe
+/// JavaScript string literal, so the text cannot inject code.
+pub fn notice_script(text: &str, sticky: bool) -> String {
+    format!(
+        "window.__perryToast?.({}, {sticky});",
+        serde_json::Value::from(text)
+    )
+}
+
+/// Run `program` with `args` and follow its output (see [`download`]).
+/// Separate so tests can run a stand-in program.
+fn run(
+    program: &str,
+    args: &[OsString],
+    mut on_event: impl FnMut(&Event),
+) -> Result<PathBuf, DownloadError> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Windows: perry has no console, so a console program would open a
+    // black window of its own. CREATE_NO_WINDOW prevents that.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|source| DownloadError::NotFound {
+        program: program.to_owned(),
+        source,
+    })?;
+
+    // stderr is read on its own thread, so neither pipe can fill up and
+    // stall yt-dlp while the other one is being read.
+    let stderr = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            BufReader::new(stderr)
+                .lines()
+                .map_while(Result::ok)
+                .filter(|line| !line.trim().is_empty())
+                .last()
+        })
+    });
+
+    let mut done = None;
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines() {
+            if let Some(event) = parse_line(&line?) {
+                on_event(&event);
+                if let Event::Done(path) = event {
+                    done = Some(path);
+                }
+            }
+        }
+    }
+    let status = child.wait()?;
+    let last_error = stderr.and_then(|thread| thread.join().ok().flatten());
+
+    match (status.success(), done) {
+        (true, Some(path)) => Ok(path),
+        (true, None) => Err(DownloadError::Failed(
+            "it finished without reporting a file".into(),
+        )),
+        (false, _) => Err(DownloadError::Failed(
+            last_error.unwrap_or_else(|| format!("exit status {status}")),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_asks_for_the_best_audio_and_video_uses_the_default() {
+        let folder = Path::new("/music");
+        let audio = arguments(Quality::Audio, folder, "https://x/watch?v=abc");
+        assert_eq!(&audio[..2], ["-f", "ba/b"]);
+        let video = arguments(Quality::Video, folder, "https://x/watch?v=abc");
+        assert!(!video.iter().any(|a| a == "-f"));
+        for args in [&audio, &video] {
+            let joined: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
+            assert!(joined.contains(&"--no-playlist"));
+            let p = joined.iter().position(|a| *a == "-P").expect("-P");
+            assert_eq!(joined[p + 1], "/music");
+            assert_eq!(*joined.last().expect("url"), "https://x/watch?v=abc");
+        }
+    }
+
+    #[test]
+    fn progress_and_done_lines_are_understood() {
+        assert_eq!(
+            parse_line("perry-progress  45.3%"),
+            Some(Event::Progress(45.3))
+        );
+        assert_eq!(
+            parse_line("perry-progress 100.0%\r"),
+            Some(Event::Progress(100.0))
+        );
+        assert_eq!(parse_line("perry-progress N/A"), None);
+        assert_eq!(
+            parse_line("perry-done /music/Song [abc].m4a"),
+            Some(Event::Done(PathBuf::from("/music/Song [abc].m4a")))
+        );
+        assert_eq!(parse_line("[youtube] abc: Downloading webpage"), None);
+    }
+
+    #[test]
+    fn empty_settings_fall_back_to_defaults() {
+        let cfg = DownloaderConfig::default();
+        assert_eq!(program(&cfg), DEFAULT_PROGRAM);
+        assert_eq!(
+            folder(&cfg),
+            dirs::download_dir().unwrap_or_else(|| PathBuf::from("."))
+        );
+        let set = DownloaderConfig {
+            yt_dlp_path: " C:\\Tools\\yt-dlp.exe ".into(),
+            download_folder: "D:\\Music".into(),
+            ..DownloaderConfig::default()
+        };
+        assert_eq!(program(&set), "C:\\Tools\\yt-dlp.exe");
+        assert_eq!(folder(&set), PathBuf::from("D:\\Music"));
+        assert_eq!(video_url("abc"), "https://music.youtube.com/watch?v=abc");
+    }
+
+    #[test]
+    fn messages_and_the_notice_script() {
+        assert_eq!(
+            progress_message("Song", Quality::Audio, 45.6),
+            "Downloading \"Song\" (best audio only): 46%"
+        );
+        let saved = Ok(PathBuf::from("/music/Song [abc].m4a"));
+        assert_eq!(
+            result_message("Song", &saved),
+            "Saved \"Song\" as Song [abc].m4a"
+        );
+        let failed = Err(DownloadError::Failed("ERROR: Video unavailable".into()));
+        assert_eq!(
+            result_message("Song", &failed),
+            "Could not download \"Song\": yt-dlp failed: ERROR: Video unavailable"
+        );
+        assert_eq!(
+            notice_script("a \"quoted\" </script>", true),
+            r#"window.__perryToast?.("a \"quoted\" </script>", true);"#
+        );
+    }
+
+    /// A stand-in for yt-dlp: the system shell printing `script`'s output.
+    fn shell(script: &str) -> (&'static str, Vec<OsString>) {
+        if cfg!(windows) {
+            ("cmd", vec!["/C".into(), script.into()])
+        } else {
+            ("sh", vec!["-c".into(), script.into()])
+        }
+    }
+
+    #[test]
+    fn a_run_reports_progress_and_the_file() {
+        let (program, args) = shell(if cfg!(windows) {
+            "echo perry-progress 50.0%& echo noise& echo perry-done out.m4a"
+        } else {
+            "echo 'perry-progress 50.0%'; echo noise; echo 'perry-done out.m4a'"
+        });
+        let mut seen = Vec::new();
+
+        let file = run(program, &args, |e| seen.push(e.clone())).expect("success");
+
+        assert_eq!(file, PathBuf::from("out.m4a"));
+        assert_eq!(
+            seen,
+            [Event::Progress(50.0), Event::Done(PathBuf::from("out.m4a"))]
+        );
+    }
+
+    #[test]
+    fn failures_carry_the_last_error_line() {
+        let (program, args) = shell(if cfg!(windows) {
+            "echo ERROR: Video unavailable 1>&2& exit 1"
+        } else {
+            "echo 'ERROR: Video unavailable' >&2; exit 1"
+        });
+        let error = run(program, &args, |_| {}).expect_err("fails");
+        assert!(
+            matches!(&error, DownloadError::Failed(m) if m.contains("Video unavailable")),
+            "{error}"
+        );
+
+        let missing = run("perry-no-such-program", &[], |_| {}).expect_err("missing");
+        assert!(matches!(missing, DownloadError::NotFound { .. }));
+    }
+}

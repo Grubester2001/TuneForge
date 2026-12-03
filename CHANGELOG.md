@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Downloads with yt-dlp (`plugins.downloader`, "Downloader (yt-dlp)" in the Plugins menu): a
+  Download menu saves the current song as the best audio only or the best video and audio, with
+  progress and the result shown in a notice in the page. The download folder and the yt-dlp
+  program are set on the settings window's new Downloads page and need no restart.
+- The settings window's file and folder dialogs are shared (`pickers`, `rfd` on Windows, GTK on
+  Linux), and its text settings use one helper.
+
 ## [0.1.0] - 2026-12-01
 
 The first release.

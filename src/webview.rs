@@ -5,8 +5,8 @@
 
 use crate::UserEvent;
 use perry::config::{
-    self, AdblockConfig, Config, EqualizerConfig, PreciseVolumeConfig, SponsorBlockConfig,
-    SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
+    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
+    SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -185,6 +185,11 @@ fn build(
     // SponsorBlock: the skipping half; Rust looks the segments up.
     if cfg.plugin::<SponsorBlockConfig>("sponsorblock").enabled {
         builder = builder.with_initialization_script(include_str!("sponsorblock.js"));
+    }
+
+    // Downloader: the notice that shows download progress and results.
+    if cfg.plugin::<DownloaderConfig>("downloader").enabled {
+        builder = builder.with_initialization_script(include_str!("toast.js"));
     }
 
     // Colour scheme and custom CSS themes, from the first paint. Menu changes

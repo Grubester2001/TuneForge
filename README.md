@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 211 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 219 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 81 tests for the injected scripts (src/*.js)
+npm test             # 84 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -189,6 +189,9 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
 | [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
+| [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
+| [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
+| [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
 `song_info.rs`, then the rest as needed.
@@ -278,8 +281,9 @@ CSS is applied after the scheme, so it can override it.
 ### Settings window
 
 *Options > Settings...* opens a window with every menu setting, grouped into
-General, Appearance, Tray, Plugins and Advanced, plus what the menu cannot hold: a
-fixed window title, the custom CSS files and the proxy. It is a separate process
+General, Appearance, Tray, Plugins, Downloads and Advanced, plus what the menu
+cannot hold: a fixed window title, the custom CSS files, the proxy, and the
+download folder and yt-dlp program. It is a separate process
 (`perry --settings`, built with egui) that only edits config.json, so perry
 applies each change the same way as a hand edit. Changes that need a restart do
 not ask every time: the window shows *Restart perry now* once instead. Opening
@@ -551,6 +555,34 @@ filters, then to the speakers, and the visualizer reads a copy.
   WebGL library that is not included, so it draws bars. Drawing pauses while
   the music is paused or the window is hidden.
 
+### Downloads (`plugins.downloader`)
+
+With *Downloader (yt-dlp)* switched on (Plugins menu or settings window, then a
+restart), a **Download** menu downloads the song that is playing:
+
+* **Best audio only**: the best audio stream (`yt-dlp -f ba/b`), usually an
+  `.m4a` or `.webm` file;
+* **Best video and audio**: yt-dlp's default, best video plus best audio. They
+  are joined into one file if [ffmpeg](https://ffmpeg.org) is installed;
+  without it, yt-dlp saves the best file that already has both;
+* **Open download folder**.
+
+perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp), which you install
+yourself (perry does not bundle it), in the background and shows its progress
+and the result in a small notice in the page. Files are named
+`Title [video id].ext`; only the song is downloaded, never the playlist it was
+played from. One download runs at a time.
+
+| Setting (`plugins.downloader.`) | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | show the Download menu |
+| `downloadFolder` | `""` | where files go; empty: your Downloads folder |
+| `ytDlpPath` | `""` | the yt-dlp program; empty: `yt-dlp` found on the PATH |
+
+Both paths are set on the settings window's **Downloads** page (with *Choose
+folder...* and *Choose program...*) and apply to the next download without a
+restart. Downloading may go against YouTube's terms of service; it is up to you.
+
 ### The API (`plugins.api-server`)
 
 Off by default. Set `"api-server": { "enabled": true }` and restart. It has the
@@ -663,8 +695,7 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
   when the tray or the API is on.
 - Separate config file (see §3).
 
-**Not ported:** the other optional plugins (the downloader is
-deliberately left out, as it goes against YouTube's terms), the visualizer's Butterchurn type, the API's HTTPS option and translations
+**Not ported:** the other optional plugins, the visualizer's Butterchurn type, the API's HTTPS option and translations
 (English only).
 
 ### Known quirks

@@ -22,13 +22,15 @@
 //! tests (with `egui_kittest`, which clicks through the UI headlessly) use a
 //! fake instead of the real config.json.
 
-use crate::config::Config;
+use crate::config::{Config, DownloaderConfig};
 use crate::instance::{self, Lock};
+use crate::pickers;
 use crate::settings::{self, MenuAction, PLUGINS, TrayMode};
-use crate::themes::{self, ColorTheme};
+use crate::themes::ColorTheme;
 use eframe::egui::{self, Color32, ScrollArea, ViewportCommand};
 use std::fs;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -68,6 +70,9 @@ const ADVANCED: [MenuAction; 3] = [
     MenuAction::RestartOnConfigChanges,
 ];
 
+/// The downloader plugin's key under `plugins` in config.json.
+const DOWNLOADER: &str = "downloader";
+
 /// Plugin sub-options, shown under their plugin (plugin id, option).
 const PLUGIN_OPTIONS: [(&str, MenuAction); 3] = [
     ("do-not-track", MenuAction::AdblockBlocklists),
@@ -87,17 +92,20 @@ pub enum Section {
     Tray,
     /// Plugin switches.
     Plugins,
+    /// The downloader: download folder and yt-dlp program.
+    Downloads,
     /// Proxy, user agent, GPU, restarts, config.json.
     Advanced,
 }
 
 impl Section {
     /// Every page, in list order.
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::General,
         Section::Appearance,
         Section::Tray,
         Section::Plugins,
+        Section::Downloads,
         Section::Advanced,
     ];
 
@@ -108,6 +116,7 @@ impl Section {
             Section::Appearance => "Appearance",
             Section::Tray => "Tray",
             Section::Plugins => "Plugins",
+            Section::Downloads => "Downloads",
             Section::Advanced => "Advanced",
         }
     }
@@ -141,8 +150,11 @@ pub trait SettingsHost {
     /// Returns the I/O error if the app is not running.
     fn restart_app(&self) -> io::Result<()>;
 
-    /// Ask for a CSS file to add; `None` if cancelled.
-    fn pick_css_file(&self) -> Option<String>;
+    /// Ask for a file (see `pickers::pick_file`); `None` if cancelled.
+    fn pick_file(&self, title: &str, filter: &str, extensions: &[&str]) -> Option<String>;
+
+    /// Ask for a folder; `None` if cancelled.
+    fn pick_folder(&self, title: &str) -> Option<String>;
 
     /// Open config.json in the user's editor.
     fn open_config_file(&self);
@@ -174,10 +186,12 @@ impl SettingsHost for FileHost {
         instance::send_to_app(&[instance::RESTART_REQUEST.to_owned()])
     }
 
-    fn pick_css_file(&self) -> Option<String> {
-        // `into_os_string().into_string()` fails for paths that are not
-        // valid Unicode; config.json cannot hold those anyway.
-        themes::pick_css_file()?.into_os_string().into_string().ok()
+    fn pick_file(&self, title: &str, filter: &str, extensions: &[&str]) -> Option<String> {
+        path_text(pickers::pick_file(title, filter, extensions)?)
+    }
+
+    fn pick_folder(&self, title: &str) -> Option<String> {
+        path_text(pickers::pick_folder(title)?)
     }
 
     fn open_config_file(&self) {
@@ -185,6 +199,12 @@ impl SettingsHost for FileHost {
             eprintln!("[settings] cannot open config.json: {e}");
         }
     }
+}
+
+/// A picked path as text. `into_string` fails for paths that are not valid
+/// Unicode; config.json cannot hold those anyway.
+fn path_text(path: PathBuf) -> Option<String> {
+    path.into_os_string().into_string().ok()
 }
 
 /// The settings window's state.
@@ -198,6 +218,10 @@ pub struct SettingsApp<H: SettingsHost> {
     proxy: String,
     /// The window-title text box, saved when it loses focus.
     window_title: String,
+    /// The download-folder text box, saved when it loses focus.
+    download_folder: String,
+    /// The yt-dlp program text box, saved when it loses focus.
+    yt_dlp_path: String,
     /// A change was saved that only takes effect after a restart.
     restart_needed: bool,
     /// The last problem or note, shown at the bottom.
@@ -219,6 +243,8 @@ impl<H: SettingsHost> SettingsApp<H> {
             section: Section::default(),
             proxy: String::new(),
             window_title: String::new(),
+            download_folder: String::new(),
+            yt_dlp_path: String::new(),
             restart_needed: false,
             status: None,
             shown_theme: None,
@@ -260,6 +286,9 @@ impl<H: SettingsHost> SettingsApp<H> {
         };
         self.proxy.clone_from(&cfg.options.proxy);
         self.window_title = cfg.options.custom_window_title.clone().unwrap_or_default();
+        let downloader: DownloaderConfig = cfg.plugin(DOWNLOADER);
+        self.download_folder = downloader.download_folder;
+        self.yt_dlp_path = downloader.yt_dlp_path;
         self.cfg = cfg;
         self.seen = modified;
     }
@@ -343,6 +372,7 @@ impl<H: SettingsHost> SettingsApp<H> {
                     Section::Appearance => self.appearance(ui),
                     Section::Tray => self.tray(ui),
                     Section::Plugins => self.plugins(ui),
+                    Section::Downloads => self.downloads(ui),
                     Section::Advanced => self.advanced(ui),
                 }
             });
@@ -391,11 +421,13 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
 
         ui.separator();
-        let label = ui.label("Window title (empty: follow the page)");
-        let edit = ui.text_edit_singleline(&mut self.window_title);
-        if edit.labelled_by(label.id).lost_focus() {
-            let title = self.window_title.trim();
-            let title = (!title.is_empty()).then(|| title.to_owned());
+        let edited = text_setting(
+            ui,
+            "Window title (empty: follow the page)",
+            &mut self.window_title,
+        );
+        if let Some(title) = edited {
+            let title = (!title.is_empty()).then_some(title);
             if title != self.cfg.options.custom_window_title {
                 self.change(|cfg| cfg.options.custom_window_title = title);
             }
@@ -420,7 +452,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
         // (`&& let` chains a pattern match onto the condition.)
         if ui.button(MenuAction::ImportCss.label()).clicked()
-            && let Some(path) = self.host.pick_css_file()
+            && let Some(path) = self.host.pick_file("Import a CSS theme", "CSS", &["css"])
         {
             self.change(|cfg| {
                 settings::add_css(cfg, &path);
@@ -448,18 +480,84 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
     }
 
+    fn downloads(&mut self, ui: &mut egui::Ui) {
+        let enabled = self.cfg.plugin::<DownloaderConfig>(DOWNLOADER).enabled;
+        if !enabled {
+            ui.label("Turn on \"Downloader (yt-dlp)\" under Plugins to get the Download menu.");
+            ui.separator();
+        }
+
+        let edited = text_setting(
+            ui,
+            "Download folder (empty: your Downloads folder)",
+            &mut self.download_folder,
+        );
+        if let Some(folder) = edited {
+            self.set_downloader(|d| &mut d.download_folder, folder);
+        }
+        if ui.button("Choose folder...").clicked()
+            && let Some(folder) = self.host.pick_folder("Download folder")
+        {
+            self.download_folder.clone_from(&folder);
+            self.set_downloader(|d| &mut d.download_folder, folder);
+        }
+
+        ui.separator();
+        let edited = text_setting(
+            ui,
+            "yt-dlp program (empty: yt-dlp found on the PATH)",
+            &mut self.yt_dlp_path,
+        );
+        if let Some(program) = edited {
+            self.set_downloader(|d| &mut d.yt_dlp_path, program);
+        }
+        let programs: &[&str] = if cfg!(windows) { &["exe"] } else { &[] };
+        if ui.button("Choose program...").clicked()
+            && let Some(program) = self.host.pick_file("yt-dlp program", "Programs", programs)
+        {
+            self.yt_dlp_path.clone_from(&program);
+            self.set_downloader(|d| &mut d.yt_dlp_path, program);
+        }
+
+        ui.separator();
+        ui.label(
+            "\"Best video and audio\" needs ffmpeg to join the two; without it, yt-dlp saves \
+             the best file that already has both.",
+        );
+        ui.hyperlink_to(
+            "Get yt-dlp",
+            "https://github.com/yt-dlp/yt-dlp#installation",
+        );
+    }
+
+    /// Save one of the downloader's text settings, if it changed. `field`
+    /// picks which one (a function returning a mutable reference to it).
+    fn set_downloader(&mut self, field: fn(&mut DownloaderConfig) -> &mut String, value: String) {
+        let mut current: DownloaderConfig = self.cfg.plugin(DOWNLOADER);
+        if *field(&mut current) == value {
+            return;
+        }
+        self.change(|cfg| {
+            let mut downloader: DownloaderConfig = cfg.plugin(DOWNLOADER);
+            *field(&mut downloader) = value;
+            cfg.set_plugin(DOWNLOADER, &downloader);
+        });
+    }
+
     fn advanced(&mut self, ui: &mut egui::Ui) {
         for action in ADVANCED {
             self.check(ui, action);
         }
         ui.separator();
-        let label = ui.label("Proxy server (e.g. socks5://127.0.0.1:1080; empty: none)");
-        let edit = ui.text_edit_singleline(&mut self.proxy);
-        if edit.labelled_by(label.id).lost_focus() {
-            let proxy = self.proxy.trim().to_owned();
-            if proxy != self.cfg.options.proxy {
-                self.change(|cfg| cfg.options.proxy = proxy);
-            }
+        let edited = text_setting(
+            ui,
+            "Proxy server (e.g. socks5://127.0.0.1:1080; empty: none)",
+            &mut self.proxy,
+        );
+        if let Some(proxy) = edited
+            && proxy != self.cfg.options.proxy
+        {
+            self.change(|cfg| cfg.options.proxy = proxy);
         }
         ui.separator();
         ui.label("Plugin details (API port, SponsorBlock categories, ...) are in config.json.");
@@ -467,6 +565,15 @@ impl<H: SettingsHost> SettingsApp<H> {
             self.host.open_config_file();
         }
     }
+}
+
+/// A labelled one-line text box. Returns its trimmed text when the user
+/// leaves it (Enter, Tab or a click elsewhere), so a setting is saved once
+/// rather than on every key.
+fn text_setting(ui: &mut egui::Ui, label: &str, text: &mut String) -> Option<String> {
+    let label = ui.label(label);
+    let edit = ui.text_edit_singleline(text).labelled_by(label.id);
+    edit.lost_focus().then(|| text.trim().to_owned())
 }
 
 impl<H: SettingsHost> eframe::App for SettingsApp<H> {
@@ -635,8 +742,15 @@ mod tests {
             }
         }
 
-        fn pick_css_file(&self) -> Option<String> {
-            Some("C:\\themes\\mine.css".into())
+        fn pick_file(&self, _title: &str, _filter: &str, extensions: &[&str]) -> Option<String> {
+            Some(format!(
+                "C:\\picked\\file.{}",
+                extensions.first().unwrap_or(&"bin")
+            ))
+        }
+
+        fn pick_folder(&self, _title: &str) -> Option<String> {
+            Some("C:\\picked\\folder".into())
         }
 
         fn open_config_file(&self) {}
@@ -672,7 +786,11 @@ mod tests {
 
         h.get_by_label("SponsorBlock").click();
         h.run();
-        assert!(settings::plugin_flag(&h.state().host.saved(), &PLUGINS[7]));
+        let sponsorblock = PLUGINS
+            .iter()
+            .find(|p| p.id == "sponsorblock")
+            .expect("listed");
+        assert!(settings::plugin_flag(&h.state().host.saved(), sponsorblock));
         h.get_by_label("Restart perry now").click();
         h.run();
 
@@ -766,8 +884,43 @@ mod tests {
         h.run();
         assert_eq!(
             h.state().host.saved().options.themes,
-            ["b.css", "C:\\themes\\mine.css"]
+            ["b.css", "C:\\picked\\file.css"]
         );
+    }
+
+    /// The downloader settings as saved.
+    fn saved_downloader(h: &Harness<'static, App>) -> DownloaderConfig {
+        h.state().host.saved().plugin(DOWNLOADER)
+    }
+
+    #[test]
+    fn downloads_folder_and_program_are_saved_without_a_restart() {
+        let mut h = harness(FakeHost::with("{}"));
+        h.get_by_label("Downloads").click();
+        h.run();
+        assert!(h.query_by_label_contains("Turn on").is_some());
+
+        let folder = h.get_by_label("Download folder (empty: your Downloads folder)");
+        folder.focus();
+        folder.type_text(" D:\\Music ");
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(saved_downloader(&h).download_folder, "D:\\Music");
+
+        h.get_by_label("Choose program...").click();
+        h.run();
+        let expected = if cfg!(windows) { "exe" } else { "bin" };
+        assert_eq!(
+            saved_downloader(&h).yt_dlp_path,
+            format!("C:\\picked\\file.{expected}")
+        );
+        h.get_by_label("Choose folder...").click();
+        h.run();
+        assert_eq!(saved_downloader(&h).download_folder, "C:\\picked\\folder");
+        // Both are read when a download starts: no restart needed.
+        assert!(h.query_by_label("Restart perry now").is_none());
+        assert_eq!(h.state().host.writes.get(), 3);
     }
 
     #[test]

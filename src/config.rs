@@ -519,6 +519,25 @@ impl Default for SyncedLyricsConfig {
     }
 }
 
+/// `plugins.downloader` — see src/downloader.rs.
+///
+/// Keeps the original's `downloadFolder` key; its other keys (presets,
+/// playlist options) are preserved but unused. `ytDlpPath` is new: this
+/// port downloads with yt-dlp.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DownloaderConfig {
+    /// Show the Download menu.
+    pub enabled: bool,
+    /// Where downloads go; empty: the user's Downloads folder.
+    pub download_folder: String,
+    /// The yt-dlp program; empty: `yt-dlp` found on the PATH.
+    pub yt_dlp_path: String,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `plugins.sponsorblock` — see src/sponsorblock.rs and src/sponsorblock.js.
 ///
 /// ORIGINAL DEFAULTS (src/plugins/sponsorblock/index.ts):
