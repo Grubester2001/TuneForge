@@ -60,6 +60,7 @@ pub mod discord;
 pub mod downloader;
 pub mod http;
 pub mod instance;
+pub mod logfile;
 pub mod lyrics;
 pub mod media_keys;
 pub mod media_session;

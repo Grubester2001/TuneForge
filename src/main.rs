@@ -41,7 +41,7 @@ use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
 use perry::youtube_lyrics::{self, HttpYouTube};
-use perry::{instance, offline, protocol, settings_window, system};
+use perry::{instance, logfile, offline, protocol, settings_window, system};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -149,9 +149,28 @@ fn main() {
 /// Fails if the window or the web view cannot be created.
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let settings_window = args.iter().any(|a| a == settings_window::SETTINGS_FLAG);
+
+    // Release builds have no console: their messages go to a log file (the
+    // settings window, a separate process, to its own).
+    if !cfg!(debug_assertions) {
+        let name = if settings_window {
+            "settings.log"
+        } else {
+            "perry.log"
+        };
+        if let Ok(path) = logfile::start(name) {
+            eprintln!(
+                "[perry] {} {} starting; log: {}",
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                path.display()
+            );
+        }
+    }
 
     // `perry --settings` is the settings window, a process of its own.
-    if args.iter().any(|a| a == settings_window::SETTINGS_FLAG) {
+    if settings_window {
         // eframe's error is not `Send + Sync`, so it is turned into text.
         return settings_window::run(&args)
             .map_err(|e| anyhow::anyhow!("{e}"))
@@ -1074,6 +1093,11 @@ impl App {
             MenuAction::OpenSettings => open_settings_window(),
             MenuAction::Download(quality) => self.start_download(quality),
             MenuAction::OpenDownloadFolder => self.open_download_folder(),
+            MenuAction::OpenLogFolder => {
+                if let Err(e) = logfile::open_folder() {
+                    eprintln!("[perry] cannot open the log folder: {e}");
+                }
+            }
             MenuAction::EditConfig => {
                 self.save_now();
                 if let Err(e) = open::that_detached(Config::path()) {

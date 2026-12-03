@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 230 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 232 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -190,6 +190,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 | [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
+| [src/logfile.rs](src/logfile.rs) | (new) | the log file of release builds |
 | [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
 | [src/tools.rs](src/tools.rs) | (new) | perry's own yt-dlp and ffmpeg: fetched, checked, kept up to date |
 | [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
@@ -295,6 +296,16 @@ gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Plugin details
 (API port, SponsorBlock categories, ...) are still edited in config.json
 (*Advanced > Edit config.json*). Text fields are saved when you press Enter or
 leave them.
+
+### Log files
+
+Release builds have no console, so perry writes its messages (download
+progress, errors, panics, ...) to a log instead: `perry.log` in
+`%LOCALAPPDATA%\perry\logs` (Linux: `~/.local/share/perry/logs`), one line each
+with a UTC timestamp. The settings window writes `settings.log` there. A log
+that passes 2 MB is renamed `perry.log.1` (replacing the older one) and a new
+one starts. *About > Open log folder* opens the folder. Debug builds
+(`cargo run`) still write to the console.
 
 ### Startup, updates and errors
 

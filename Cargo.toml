@@ -85,6 +85,8 @@ gtk = "0.18.2"
 # Unpacking perry's own ffmpeg (src/tools.rs): tar.xz, decompressed while read.
 tar = "0.4.46"
 liblzma = "0.4.9"
+# The log file (src/logfile.rs): pointing stderr (fd 2) at a pipe.
+libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 # Dialogs on Windows (replace Electron's dialog.showMessageBox). Linux uses
@@ -94,6 +96,8 @@ liblzma = "0.4.9"
 rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
 # Unpacking perry's own ffmpeg (src/tools.rs): only the zip decoder for deflate.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+# The log file (src/logfile.rs): pointing stderr at a pipe (SetStdHandle).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
 # WebView2 events wry does not expose: failed page loads (offline page) and
 # crashed or hung page processes (unresponsive dialog). Same versions as wry.
 webview2-com = "0.39"

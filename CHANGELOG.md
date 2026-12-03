@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- A log file for release builds, which have no console: stderr (every message, and panics) goes
+  through a pipe to `perry.log` in `%LOCALAPPDATA%\perry\logs` (Linux:
+  `~/.local/share/perry/logs`), each line with a UTC timestamp, rotated at 2 MB with one older
+  file kept. The settings window logs to `settings.log`. *About > Open log folder* opens it.
+
 ## [1.0.0] - 2026-12-02
 
 The first stable release. It adds downloads: the current song as Opus or MP3 audio, or as MP4

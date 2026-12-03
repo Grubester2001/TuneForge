@@ -188,7 +188,8 @@ impl AppMenu {
                 ..AboutMetadata::default()
             }),
         );
-        let about = submenu("About", &[&about_item]);
+        let log = b.item(MenuAction::OpenLogFolder);
+        let about = submenu("About", &[&about_item, &separator(), &log]);
 
         // ---- Download (only with the downloader plugin) -------------------------
         let download = cfg
