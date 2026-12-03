@@ -26,7 +26,7 @@ use perry::config::{
 use perry::cookies;
 use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
-use perry::download_queue::{Added, DownloadQueue, Request};
+use perry::download_queue::{self, Added, DownloadQueue, Request, Target};
 use perry::downloader::{self, Canceller, DownloadError, Quality};
 use perry::http::HttpFetch;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
@@ -130,7 +130,12 @@ pub enum UserEvent {
         cookies: CookieResult,
     },
     /// A download moved on (percent done; see [`App::start_download`]).
-    DownloadProgress(f32),
+    DownloadProgress {
+        /// How far the file being downloaded is, 0 to 100.
+        percent: f32,
+        /// For an album or playlist: which song of how many.
+        item: Option<(u32, u32)>,
+    },
     /// The download finished: the saved file, or why it failed.
     DownloadFinished(Result<downloader::Saved, DownloadError>),
     /// A song's cover was read from the cache or downloaded (see
@@ -763,7 +768,9 @@ impl App {
             UserEvent::FetchingTool(tool) => {
                 self.show_notice(&downloader::fetching_message(tool), true);
             }
-            UserEvent::DownloadProgress(percent) => self.show_download_progress(percent),
+            UserEvent::DownloadProgress { percent, item } => {
+                self.show_download_progress(percent, item);
+            }
             UserEvent::DownloadFinished(result) => self.on_download_finished(result),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
@@ -859,13 +866,52 @@ impl App {
         let title = song.title.clone();
         let request = Request {
             title: song.title,
-            video_id: song.video_id,
+            target: Target::Song(song.video_id),
             quality,
         };
+        self.queue_download(request, &title);
+    }
+
+    /// Download every song of the album or playlist the current song plays
+    /// from (the `list=` of the page's address as it is now; the saved
+    /// resume address leaves it out), after asking.
+    fn start_playlist_download(&mut self, quality: Quality) {
+        let page = self.webview.url().unwrap_or_default();
+        let Some(list) = download_queue::playlist_of(&page) else {
+            self.show_notice(
+                "This song is not playing from an album or playlist (radios and mixes cannot \
+                 be downloaded whole).",
+                false,
+            );
+            return;
+        };
+        let album = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .and_then(|s| s.album.clone());
+        // Album lists start with OLAK5uy_; for those the song knows the name.
+        let title = album
+            .filter(|_| list.starts_with("OLAK5uy_"))
+            .unwrap_or_else(|| "this playlist".to_owned());
+        if !dialogs::confirm_playlist_download(&title, quality.label()) {
+            return;
+        }
+        let request = Request {
+            title: title.clone(),
+            target: Target::Playlist(list),
+            quality,
+        };
+        self.queue_download(request, &title);
+    }
+
+    /// Start `request`, or queue it behind the running download.
+    fn queue_download(&mut self, request: Request, title: &str) {
         match self.downloads.add(request) {
             Added::Start(request) => self.begin_download(request),
             Added::Queued(place) => {
-                self.show_notice(&downloader::queued_message(&title, place), false);
+                self.show_notice(&downloader::queued_message(title, place), false);
             }
             Added::Duplicate => {
                 self.show_notice(&format!("\"{title}\" is already being downloaded."), false);
@@ -876,7 +922,7 @@ impl App {
     /// Start the download the queue just made current.
     fn begin_download(&mut self, request: Request) {
         self.canceller = Canceller::default();
-        self.show_download_progress(0.0);
+        self.show_download_progress(0.0, None);
         if self
             .cfg
             .plugin::<DownloaderConfig>("downloader")
@@ -931,11 +977,14 @@ impl App {
                         downloader::Event::Fetching(tool) => {
                             let _ = proxy.send_event(UserEvent::FetchingTool(tool));
                         }
-                        downloader::Event::Progress(percent) => {
-                            let whole = percent.round();
+                        downloader::Event::Progress { percent, item } => {
+                            let whole = (percent.round(), *item);
                             if shown != Some(whole) {
                                 shown = Some(whole);
-                                let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
+                                let _ = proxy.send_event(UserEvent::DownloadProgress {
+                                    percent: *percent,
+                                    item: *item,
+                                });
                             }
                         }
                         downloader::Event::Done(_) => {}
@@ -949,7 +998,7 @@ impl App {
 
     /// Show how far the running download is: page notice, taskbar button,
     /// tray tooltip.
-    fn show_download_progress(&self, percent: f32) {
+    fn show_download_progress(&self, percent: f32, item: Option<(u32, u32)>) {
         let Some(request) = self.downloads.current() else {
             return;
         };
@@ -957,6 +1006,7 @@ impl App {
             &request.title,
             request.quality,
             percent,
+            item,
             self.downloads.waiting(),
         );
         self.show_notice(&text, true);
@@ -978,8 +1028,12 @@ impl App {
             return;
         };
         match &result {
-            Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
-            Err(e) => eprintln!("[downloader] {}: {e}", request.video_id),
+            Ok(saved) => {
+                for file in &saved.files {
+                    eprintln!("[downloader] saved {}", file.display());
+                }
+            }
+            Err(e) => eprintln!("[downloader] {}: {e}", request.target.id()),
         }
         self.show_notice(&downloader::result_message(&request.title, &result), false);
         match self.downloads.finish() {
@@ -1214,6 +1268,7 @@ impl App {
             }
             MenuAction::OpenSettings => open_settings_window(),
             MenuAction::Download(quality) => self.start_download(quality),
+            MenuAction::DownloadPlaylist(quality) => self.start_playlist_download(quality),
             MenuAction::OpenDownloadFolder => self.open_download_folder(),
             MenuAction::CancelDownloads => self.cancel_downloads(),
             MenuAction::OpenLogFolder => {

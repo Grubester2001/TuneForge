@@ -183,6 +183,8 @@ pub enum MenuAction {
     OpenSettings,
     /// Download: the current song, in this quality (see `downloader`).
     Download(Quality),
+    /// Download: every song of the album or playlist the song plays from.
+    DownloadPlaylist(Quality),
     /// Download: open the download folder.
     OpenDownloadFolder,
     /// Download: stop the running download and empty the queue.
@@ -239,6 +241,10 @@ impl MenuAction {
             MenuAction::EditConfig => "Edit config.json",
             MenuAction::OpenSettings => "Settings...",
             MenuAction::Download(quality) => quality.label(),
+            MenuAction::DownloadPlaylist(Quality::Audio) => "Album or playlist: best audio only",
+            MenuAction::DownloadPlaylist(Quality::Video) => {
+                "Album or playlist: best video and audio"
+            }
             MenuAction::OpenDownloadFolder => "Open download folder",
             MenuAction::CancelDownloads => "Cancel downloads",
             MenuAction::OpenLogFolder => "Open log folder",
@@ -374,6 +380,7 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
+        | MenuAction::DownloadPlaylist(_)
         | MenuAction::OpenDownloadFolder
         | MenuAction::CancelDownloads
         | MenuAction::OpenLogFolder
@@ -442,6 +449,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
+        | MenuAction::DownloadPlaylist(_)
         | MenuAction::OpenDownloadFolder
         | MenuAction::CancelDownloads
         | MenuAction::OpenLogFolder

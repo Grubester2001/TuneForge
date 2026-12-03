@@ -20,7 +20,7 @@
 
 use crate::config::{AudioFormat, DownloaderConfig};
 use crate::cookies::{self, CookieFile};
-use crate::download_queue::Request;
+use crate::download_queue::{Request, Target};
 use crate::http::HttpFetch;
 use crate::tools::{self, InstallError, ManagedTool, Tool};
 use secrecy::SecretString;
@@ -96,8 +96,13 @@ pub enum Event {
     /// perry is fetching (or updating) its copy of this tool first
     /// (`"yt-dlp"` or `"ffmpeg"`).
     Fetching(&'static str),
-    /// Download progress, 0 to 100.
-    Progress(f32),
+    /// Download progress.
+    Progress {
+        /// How far the file being downloaded is, 0 to 100.
+        percent: f32,
+        /// For an album or playlist: which song (from 1) of how many.
+        item: Option<(u32, u32)>,
+    },
     /// The finished file.
     Done(PathBuf),
 }
@@ -177,6 +182,8 @@ pub struct Job {
     /// A cookies.txt with the signed-in session, if the user opted in
     /// (see `cookies`).
     pub cookies: Option<PathBuf>,
+    /// A whole album or playlist rather than one song.
+    pub playlist: bool,
 }
 
 /// Where yt-dlp finds ffmpeg.
@@ -200,8 +207,8 @@ impl Ffmpeg {
 /// A finished download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
-    /// The file, as yt-dlp reported it.
-    pub file: PathBuf,
+    /// The files, as yt-dlp reported them (one per song).
+    pub files: Vec<PathBuf>,
     /// ffmpeg was found, so the preferred file types were used.
     pub ffmpeg: bool,
 }
@@ -305,7 +312,11 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
                 ]);
                 args.extend(SQUARE_COVER_ARGS.map(OsString::from));
             }
-            "%(title)s [%(id)s].%(ext)s"
+            if job.playlist {
+                "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s].%(ext)s"
+            } else {
+                "%(title)s [%(id)s].%(ext)s"
+            }
         }
         Quality::Video => {
             args.extend(["-S".into(), "res,fps,vcodec,acodec,ext:mp4:m4a".into()]);
@@ -317,20 +328,34 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
                     "webm>mkv".into(),
                 ]);
             }
-            "%(title)s [%(id)s] (video).%(ext)s"
+            if job.playlist {
+                "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s] (video).%(ext)s"
+            } else {
+                "%(title)s [%(id)s] (video).%(ext)s"
+            }
         }
     };
+    if job.playlist {
+        // `-i`: an unavailable song does not stop the rest.
+        args.extend(["--yes-playlist".into(), "-i".into()]);
+    } else {
+        args.push("--no-playlist".into());
+    }
     if job.ffmpeg.available() {
         args.extend(TAG_ARGS.map(OsString::from));
     }
     args.extend([
         "--encoding".into(),
         "utf-8".into(),
-        "--no-playlist".into(),
         "--newline".into(),
         "--progress".into(),
         "--progress-template".into(),
-        format!("download:{PROGRESS_PREFIX}%(progress._percent_str)s").into(),
+        // The song's number and the count are `NA` outside a playlist.
+        format!(
+            "download:{PROGRESS_PREFIX}%(progress._percent_str)s \
+             %(info.playlist_index)s %(info.n_entries)s"
+        )
+        .into(),
         "--print".into(),
         format!("after_move:{DONE_PREFIX}%(filepath)s").into(),
         "-P".into(),
@@ -345,9 +370,15 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
 /// Understand one line of yt-dlp's output, if it is one perry asked for.
 pub fn parse_line(line: &str) -> Option<Event> {
     let line = line.trim();
-    if let Some(percent) = line.strip_prefix(PROGRESS_PREFIX) {
-        let value: f32 = percent.trim().trim_end_matches('%').trim().parse().ok()?;
-        return Some(Event::Progress(value.clamp(0.0, 100.0)));
+    if let Some(progress) = line.strip_prefix(PROGRESS_PREFIX) {
+        let mut parts = progress.split_whitespace();
+        let percent: f32 = parts.next()?.trim_end_matches('%').parse().ok()?;
+        let number = |part: Option<&str>| part.and_then(|p| p.parse::<u32>().ok());
+        let item = number(parts.next()).zip(number(parts.next()));
+        return Some(Event::Progress {
+            percent: percent.clamp(0.0, 100.0),
+            item,
+        });
     }
     line.strip_prefix(DONE_PREFIX)
         .map(|path| Event::Done(PathBuf::from(path.trim())))
@@ -389,50 +420,91 @@ pub fn download(
         audio_format: cfg.audio_format,
         ffmpeg: resolve_ffmpeg(&program, &mut on_event),
         cookies: cookie_file.as_ref().map(|f| f.path().to_path_buf()),
+        playlist: matches!(request.target, Target::Playlist(_)),
     };
     let folder = folder(cfg);
-    let args = arguments(&job, &folder, &video_url(&request.video_id));
+    let url = match &request.target {
+        Target::Song(id) => video_url(id),
+        Target::Playlist(id) => playlist_url(id),
+    };
+    let args = arguments(&job, &folder, &url);
     let started = SystemTime::now();
-    let file = run(&program, &args, cancel, on_event).inspect_err(|e| {
+    let files = run(&program, &args, cancel, on_event).inspect_err(|e| {
         if matches!(e, DownloadError::Cancelled) {
             remove_partial(&folder, request, started);
         }
     })?;
     Ok(Saved {
-        file,
+        files,
         ffmpeg: job.ffmpeg.available(),
     })
 }
 
-/// Delete what a cancelled download left in `folder`: yt-dlp's `.part`
-/// files, the thumbnail it fetched, streams not yet joined. Only files of
-/// this song and kind (named `... [id].ext` or `... [id] (video).ext`, see
-/// [`arguments`]) written since `since` are removed, so an earlier finished
-/// download of the same song is kept.
+/// The page address yt-dlp gets for an album or playlist.
+pub fn playlist_url(list_id: &str) -> String {
+    format!("https://music.youtube.com/playlist?list={list_id}")
+}
+
+/// Whether a file name is one yt-dlp leaves while working: a `.part` (or
+/// fragment) download, its `.ytdl` state, a fetched thumbnail.
+fn unfinished(name: &str) -> bool {
+    name.ends_with(".part")
+        || name.ends_with(".ytdl")
+        || name.contains(".part-Frag")
+        || [".jpg", ".webp", ".png"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+}
+
+/// Delete what a cancelled download left in `folder`, written since
+/// `since` (so earlier downloads are kept):
+///
+/// * a song: every file of this song and kind (named `... [id].ext` or
+///   `... [id] (video).ext`, see [`arguments`]);
+/// * an album or playlist: the unfinished files in its folder (the songs
+///   already finished stay).
 ///
 /// # Returns
 ///
 /// How many files were removed.
 pub fn remove_partial(folder: &Path, request: &Request, since: SystemTime) -> usize {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return 0;
+    let written_since = |entry: &std::fs::DirEntry| {
+        entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|modified| modified >= since)
     };
-    let id = format!("[{}]", request.video_id);
-    let video = format!("[{}] (video)", request.video_id);
-    let ours = |name: &str| match request.quality {
-        Quality::Audio => name.contains(&id) && !name.contains(&video),
-        Quality::Video => name.contains(&video),
+    let files_in = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| ours(&entry.file_name().to_string_lossy()))
-        .filter(|entry| {
-            entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .is_ok_and(|modified| modified >= since)
-        })
-        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+    let doomed: Vec<PathBuf> = match &request.target {
+        Target::Song(id) => {
+            let song = format!("[{id}]");
+            let video = format!("[{id}] (video)");
+            let ours = |name: &str| match request.quality {
+                Quality::Audio => name.contains(&song) && !name.contains(&video),
+                Quality::Video => name.contains(&video),
+            };
+            files_in(folder)
+                .into_iter()
+                .filter(|e| ours(&e.file_name().to_string_lossy()) && written_since(e))
+                .map(|e| e.path())
+                .collect()
+        }
+        // The album's own folder is one of the folders written to since.
+        Target::Playlist(_) => files_in(folder)
+            .into_iter()
+            .filter(|e| e.path().is_dir() && written_since(e))
+            .flat_map(|dir| files_in(&dir.path()))
+            .filter(|e| unfinished(&e.file_name().to_string_lossy()) && written_since(e))
+            .map(|e| e.path())
+            .collect(),
+    };
+    doomed
+        .iter()
+        .filter(|path| std::fs::remove_file(path).is_ok())
         .count()
 }
 
@@ -441,15 +513,25 @@ pub fn fetching_message(tool: &str) -> String {
     format!("Getting {tool} for downloads (first time or an update; this takes a moment)...")
 }
 
-/// The page notice while `title` downloads (`percent` done), with how many
+/// The page notice while `title` downloads (`percent` of the current file;
+/// for an album, `item` is which song of how many), with how many
 /// downloads wait after it.
-pub fn progress_message(title: &str, quality: Quality, percent: f32, waiting: usize) -> String {
+pub fn progress_message(
+    title: &str,
+    quality: Quality,
+    percent: f32,
+    item: Option<(u32, u32)>,
+    waiting: usize,
+) -> String {
+    let song = item.map_or_else(String::new, |(number, count)| {
+        format!("song {number} of {count}, ")
+    });
     let more = match waiting {
         0 => String::new(),
         n => format!(" ({n} more waiting)"),
     };
     format!(
-        "Downloading \"{title}\" ({}): {percent:.0}%{more}",
+        "Downloading \"{title}\" ({}): {song}{percent:.0}%{more}",
         quality.label().to_lowercase()
     )
 }
@@ -462,18 +544,29 @@ pub fn queued_message(title: &str, place: usize) -> String {
 /// The page notice when a download has finished.
 pub fn result_message(title: &str, result: &Result<Saved, DownloadError>) -> String {
     match result {
-        Ok(Saved { file, ffmpeg }) => format!(
-            "Saved \"{title}\" as {}{}",
-            file.file_name().map_or_else(
-                || file.display().to_string(),
-                |name| name.to_string_lossy().into_owned()
-            ),
-            if *ffmpeg {
+        Ok(Saved { files, ffmpeg }) => {
+            let name = |path: &Path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            };
+            let saved = match files.as_slice() {
+                [file] => format!("Saved \"{title}\" as {}", name(file)),
+                [first, ..] => format!(
+                    "Saved {} songs of \"{title}\" in {}",
+                    files.len(),
+                    first.parent().map_or_else(String::new, name)
+                ),
+                [] => format!("Saved \"{title}\""),
+            };
+            let hint = if *ffmpeg {
                 ""
             } else {
                 " (install ffmpeg to get .opus/.mp3 and .mp4/.mkv files)"
-            }
-        ),
+            };
+            format!("{saved}{hint}")
+        }
         Err(DownloadError::Cancelled) => format!("Stopped downloading \"{title}\""),
         Err(e) => format!("Could not download \"{title}\": {e}"),
     }
@@ -585,7 +678,7 @@ fn run(
     args: &[OsString],
     cancel: &Canceller,
     mut on_event: impl FnMut(&Event),
-) -> Result<PathBuf, DownloadError> {
+) -> Result<Vec<PathBuf>, DownloadError> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -628,7 +721,7 @@ fn run(
         })
     });
 
-    let mut done = None;
+    let mut done = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         // Lines are read as bytes and decoded leniently: a stray byte that is
         // not UTF-8 must not end the download.
@@ -636,7 +729,7 @@ fn run(
             if let Some(event) = parse_line(&String::from_utf8_lossy(&line?)) {
                 on_event(&event);
                 if let Event::Done(path) = event {
-                    done = Some(path);
+                    done.push(path);
                 }
             }
         }
@@ -649,12 +742,13 @@ fn run(
     if cancel.is_cancelled() {
         return Err(DownloadError::Cancelled);
     }
-    match (status.success(), done) {
-        (true, Some(path)) => Ok(path),
-        (true, None) => Err(DownloadError::Failed(
+    // Files saved count as success even if some songs of an album failed.
+    match (done.is_empty(), status.success()) {
+        (false, _) => Ok(done),
+        (true, true) => Err(DownloadError::Failed(
             "it finished without reporting a file".into(),
         )),
-        (false, _) => Err(DownloadError::Failed(
+        (true, false) => Err(DownloadError::Failed(
             last_error.unwrap_or_else(|| format!("exit status {status}")),
         )),
     }
@@ -676,6 +770,7 @@ mod tests {
             audio_format,
             ffmpeg,
             cookies: None,
+            playlist: false,
         })
     }
 
@@ -750,6 +845,7 @@ mod tests {
             audio_format: AudioFormat::Opus,
             ffmpeg: Ffmpeg::At(PathBuf::from("/data/perry/ffmpeg")),
             cookies: Some(PathBuf::from("/data/perry/cookies-1.txt")),
+            playlist: false,
         });
         assert!(has(&own, "--ffmpeg-location", "/data/perry/ffmpeg"));
         assert!(has(&own, "--cookies", "/data/perry/cookies-1.txt"));
@@ -779,15 +875,50 @@ mod tests {
         }
     }
 
+    /// Progress without an album position.
+    fn progress(percent: f32) -> Event {
+        Event::Progress {
+            percent,
+            item: None,
+        }
+    }
+
+    #[test]
+    fn a_playlist_is_downloaded_whole_into_its_own_folder() {
+        let args = job_args(&Job {
+            quality: Quality::Audio,
+            audio_format: AudioFormat::Opus,
+            ffmpeg: Ffmpeg::Installed,
+            cookies: None,
+            playlist: true,
+        });
+        assert!(args.contains(&"--yes-playlist".to_owned()));
+        assert!(args.contains(&"-i".to_owned()));
+        assert!(!args.contains(&"--no-playlist".to_owned()));
+        assert!(has(
+            &args,
+            "-o",
+            "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s].%(ext)s"
+        ));
+        assert_eq!(
+            playlist_url("OLAK5uy_x"),
+            "https://music.youtube.com/playlist?list=OLAK5uy_x"
+        );
+    }
+
     #[test]
     fn progress_and_done_lines_are_understood() {
         assert_eq!(
-            parse_line("perry-progress  45.3%"),
-            Some(Event::Progress(45.3))
+            parse_line("perry-progress  45.3% NA NA"),
+            Some(progress(45.3))
         );
+        assert_eq!(parse_line("perry-progress 100.0%\r"), Some(progress(100.0)));
         assert_eq!(
-            parse_line("perry-progress 100.0%\r"),
-            Some(Event::Progress(100.0))
+            parse_line("perry-progress  12.0% 3 25"),
+            Some(Event::Progress {
+                percent: 12.0,
+                item: Some((3, 25)),
+            })
         );
         assert_eq!(parse_line("perry-progress N/A"), None);
         assert_eq!(
@@ -818,12 +949,16 @@ mod tests {
     #[test]
     fn messages_and_the_notice_script() {
         assert_eq!(
-            progress_message("Song", Quality::Audio, 45.6, 0),
+            progress_message("Song", Quality::Audio, 45.6, None, 0),
             "Downloading \"Song\" (best audio only): 46%"
         );
         assert_eq!(
-            progress_message("Song", Quality::Video, 3.0, 2),
+            progress_message("Song", Quality::Video, 3.0, None, 2),
             "Downloading \"Song\" (best video and audio): 3% (2 more waiting)"
+        );
+        assert_eq!(
+            progress_message("Album", Quality::Audio, 50.0, Some((3, 12)), 0),
+            "Downloading \"Album\" (best audio only): song 3 of 12, 50%"
         );
         assert_eq!(
             queued_message("Song", 1),
@@ -835,10 +970,21 @@ mod tests {
         );
         let saved = |ffmpeg| {
             Ok(Saved {
-                file: PathBuf::from("/music/Song [abc].opus"),
+                files: vec![PathBuf::from("/music/Song [abc].opus")],
                 ffmpeg,
             })
         };
+        let album = Ok(Saved {
+            files: vec![
+                PathBuf::from("/music/Album/01 - A [a].opus"),
+                PathBuf::from("/music/Album/02 - B [b].opus"),
+            ],
+            ffmpeg: true,
+        });
+        assert_eq!(
+            result_message("Album", &album),
+            "Saved 2 songs of \"Album\" in Album"
+        );
         assert_eq!(
             result_message("Song", &saved(true)),
             "Saved \"Song\" as Song [abc].opus"
@@ -876,15 +1022,15 @@ mod tests {
         });
         let mut seen = Vec::new();
 
-        let file = run(program, &args, &Canceller::default(), |e| {
+        let files = run(program, &args, &Canceller::default(), |e| {
             seen.push(e.clone())
         })
         .expect("success");
 
-        assert_eq!(file, PathBuf::from("out.m4a"));
+        assert_eq!(files, [PathBuf::from("out.m4a")]);
         assert_eq!(
             seen,
-            [Event::Progress(50.0), Event::Done(PathBuf::from("out.m4a"))]
+            [progress(50.0), Event::Done(PathBuf::from("out.m4a"))]
         );
     }
 
@@ -935,7 +1081,7 @@ mod tests {
         write("Other [xyz] (video).mp4.part");
         let request = Request {
             title: "Song".into(),
-            video_id: "abc".into(),
+            target: Target::Song("abc".into()),
             quality: Quality::Video,
         };
 

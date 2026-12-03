@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 243 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 245 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -584,8 +584,15 @@ restart), a **Download** menu downloads the song that is playing:
   **`.mkv`** when the codecs do not fit in an MP4 (`--merge-output-format
   mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
   are usually AV1 or VP9 with Opus, which gives an `.mkv`;
+* **Album or playlist: best audio only / best video and audio**: every song of
+  the album or playlist the current song plays from (the page address's
+  `list=`), after asking. The songs go into a folder named after it, numbered
+  in order (`01 - Title [id].opus`); an unavailable song does not stop the rest,
+  and the notice shows "song 3 of 25". Radios and mixes (endless lists YouTube
+  makes up as they play) cannot be downloaded whole;
 * **Cancel downloads**: stops the running download (yt-dlp and everything it
-  started) and empties the queue; its partial files are deleted;
+  started) and empties the queue; its partial files are deleted (an album's
+  finished songs stay);
 * **Open download folder**.
 
 Both get the song's details written into the file: title, artist, album, genre

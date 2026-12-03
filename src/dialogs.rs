@@ -205,6 +205,23 @@ pub fn page_failed(failure: PageFailure) -> FailureChoice {
     }
 }
 
+/// Download every song of `title` (an album or playlist) in `quality`?
+pub fn confirm_playlist_download(title: &str, quality: &str) -> bool {
+    let text = format!(
+        "Download every song of \"{title}\" ({})?\n\nThe songs are saved in a folder named \
+         after it, one after another.",
+        quality.to_lowercase()
+    );
+    native::ask(
+        Level::Info,
+        "Download album or playlist",
+        &text,
+        &["Download all", "Cancel"],
+    )
+    .as_deref()
+        == Some("Download all")
+}
+
 /// A menu change needs a restart: restart now? (the original's
 /// "restartNeeded" prompt). Closing the dialog means "later".
 pub fn restart_now() -> bool {

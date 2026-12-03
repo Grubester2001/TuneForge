@@ -10,15 +10,42 @@
 use crate::downloader::Quality;
 use std::collections::VecDeque;
 
+/// What a download gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// One song (its video id).
+    Song(String),
+    /// Every song of an album or playlist (its list id).
+    Playlist(String),
+}
+
+impl Target {
+    /// The video or list id.
+    pub fn id(&self) -> &str {
+        match self {
+            Target::Song(id) | Target::Playlist(id) => id,
+        }
+    }
+}
+
 /// One download to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
-    /// The song's title, for messages.
+    /// The song's (or album's) title, for messages.
     pub title: String,
-    /// The video to download.
-    pub video_id: String,
+    /// The song, or the album or playlist.
+    pub target: Target,
     /// Audio only, or video and audio.
     pub quality: Quality,
+}
+
+/// The album or playlist a page address plays from (its `list=`), if it is
+/// one that can be downloaded: radios and mixes (ids starting with `RD`)
+/// are endless lists YouTube makes up as they play, so they are refused.
+pub fn playlist_of(page_url: &str) -> Option<String> {
+    let url = url::Url::parse(page_url).ok()?;
+    let (_, list) = url.query_pairs().find(|(key, _)| key == "list")?;
+    (!list.is_empty() && !list.starts_with("RD")).then(|| list.into_owned())
 }
 
 /// What [`DownloadQueue::add`] did.
@@ -42,7 +69,7 @@ pub struct DownloadQueue {
 impl DownloadQueue {
     /// Ask for a download.
     pub fn add(&mut self, request: Request) -> Added {
-        let same = |r: &Request| r.video_id == request.video_id && r.quality == request.quality;
+        let same = |r: &Request| r.target == request.target && r.quality == request.quality;
         if self.current.iter().chain(&self.waiting).any(same) {
             return Added::Duplicate;
         }
@@ -94,9 +121,31 @@ mod tests {
     fn request(video_id: &str, quality: Quality) -> Request {
         Request {
             title: format!("Song {video_id}"),
-            video_id: video_id.into(),
+            target: Target::Song(video_id.into()),
             quality,
         }
+    }
+
+    #[test]
+    fn only_real_albums_and_playlists_can_be_downloaded_whole() {
+        let page = |list: &str| format!("https://music.youtube.com/watch?v=abc&list={list}");
+        assert_eq!(
+            playlist_of(&page("OLAK5uy_album")).as_deref(),
+            Some("OLAK5uy_album")
+        );
+        assert_eq!(playlist_of(&page("PLmine")).as_deref(), Some("PLmine"));
+        assert_eq!(playlist_of(&page("RDAMVMabc")), None, "a radio");
+        assert_eq!(playlist_of("https://music.youtube.com/watch?v=abc"), None);
+        assert_eq!(playlist_of("not a url"), None);
+        // A song and its album are different downloads.
+        let mut queue = DownloadQueue::default();
+        queue.add(request("abc", Quality::Audio));
+        let album = Request {
+            title: "Album".into(),
+            target: Target::Playlist("abc".into()),
+            quality: Quality::Audio,
+        };
+        assert_eq!(queue.add(album), Added::Queued(1));
     }
 
     #[test]

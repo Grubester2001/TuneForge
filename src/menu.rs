@@ -198,11 +198,23 @@ impl AppMenu {
             .then(|| {
                 let audio = b.item(MenuAction::Download(Quality::Audio));
                 let video = b.item(MenuAction::Download(Quality::Video));
+                let album_audio = b.item(MenuAction::DownloadPlaylist(Quality::Audio));
+                let album_video = b.item(MenuAction::DownloadPlaylist(Quality::Video));
                 let cancel = b.item(MenuAction::CancelDownloads);
                 let folder = b.item(MenuAction::OpenDownloadFolder);
                 submenu(
                     "Download",
-                    &[&audio, &video, &separator(), &cancel, &separator(), &folder],
+                    &[
+                        &audio,
+                        &video,
+                        &separator(),
+                        &album_audio,
+                        &album_video,
+                        &separator(),
+                        &cancel,
+                        &separator(),
+                        &folder,
+                    ],
                 )
             });
 

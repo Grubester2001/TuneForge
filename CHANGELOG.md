@@ -10,6 +10,10 @@
 
 ### Added
 
+- Whole albums and playlists (*Download > Album or playlist*): every song of the list the current
+  song plays from, after a confirmation, into a folder named after it with numbered files;
+  unavailable songs are skipped (`-i`), progress shows "song 3 of 25", and cancelling keeps the
+  finished songs. Radios and mixes are refused.
 - A download queue: downloads asked for while one runs wait their turn (one at a time, the same
   song and quality once), with progress in the page notice, on the taskbar button and in the tray
   tooltip. *Download > Cancel downloads* stops the running one, with every process yt-dlp
