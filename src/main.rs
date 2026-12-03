@@ -95,9 +95,14 @@ pub enum UserEvent {
     },
     /// The user approved an API client: save it in `authorizedClients`.
     ApiClientAuthorized(String),
-    /// The main page failed to load (WebView2 error status); show the
-    /// offline page.
-    LoadFailed(i32),
+    /// The main page failed to load; show the offline page.
+    LoadFailed {
+        /// WebView2's error status (0 on Linux).
+        status: i32,
+        /// The address that failed, when the browser says it (Linux; on
+        /// Windows the web view still knows it).
+        url: Option<String>,
+    },
     /// The page's process crashed or hung.
     PageFailed(webview::PageFailure),
     /// The update's installer is downloaded and checked: run it and quit.
@@ -764,7 +769,7 @@ impl App {
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
             UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
-            UserEvent::LoadFailed(status) => self.show_offline_page(status),
+            UserEvent::LoadFailed { status, url } => self.show_offline_page(status, url),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
             UserEvent::BlocklistReady => self.apply_hiding_css(),
             UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
@@ -1399,9 +1404,9 @@ impl App {
 
     /// Replace a page that failed to load with the "Cannot load" page, whose
     /// Retry goes back to the page that failed.
-    fn show_offline_page(&self, status: i32) {
-        let failed = self.webview.url().unwrap_or_default();
-        eprintln!("[webview] loading {failed} failed (WebView2 error status {status})");
+    fn show_offline_page(&self, status: i32, url: Option<String>) {
+        let failed = url.unwrap_or_else(|| self.webview.url().unwrap_or_default());
+        eprintln!("[webview] loading {failed} failed (error {status})");
         let html = offline::page(&failed, self.cfg.start_url());
         if let Err(e) = self.webview.load_html(&html) {
             eprintln!("[webview] cannot show the offline page: {e}");

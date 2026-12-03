@@ -330,9 +330,13 @@ pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
     }
 }
 
-/// Other platforms: wry cannot read the zoom there, so keep the saved value.
+/// Linux: WebKitGTK's zoom level (the same scale, 1.0 = 100 %).
 #[cfg(not(windows))]
-pub fn capture_zoom(_webview: &WebView, _cfg: &mut Config) {}
+pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    cfg.options.zoom_factor = webview.webview().zoom_level();
+}
 
 /// Why the page stopped working (WebView2's `ProcessFailed` event).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,7 +394,10 @@ pub fn watch_failures(
         // interrupted navigation report it (the original skips code -3,
         // ERR_ABORTED, for the same reason).
         if !ok.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-            let _ = load_proxy.send_event(UserEvent::LoadFailed(status.0));
+            let _ = load_proxy.send_event(UserEvent::LoadFailed {
+                status: status.0,
+                url: None,
+            });
         }
         Ok(())
     }));
@@ -423,12 +430,46 @@ pub fn watch_failures(
     Ok(())
 }
 
-/// Other systems: not hooked up yet, so failures show WebKit's own pages.
+/// Linux: the same through WebKitGTK's signals: `load-failed` (a page
+/// load, skipping cancelled ones such as the Premium redirect),
+/// `web-process-terminated` (crashed or killed), and the page process
+/// stopping to respond.
 #[cfg(not(windows))]
 pub fn watch_failures(
-    _webview: &WebView,
-    _proxy: &EventLoopProxy<UserEvent>,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
 ) -> Result<(), std::convert::Infallible> {
+    use webkit2gtk::{NetworkError, PolicyError, WebViewExt};
+    use wry::WebViewExtUnix;
+
+    let view = webview.webview();
+    let load_proxy = proxy.clone();
+    view.connect_load_failed(move |_, _, failed_url, error| {
+        let cancelled = error.matches(NetworkError::Cancelled)
+            || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange);
+        if cancelled {
+            return false;
+        }
+        // WebKit errors have no number like WebView2's; the message says it.
+        eprintln!("[webview] {error}");
+        let _ = load_proxy.send_event(UserEvent::LoadFailed {
+            status: 0,
+            url: Some(failed_url.to_owned()),
+        });
+        // true: handled, so WebKit does not load its own error page, which
+        // would replace perry's offline page.
+        true
+    });
+    let crash_proxy = proxy.clone();
+    view.connect_web_process_terminated(move |_, _| {
+        let _ = crash_proxy.send_event(UserEvent::PageFailed(PageFailure::Crashed));
+    });
+    let hang_proxy = proxy.clone();
+    view.connect_is_web_process_responsive_notify(move |view| {
+        if !view.is_web_process_responsive() {
+            let _ = hang_proxy.send_event(UserEvent::PageFailed(PageFailure::Unresponsive));
+        }
+    });
     Ok(())
 }
 

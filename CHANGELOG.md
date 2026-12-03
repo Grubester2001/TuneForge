@@ -10,6 +10,9 @@
 
 ### Added
 
+- Linux: the offline page and the crash / unresponsive dialog (WebKitGTK's `load-failed`,
+  `web-process-terminated` and responsiveness signals), and the page zoom is remembered
+  (`zoom_level`). A failed load reports its own address, so Retry returns to it.
 - Updates install from the app: a copy installed with the installer is offered *Install now*,
   which downloads the release's installer, checks it against `SHA256SUMS.txt` (the same verified,
   streamed download the tools use, now `tools::download_verified`), runs it silently and quits;

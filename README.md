@@ -41,9 +41,10 @@ on start, so perry shows up in the app menu.
 
 **On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
 media controls, API, lyrics and the other page plugins work as on Windows.
-Windows-only so far: the ad blocker's *With blocklists* mode, the offline page
-and crash dialog, remembering the page zoom, and the stale-profile recovery
-(they use WebView2 events). Media keys reach perry through MPRIS (with
+Windows-only so far: the ad blocker's *With blocklists* mode and the
+stale-profile recovery (they use WebView2 events). The offline page, the crash
+dialog and the remembered page zoom work on Linux too, through WebKitGTK's
+signals. Media keys reach perry through MPRIS (with
 `systemMediaControls` on) instead of a global key grab, and the tray icon only
 has its menu, because Linux tray icons report no clicks.
 
@@ -328,7 +329,8 @@ page also retries by itself when Windows reports that the connection is back.
 
 If the page **hangs or crashes**, a dialog offers **Wait / Relaunch / Quit**
 for a hang, **Reload / Relaunch / Quit** for a crash, and **Relaunch / Quit** if
-WebView2 itself stopped. Windows only so far; on Linux WebKit shows its own error page.
+WebView2 itself stopped. On Linux the same comes from WebKitGTK (`load-failed`,
+`web-process-terminated`, and the page process no longer responding).
 
 ### Zoom
 
