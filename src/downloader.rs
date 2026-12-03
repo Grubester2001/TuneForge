@@ -260,8 +260,8 @@ const SQUARE_COVER_ARGS: [&str; 2] = [
 ///   fit in an MP4 (`--merge-output-format mp4/mkv`), and a single `.webm`
 ///   file is repackaged as `.mkv` (`--remux-video webm>mkv`).
 /// * With ffmpeg, the song's details and cover are written into the file
-///   ([`TAG_ARGS`]; for audio the cover is cropped square,
-///   [`SQUARE_COVER_ARGS`]).
+///   (`TAG_ARGS`; for audio the cover is cropped square,
+///   `SQUARE_COVER_ARGS`).
 /// * perry's own ffmpeg is passed with `--ffmpeg-location`. Without any
 ///   ffmpeg none of the conversions are asked for (yt-dlp would fail on
 ///   them), so the file stays as YouTube serves it.
