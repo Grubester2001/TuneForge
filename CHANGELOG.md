@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Changed
+
+- CI and release workflows use the Node.js 24 versions of GitHub's actions (`checkout@v7`,
+  `setup-node@v7`, `cache@v6`, `upload-artifact@v7`, `download-artifact@v8`); the Node.js 20
+  ones are deprecated.
+
 ## [1.1.0] - 2026-12-03
 
 Downloads grow up: whole albums and playlists, a queue you can cancel, progress on the taskbar
