@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 230 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 256 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -41,9 +41,10 @@ on start, so perry shows up in the app menu.
 
 **On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
 media controls, API, lyrics and the other page plugins work as on Windows.
-Windows-only so far: the ad blocker's *With blocklists* mode, the offline page
-and crash dialog, remembering the page zoom, and the stale-profile recovery
-(they use WebView2 events). Media keys reach perry through MPRIS (with
+Windows-only so far: the stale-profile recovery (it uses WebView2 events). The
+offline page, the crash dialog and the remembered page zoom work on Linux too,
+through WebKitGTK's signals, and the ad blocker's *With blocklists* mode through
+WebKit content filters. Media keys reach perry through MPRIS (with
 `systemMediaControls` on) instead of a global key grab, and the tray icon only
 has its menu, because Linux tray icons report no clicks.
 
@@ -60,11 +61,11 @@ Pushing a version tag publishes a release
 ([.github/workflows/release.yml](.github/workflows/release.yml)):
 
 ```
-git tag v1.0.0 && git push origin v1.0.0
+git tag v1.1.0 && git push origin v1.1.0
 ```
 
 The tag must match `version` in Cargo.toml, and CHANGELOG.md needs a
-`## [1.0.0]` section, which becomes the release text. The release gets a
+`## [1.1.0]` section, which becomes the release text. The release gets a
 Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs, and
 `SHA256SUMS.txt`. The installer ([packaging/windows/perry.iss](packaging/windows/perry.iss),
 Inno Setup) installs for the current user only, without an administrator
@@ -174,6 +175,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
+| [src/cookies.rs](src/cookies.rs) | (new) | the sign-in for downloads: cookies.txt, kept secret and deleted after use |
 | [src/covers.rs](src/covers.rs) | song-info's downloaded `image` | song covers, cached on disk |
 | [src/media_keys.rs](src/media_keys.rs) | shortcuts, precise-volume | system-wide media keys and volume shortcuts |
 | [src/media_session.rs](src/media_session.rs) | (Chromium's media session) | the entry in the OS media controls |
@@ -189,7 +191,9 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
 | [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
+| [src/download_queue.rs](src/download_queue.rs) | (new) | the running download and the waiting ones |
 | [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
+| [src/logfile.rs](src/logfile.rs) | (new) | the log file of release builds |
 | [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
 | [src/tools.rs](src/tools.rs) | (new) | perry's own yt-dlp and ffmpeg: fetched, checked, kept up to date |
 | [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
@@ -291,10 +295,31 @@ not ask every time: the window shows *Restart perry now* once instead. Opening
 it again brings the open one to the front.
 
 It uses the same colour theme as perry (dark by default, light, dark blue or
-gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Plugin details
-(API port, SponsorBlock categories, ...) are still edited in config.json
-(*Advanced > Edit config.json*). Text fields are saved when you press Enter or
-leave them.
+gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Text fields are
+saved when you press Enter or leave them.
+
+On the Plugins page, four plugins have a *... settings* section under their
+switch (greyed out while the plugin is off):
+
+| Plugin | Settings |
+|---|---|
+| API server | address, port, whether programs on other devices must be approved, and the approved programs (each with *Revoke*) |
+| SponsorBlock | which parts to skip (sponsor, self promotion, intro, ...); categories it does not list are kept |
+| Synced lyrics | the looser search, time codes, the text shown during instrumental parts, the line effect |
+| Scrobbler | Last.fm on/off and *Sign out of Last.fm* (perry asks you to approve it again on the next start), ListenBrainz on/off and its user token (shown hidden), and the scrobbling rules |
+
+The rest (Discord, the equalizer's filters, ...) is edited in config.json
+(*Advanced > Edit config.json*).
+
+### Log files
+
+Release builds have no console, so perry writes its messages (download
+progress, errors, panics, ...) to a log instead: `perry.log` in
+`%LOCALAPPDATA%\perry\logs` (Linux: `~/.local/share/perry/logs`), one line each
+with a UTC timestamp. The settings window writes `settings.log` there. A log
+that passes 2 MB is renamed `perry.log.1` (replacing the older one) and a new
+one starts. *About > Open log folder* opens the folder. Debug builds
+(`cargo run`) still write to the console.
 
 ### Startup, updates and errors
 
@@ -302,7 +327,7 @@ leave them.
 |---|---|---|
 | `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
 | `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (see below) |
-| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates**. Nothing is downloaded or installed automatically; Download opens the release page |
+| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates** (Download opens the release page). A copy installed with the installer is offered **Install now / Later / Disable updates** instead: perry downloads the release's installer, checks it against the release's `SHA256SUMS.txt`, runs it silently, and quits; the installer starts the new perry. Nothing happens without that click |
 | `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
 The first two are applied on every start of a **release** build, so they keep
@@ -315,7 +340,8 @@ page also retries by itself when Windows reports that the connection is back.
 
 If the page **hangs or crashes**, a dialog offers **Wait / Relaunch / Quit**
 for a hang, **Reload / Relaunch / Quit** for a crash, and **Relaunch / Quit** if
-WebView2 itself stopped. Windows only so far; on Linux WebKit shows its own error page.
+WebView2 itself stopped. On Linux the same comes from WebKitGTK (`load-failed`,
+`web-process-terminated`, and the page process no longer responding).
 
 ### Zoom
 
@@ -438,7 +464,11 @@ player never schedules the ads.
 **"With blocklists"** ([src/blocklist.rs](src/blocklist.rs)) additionally
 blocks ad and tracker requests (`doubleclick.net`, `pagead`, ...) using the same
 uBlock Origin-style filter lists as the original. It uses Brave's `adblock`
-engine instead of Ghostery's, through WebView2's request events (Windows only for now).
+engine instead of Ghostery's. On Windows it answers WebView2's request events.
+On Linux the lists are converted to WebKit content-blocker rules (about 71,000
+from the default lists), which WebKitGTK compiles once into
+`~/.local/share/perry/content-filters` and applies itself; later starts reuse
+the compiled filter.
 
 ```json
 "do-not-track": { "enabled": true, "blocker": "With blocklists",
@@ -447,7 +477,7 @@ engine instead of Ghostery's, through WebView2's request events (Windows only fo
 
 | Setting | Meaning |
 |---|---|
-| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin`; later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
+| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin` (Linux: `~/.local/share/perry/`, with the WebKit rules as `tb-rules.json`); later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
 | `additionalBlockLists` | extra list URLs. As in the original, the cache is not used when there are any |
 | `disableDefaultLists` | use only `additionalBlockLists` |
 
@@ -571,7 +601,20 @@ restart), a **Download** menu downloads the song that is playing:
   **`.mkv`** when the codecs do not fit in an MP4 (`--merge-output-format
   mp4/mkv`; a single `.webm` is repackaged as `.mkv`). YouTube's best streams
   are usually AV1 or VP9 with Opus, which gives an `.mkv`;
+* **Album or playlist: best audio only / best video and audio**: every song of
+  the album or playlist the current song plays from (the page address's
+  `list=`), after asking. The songs go into a folder named after it, numbered
+  in order (`01 - Title [id].opus`); an unavailable song does not stop the rest,
+  and the notice shows "song 3 of 25". Radios and mixes (endless lists YouTube
+  makes up as they play) cannot be downloaded whole;
+* **Cancel downloads**: stops the running download (yt-dlp and everything it
+  started) and empties the queue; its partial files are deleted (an album's
+  finished songs stay);
 * **Open download folder**.
+
+Both get the song's details written into the file: title, artist, album, genre
+and date (`--embed-metadata`; the video description is left out), and the cover
+as a JPEG (`--embed-thumbnail`), cropped square for audio like album art.
 
 perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background, with
 [ffmpeg](https://ffmpeg.org) for the conversions, and shows the progress and
@@ -594,7 +637,10 @@ is used, and with none, files are saved as YouTube serves them (often `.webm`)
 and the result notice says so. The ffmpeg builds are GPL-licensed programs that
 perry runs; they are not part of perry. Files are named
 `Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
-downloaded, never the playlist it was played from. One download runs at a time.
+downloaded, never the playlist it was played from. Downloads run one at a
+time: asking for another while one runs adds it to a queue (the same song and
+quality only once). Progress shows in the page notice, on the taskbar button and
+in the tray tooltip.
 
 | Setting (`plugins.downloader.`) | Default | Meaning |
 |---|---|---|
@@ -602,10 +648,22 @@ downloaded, never the playlist it was played from. One download runs at a time.
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
 | `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
 | `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |
+| `useSignIn` | `false` | download with the YouTube Music account signed in to perry (see below) |
 
-All three are set on the settings window's **Downloads** page (with *Choose
+All four are set on the settings window's **Downloads** page (with *Choose
 folder...* and *Choose program...*) and apply to the next download without a
 restart. Downloading may go against YouTube's terms of service; it is up to you.
+
+**Downloading with your sign-in** (`useSignIn`, off by default): age-restricted
+songs only download for a signed-in account, and Premium audio may only be
+offered to one. With the switch on, perry reads the page's cookies for
+`music.youtube.com` at the moment of the download, writes them in the
+cookies.txt format to a file in its data folder (readable only by you), passes
+it to yt-dlp with `--cookies`, and deletes it when yt-dlp finishes. Cookie files
+of a download cut short by a crash or a forced close are deleted when perry
+starts or quits. Cookie values are never logged. yt-dlp's authors warn that
+YouTube may flag or block accounts used with download tools, so only switch it
+on for an account you are willing to risk.
 
 ### The API (`plugins.api-server`)
 

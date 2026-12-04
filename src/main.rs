@@ -23,9 +23,11 @@ use perry::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
     PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
+use perry::cookies;
 use perry::covers::{self, Cover, CoverCache, CoverError};
 use perry::discord::Presence;
-use perry::downloader::{self, DownloadError, Quality};
+use perry::download_queue::{self, Added, DownloadQueue, Request, Target};
+use perry::downloader::{self, Canceller, DownloadError, Quality};
 use perry::http::HttpFetch;
 use perry::lyrics::{self, HttpLrcLib, LyricsError};
 use perry::media_keys::{self, GlobalKeys};
@@ -41,16 +43,18 @@ use perry::tray::{Tray, TrayAction};
 use perry::updates::{self, GitHubReleases};
 use perry::window::{self, GeometrySaver};
 use perry::youtube_lyrics::{self, HttpYouTube};
-use perry::{instance, offline, protocol, settings_window, system};
+use perry::{instance, logfile, offline, protocol, settings_window, system};
+use secrecy::SecretString;
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::{Fullscreen, Window};
+use tao::window::{Fullscreen, ProgressBarState, ProgressState, Window};
 use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+use webview::CookieResult;
 use wry::{WebContext, WebView};
 
 /// Command-line flag the app passes to itself when restarting (see [`restart`]).
@@ -91,15 +95,23 @@ pub enum UserEvent {
     },
     /// The user approved an API client: save it in `authorizedClients`.
     ApiClientAuthorized(String),
-    /// The main page failed to load (WebView2 error status); show the
-    /// offline page.
-    LoadFailed(i32),
+    /// The main page failed to load; show the offline page.
+    LoadFailed {
+        /// WebView2's error status (0 on Linux).
+        status: i32,
+        /// The address that failed, when the browser says it (Linux; on
+        /// Windows the web view still knows it).
+        url: Option<String>,
+    },
     /// The page's process crashed or hung.
     PageFailed(webview::PageFailure),
+    /// The update's installer is downloaded and checked: run it and quit.
+    InstallUpdate(std::path::PathBuf),
     /// "Disable updates" was chosen in the update dialog.
     DisableAutoUpdates,
-    /// The ad blocker's filter engine finished loading.
-    BlocklistReady,
+    /// The ad blocker's filter engine finished loading, with the WebKit
+    /// rules on Linux.
+    BlocklistReady(Option<blocklist::ContentRules>),
     /// config.json changed on disk (maybe edited by hand).
     ConfigFileChanged,
     /// A button in the OS media controls (see `media_session`).
@@ -117,8 +129,21 @@ pub enum UserEvent {
     /// A download is first fetching or updating perry's copy of a tool
     /// (yt-dlp or ffmpeg).
     FetchingTool(&'static str),
+    /// The page's cookies for a download that uses the sign-in (see
+    /// [`App::start_download`]).
+    CookiesReady {
+        /// The download waiting for them.
+        request: Request,
+        /// The cookies, or why they could not be read.
+        cookies: CookieResult,
+    },
     /// A download moved on (percent done; see [`App::start_download`]).
-    DownloadProgress(f32),
+    DownloadProgress {
+        /// How far the file being downloaded is, 0 to 100.
+        percent: f32,
+        /// For an album or playlist: which song of how many.
+        item: Option<(u32, u32)>,
+    },
     /// The download finished: the saved file, or why it failed.
     DownloadFinished(Result<downloader::Saved, DownloadError>),
     /// A song's cover was read from the cache or downloaded (see
@@ -149,9 +174,32 @@ fn main() {
 /// Fails if the window or the web view cannot be created.
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let settings_window = args.iter().any(|a| a == settings_window::SETTINGS_FLAG);
+
+    // Release builds have no console: their messages go to a log file (the
+    // settings window, a separate process, to its own).
+    if !cfg!(debug_assertions) {
+        let name = if settings_window {
+            "settings.log"
+        } else {
+            "perry.log"
+        };
+        if let Ok(path) = logfile::start(name) {
+            eprintln!(
+                "[perry] {} {} starting; log: {}",
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                path.display()
+            );
+        }
+    }
+
+    // Cookie files of a download that was cut short by a crash or a forced
+    // close (see `perry::cookies`) hold the sign-in: remove them.
+    remove_cookie_leftovers();
 
     // `perry --settings` is the settings window, a process of its own.
-    if args.iter().any(|a| a == settings_window::SETTINGS_FLAG) {
+    if settings_window {
         // eframe's error is not `Send + Sync`, so it is turned into text.
         return settings_window::run(&args)
             .map_err(|e| anyhow::anyhow!("{e}"))
@@ -254,7 +302,8 @@ fn run() -> anyhow::Result<()> {
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
         covers,
-        download: None,
+        downloads: DownloadQueue::default(),
+        canceller: Canceller::default(),
         lyrics_cfg: cfg.plugin("synced-lyrics"),
         sponsorblock_cfg: cfg.plugin("sponsorblock"),
         discord: start_discord(&cfg),
@@ -285,12 +334,13 @@ fn run() -> anyhow::Result<()> {
 }
 
 /// In the ad blocker's "With blocklists" mode: hook request blocking into
-/// the web view now, and build the filter engine on a background thread
-/// (downloading the lists takes a few seconds; the cache makes it instant).
+/// the web view now (Windows; Linux adds WebKit rules once they are built),
+/// and build the filter engine on a background thread (downloading the
+/// lists takes a few seconds; the cache makes it instant).
 /// Returns the engine slot, or `None` in the other modes.
 fn start_blocklist(
     cfg: &Config,
-    webview: &WebView,
+    #[cfg_attr(not(windows), allow(unused_variables))] webview: &WebView,
     proxy: &EventLoopProxy<UserEvent>,
 ) -> Option<webview::SharedBlocklist> {
     let adblock: AdblockConfig = cfg.plugin("do-not-track");
@@ -298,6 +348,8 @@ fn start_blocklist(
         return None;
     }
     let slot = webview::SharedBlocklist::default();
+    // Linux blocks with WebKit rules once they are built (`on_blocklist_ready`).
+    #[cfg(windows)]
     if let Err(e) = webview::block_requests(webview, slot.clone()) {
         eprintln!("[adblock] cannot hook request blocking: {e}");
         return None;
@@ -313,6 +365,7 @@ fn start_blocklist(
                 .join(config::APP_DIR_NAME)
                 .join("tb-engine.bin")
         }),
+        content_rules: cfg!(target_os = "linux"),
     };
     let (filled, proxy) = (slot.clone(), proxy.clone());
     let spawned = std::thread::Builder::new()
@@ -320,10 +373,10 @@ fn start_blocklist(
         .spawn(move || {
             let started = Instant::now();
             match blocklist::load(&HttpFetcher, &opts) {
-                Ok(engine) => {
+                Ok(loaded) => {
                     eprintln!("[adblock] filter lists ready in {:.1?}", started.elapsed());
-                    let _ = filled.set(engine);
-                    let _ = proxy.send_event(UserEvent::BlocklistReady);
+                    let _ = filled.set(loaded.blocklist);
+                    let _ = proxy.send_event(UserEvent::BlocklistReady(loaded.content_rules));
                 }
                 Err(e) => eprintln!("[adblock] filter lists not loaded, nothing is blocked: {e}"),
             }
@@ -531,10 +584,26 @@ fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
                 Ok(None) => return eprintln!("[updates] up to date"),
                 Err(e) => return eprintln!("[updates] {e}"),
             };
-            match dialogs::update_available(&release) {
-                dialogs::UpdateChoice::Download => {
-                    if let Err(e) = open::that_detached(&release.page_url) {
-                        eprintln!("[updates] cannot open {}: {e}", release.page_url);
+            let installed = std::env::current_exe().is_ok_and(|exe| updates::installed_copy(&exe));
+            let installer = release.installer.clone().filter(|_| installed);
+            let open_page = || {
+                if let Err(e) = open::that_detached(&release.page_url) {
+                    eprintln!("[updates] cannot open {}: {e}", release.page_url);
+                }
+            };
+            match dialogs::update_available(&release, installer.is_some()) {
+                dialogs::UpdateChoice::Download => open_page(),
+                dialogs::UpdateChoice::Install => {
+                    let Some(installer) = installer else { return };
+                    let fetch = HttpFetch::with_timeout(perry::tools::DOWNLOAD_TIMEOUT);
+                    match updates::download_installer(&installer, &fetch, &std::env::temp_dir()) {
+                        Ok(path) => {
+                            let _ = proxy.send_event(UserEvent::InstallUpdate(path));
+                        }
+                        Err(e) => {
+                            eprintln!("[updates] {e}; opening the release page instead");
+                            open_page();
+                        }
                     }
                 }
                 dialogs::UpdateChoice::Disable => {
@@ -626,8 +695,10 @@ struct App {
     discord: Option<Presence>,
     /// Last.fm / ListenBrainz scrobbling, when the plugin is on.
     scrobbler: Option<Scrobbler>,
-    /// The running download: the song's title and the quality.
-    download: Option<(String, Quality)>,
+    /// The running download and the waiting ones.
+    downloads: DownloadQueue,
+    /// Stops the running download (a new one for each download).
+    canceller: Canceller,
     /// Where song covers are kept; `None` when nothing shows them.
     covers: Option<CoverCache>,
     /// The current song's SponsorBlock segments, once looked up, so a page
@@ -703,9 +774,9 @@ impl App {
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
             UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
-            UserEvent::LoadFailed(status) => self.show_offline_page(status),
+            UserEvent::LoadFailed { status, url } => self.show_offline_page(status, url),
             UserEvent::PageFailed(failure) => self.on_page_failed(failure, control_flow),
-            UserEvent::BlocklistReady => self.apply_hiding_css(),
+            UserEvent::BlocklistReady(rules) => self.on_blocklist_ready(rules),
             UserEvent::ConfigFileChanged => self.on_config_file_changed(control_flow),
             UserEvent::MediaControl(event) => match media_session::action_for(&event) {
                 Some(MediaAction::Command(cmd)) => self.run_command(&cmd),
@@ -721,24 +792,15 @@ impl App {
             }
             UserEvent::SegmentsReady { video_id, result } => self.on_segments(video_id, result),
             UserEvent::CoverReady { video_id, result } => self.on_cover(&video_id, result),
+            UserEvent::CookiesReady { request, cookies } => self.on_cookies(request, cookies),
             UserEvent::FetchingTool(tool) => {
                 self.show_notice(&downloader::fetching_message(tool), true);
             }
-            UserEvent::DownloadProgress(percent) => {
-                if let Some((title, quality)) = &self.download {
-                    let text = downloader::progress_message(title, *quality, percent);
-                    self.show_notice(&text, true);
-                }
+            UserEvent::DownloadProgress { percent, item } => {
+                self.show_download_progress(percent, item);
             }
-            UserEvent::DownloadFinished(result) => {
-                if let Some((title, _)) = self.download.take() {
-                    match &result {
-                        Ok(saved) => eprintln!("[downloader] saved {}", saved.file.display()),
-                        Err(e) => eprintln!("[downloader] {e}"),
-                    }
-                    self.show_notice(&downloader::result_message(&title, &result), false);
-                }
-            }
+            UserEvent::DownloadFinished(result) => self.on_download_finished(result),
+            UserEvent::InstallUpdate(installer) => self.install_update(&installer, control_flow),
             UserEvent::DisableAutoUpdates => {
                 self.cfg.options.auto_updates = false;
                 self.saver.request_save();
@@ -820,53 +882,230 @@ impl App {
     /// Get a new song's cover on a background thread (disk, else network);
     /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
     /// no cover, rather than the last song's.
-    /// Download the current song with yt-dlp on a background thread (one
-    /// download at a time). Progress and the result come back as
-    /// [`UserEvent::DownloadProgress`] / [`UserEvent::DownloadFinished`]
-    /// and are shown in the page notice.
+    /// Download the current song with yt-dlp, or queue it if a download is
+    /// running (one at a time, see `perry::download_queue`). Progress and
+    /// the result come back as [`UserEvent::DownloadProgress`] /
+    /// [`UserEvent::DownloadFinished`] and are shown in the page notice, the
+    /// taskbar button and the tray tooltip.
     fn start_download(&mut self, quality: Quality) {
-        if self.download.is_some() {
-            self.show_notice("A download is already running.", false);
-            return;
-        }
         let Some(song) = self.now_playing.read().song.clone() else {
             self.show_notice("Nothing to download: play a song first.", false);
             return;
         };
+        let title = song.title.clone();
+        let request = Request {
+            title: song.title,
+            target: Target::Song(song.video_id),
+            quality,
+        };
+        self.queue_download(request, &title);
+    }
+
+    /// Download every song of the album or playlist the current song plays
+    /// from (the `list=` of the page's address as it is now; the saved
+    /// resume address leaves it out), after asking.
+    fn start_playlist_download(&mut self, quality: Quality) {
+        let page = self.webview.url().unwrap_or_default();
+        let Some(list) = download_queue::playlist_of(&page) else {
+            self.show_notice(
+                "This song is not playing from an album or playlist (radios and mixes cannot \
+                 be downloaded whole).",
+                false,
+            );
+            return;
+        };
+        let album = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .and_then(|s| s.album.clone());
+        // Album lists start with OLAK5uy_; for those the song knows the name.
+        let title = album
+            .filter(|_| list.starts_with("OLAK5uy_"))
+            .unwrap_or_else(|| "this playlist".to_owned());
+        if !dialogs::confirm_playlist_download(&title, quality.label()) {
+            return;
+        }
+        let request = Request {
+            title: title.clone(),
+            target: Target::Playlist(list),
+            quality,
+        };
+        self.queue_download(request, &title);
+    }
+
+    /// Start `request`, or queue it behind the running download.
+    fn queue_download(&mut self, request: Request, title: &str) {
+        match self.downloads.add(request) {
+            Added::Start(request) => self.begin_download(request),
+            Added::Queued(place) => {
+                self.show_notice(&downloader::queued_message(title, place), false);
+            }
+            Added::Duplicate => {
+                self.show_notice(&format!("\"{title}\" is already being downloaded."), false);
+            }
+        }
+    }
+
+    /// Start the download the queue just made current.
+    fn begin_download(&mut self, request: Request) {
+        self.canceller = Canceller::default();
+        self.show_download_progress(0.0, None);
+        if self
+            .cfg
+            .plugin::<DownloaderConfig>("downloader")
+            .use_sign_in
+        {
+            // The page's cookies are read first (the browser answers later,
+            // on this thread); the download starts when they arrive.
+            let proxy = self.proxy.clone();
+            webview::youtube_cookies(&self.webview, move |cookies| {
+                let _ = proxy.send_event(UserEvent::CookiesReady { request, cookies });
+            });
+        } else {
+            self.spawn_download(request, None);
+        }
+    }
+
+    /// The page's cookies arrived for a download: pass them on as the
+    /// sign-in, or download without one if there are none.
+    fn on_cookies(&mut self, request: Request, cookies: CookieResult) {
+        if self.canceller.is_cancelled() {
+            self.on_download_finished(Err(DownloadError::Cancelled));
+            return;
+        }
+        let sign_in = match cookies {
+            Ok(list) if !list.is_empty() => Some(cookies::netscape(&list)),
+            Ok(_) => {
+                eprintln!("[downloader] not signed in; downloading without an account");
+                None
+            }
+            Err(e) => {
+                eprintln!("[downloader] cannot read the sign-in ({e}); downloading without it");
+                None
+            }
+        };
+        self.spawn_download(request, sign_in);
+    }
+
+    /// Run the download on a background thread.
+    fn spawn_download(&mut self, request: Request, sign_in: Option<SecretString>) {
         let cfg: DownloaderConfig = self.cfg.plugin("downloader");
         let proxy = self.proxy.clone();
-        let video_id = song.video_id.clone();
+        let cancel = self.canceller.clone();
         let spawned = std::thread::Builder::new()
             .name("download".into())
             .spawn(move || {
-                // Only whole-percent changes are passed on, so the page
-                // notice is not redrawn for every progress line.
+                // Only whole-percent changes are passed on, so the notice is
+                // not redrawn for every progress line.
                 let mut shown = None;
-                let result = downloader::download(&cfg, quality, &video_id, |event| match event {
-                    downloader::Event::Fetching(tool) => {
-                        let _ = proxy.send_event(UserEvent::FetchingTool(tool));
-                    }
-                    downloader::Event::Progress(percent) => {
-                        let whole = percent.round();
-                        if shown != Some(whole) {
-                            shown = Some(whole);
-                            let _ = proxy.send_event(UserEvent::DownloadProgress(*percent));
+                let cookies = sign_in.as_ref();
+                let result =
+                    downloader::download(&cfg, &request, cookies, &cancel, |event| match event {
+                        downloader::Event::Fetching(tool) => {
+                            let _ = proxy.send_event(UserEvent::FetchingTool(tool));
                         }
-                    }
-                    downloader::Event::Done(_) => {}
-                });
+                        downloader::Event::Progress { percent, item } => {
+                            let whole = (percent.round(), *item);
+                            if shown != Some(whole) {
+                                shown = Some(whole);
+                                let _ = proxy.send_event(UserEvent::DownloadProgress {
+                                    percent: *percent,
+                                    item: *item,
+                                });
+                            }
+                        }
+                        downloader::Event::Done(_) => {}
+                    });
                 let _ = proxy.send_event(UserEvent::DownloadFinished(result));
             });
-        match spawned {
-            Ok(_) => {
-                self.show_notice(
-                    &downloader::progress_message(&song.title, quality, 0.0),
-                    true,
-                );
-                self.download = Some((song.title, quality));
-            }
-            Err(e) => eprintln!("[downloader] could not start the download: {e}"),
+        if let Err(e) = spawned {
+            self.on_download_finished(Err(DownloadError::Io(e)));
         }
+    }
+
+    /// Show how far the running download is: page notice, taskbar button,
+    /// tray tooltip.
+    fn show_download_progress(&self, percent: f32, item: Option<(u32, u32)>) {
+        let Some(request) = self.downloads.current() else {
+            return;
+        };
+        let text = downloader::progress_message(
+            &request.title,
+            request.quality,
+            percent,
+            item,
+            self.downloads.waiting(),
+        );
+        self.show_notice(&text, true);
+        // Whole percent, 0 to 100, as the taskbar wants it.
+        let whole = percent.clamp(0.0, 100.0).round() as u64;
+        self.window.set_progress_bar(ProgressBarState {
+            state: Some(ProgressState::Normal),
+            progress: Some(whole),
+            desktop_filename: None,
+        });
+        if let Some(tray) = &self.tray {
+            tray.set_status(Some(&text));
+        }
+    }
+
+    /// The running download ended: report it and start the next one.
+    fn on_download_finished(&mut self, result: Result<downloader::Saved, DownloadError>) {
+        let Some(request) = self.downloads.current().cloned() else {
+            return;
+        };
+        match &result {
+            Ok(saved) => {
+                for file in &saved.files {
+                    eprintln!("[downloader] saved {}", file.display());
+                }
+            }
+            Err(e) => eprintln!("[downloader] {}: {e}", request.target.id()),
+        }
+        self.show_notice(&downloader::result_message(&request.title, &result), false);
+        match self.downloads.finish() {
+            Some(next) => self.begin_download(next),
+            None => {
+                self.window.set_progress_bar(ProgressBarState {
+                    state: Some(ProgressState::None),
+                    progress: None,
+                    desktop_filename: None,
+                });
+                if let Some(tray) = &self.tray {
+                    tray.set_status(None);
+                }
+            }
+        }
+    }
+
+    /// Run the downloaded installer silently and quit, so it can replace
+    /// perry; it starts the new version when done.
+    fn install_update(&mut self, installer: &std::path::Path, control_flow: &mut ControlFlow) {
+        match std::process::Command::new(installer)
+            .args(updates::INSTALLER_ARGS)
+            .spawn()
+        {
+            Ok(_) => {
+                eprintln!("[updates] installing {}", installer.display());
+                self.quit(control_flow);
+            }
+            Err(e) => eprintln!("[updates] cannot run the installer: {e}"),
+        }
+    }
+
+    /// "Cancel downloads": stop the running one and forget the waiting ones.
+    fn cancel_downloads(&mut self) {
+        if self.downloads.current().is_none() {
+            self.show_notice("No downloads are running.", false);
+            return;
+        }
+        let dropped = self.downloads.clear_waiting();
+        if dropped > 0 {
+            eprintln!("[downloader] dropped {dropped} waiting download(s)");
+        }
+        self.canceller.cancel();
     }
 
     /// Open the download folder (made first, so there is something to open).
@@ -1041,6 +1280,18 @@ impl App {
         }
     }
 
+    /// The filter lists are loaded: hide elements and (Linux) block requests.
+    fn on_blocklist_ready(&self, rules: Option<blocklist::ContentRules>) {
+        #[cfg(target_os = "linux")]
+        if let Some(rules) = rules {
+            webview::add_content_rules(&self.webview, rules);
+        }
+        // Windows asks the engine about each request (`webview::block_requests`).
+        #[cfg(not(target_os = "linux"))]
+        drop(rules);
+        self.apply_hiding_css();
+    }
+
     /// Put the filter lists' element-hiding rules for YouTube Music into the
     /// page (after a page load, and once the lists are ready).
     fn apply_hiding_css(&self) {
@@ -1073,7 +1324,14 @@ impl App {
             }
             MenuAction::OpenSettings => open_settings_window(),
             MenuAction::Download(quality) => self.start_download(quality),
+            MenuAction::DownloadPlaylist(quality) => self.start_playlist_download(quality),
             MenuAction::OpenDownloadFolder => self.open_download_folder(),
+            MenuAction::CancelDownloads => self.cancel_downloads(),
+            MenuAction::OpenLogFolder => {
+                if let Err(e) = logfile::open_folder() {
+                    eprintln!("[perry] cannot open the log folder: {e}");
+                }
+            }
             MenuAction::EditConfig => {
                 self.save_now();
                 if let Err(e) = open::that_detached(Config::path()) {
@@ -1156,14 +1414,16 @@ impl App {
         self.quitting = true;
         self.announce_stop();
         self.save_now();
+        // A download still running is cut off at exit, before it can clean up.
+        remove_cookie_leftovers();
         *control_flow = ControlFlow::Exit;
     }
 
     /// Replace a page that failed to load with the "Cannot load" page, whose
     /// Retry goes back to the page that failed.
-    fn show_offline_page(&self, status: i32) {
-        let failed = self.webview.url().unwrap_or_default();
-        eprintln!("[webview] loading {failed} failed (WebView2 error status {status})");
+    fn show_offline_page(&self, status: i32, url: Option<String>) {
+        let failed = url.unwrap_or_else(|| self.webview.url().unwrap_or_default());
+        eprintln!("[webview] loading {failed} failed (error {status})");
         let html = offline::page(&failed, self.cfg.start_url());
         if let Err(e) = self.webview.load_html(&html) {
             eprintln!("[webview] cannot show the offline page: {e}");
@@ -1410,6 +1670,17 @@ fn push_lyrics(webview: &WebView, payload: &Value) {
     let js = format!("window.__ytmLyrics?.set({payload});");
     if let Err(e) = webview.evaluate_script(&js) {
         eprintln!("[lyrics] evaluate_script failed: {e}");
+    }
+}
+
+/// Delete cookie files a cut-off download left behind (they hold the
+/// sign-in; see `perry::cookies`).
+fn remove_cookie_leftovers() {
+    if let Some(dir) = cookies::cookie_dir() {
+        let removed = cookies::remove_leftovers(&dir);
+        if removed > 0 {
+            eprintln!("[downloader] removed {removed} leftover sign-in cookie file(s)");
+        }
     }
 }
 

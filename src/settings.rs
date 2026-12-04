@@ -183,8 +183,14 @@ pub enum MenuAction {
     OpenSettings,
     /// Download: the current song, in this quality (see `downloader`).
     Download(Quality),
+    /// Download: every song of the album or playlist the song plays from.
+    DownloadPlaylist(Quality),
     /// Download: open the download folder.
     OpenDownloadFolder,
+    /// Download: stop the running download and empty the queue.
+    CancelDownloads,
+    /// About: open the folder with the log files (see `logfile`).
+    OpenLogFolder,
     /// View: reload the page.
     Reload,
     /// View: zoom in.
@@ -235,7 +241,13 @@ impl MenuAction {
             MenuAction::EditConfig => "Edit config.json",
             MenuAction::OpenSettings => "Settings...",
             MenuAction::Download(quality) => quality.label(),
+            MenuAction::DownloadPlaylist(Quality::Audio) => "Album or playlist: best audio only",
+            MenuAction::DownloadPlaylist(Quality::Video) => {
+                "Album or playlist: best video and audio"
+            }
             MenuAction::OpenDownloadFolder => "Open download folder",
+            MenuAction::CancelDownloads => "Cancel downloads",
+            MenuAction::OpenLogFolder => "Open log folder",
             MenuAction::Reload => "Reload",
             MenuAction::ZoomIn => "Zoom in (Ctrl+=)",
             MenuAction::ZoomOut => "Zoom out (Ctrl+-)",
@@ -368,7 +380,10 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
+        | MenuAction::DownloadPlaylist(_)
         | MenuAction::OpenDownloadFolder
+        | MenuAction::CancelDownloads
+        | MenuAction::OpenLogFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -434,7 +449,10 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::EditConfig
         | MenuAction::OpenSettings
         | MenuAction::Download(_)
+        | MenuAction::DownloadPlaylist(_)
         | MenuAction::OpenDownloadFolder
+        | MenuAction::CancelDownloads
+        | MenuAction::OpenLogFolder
         | MenuAction::Reload
         | MenuAction::ZoomIn
         | MenuAction::ZoomOut
@@ -491,10 +509,11 @@ const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
 ];
 /// Plugin settings read when they are used (a download reads its folder
 /// and program when it starts), so a change needs no restart.
-const READ_WHEN_NEEDED_PLUGINS: [&str; 3] = [
+const READ_WHEN_NEEDED_PLUGINS: [&str; 4] = [
     "/plugins/downloader/downloadFolder",
     "/plugins/downloader/ytDlpPath",
     "/plugins/downloader/audioFormat",
+    "/plugins/downloader/useSignIn",
 ];
 
 /// A plugin's settings with defaults filled in (through its typed config);

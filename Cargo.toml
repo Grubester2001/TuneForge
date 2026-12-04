@@ -1,6 +1,6 @@
 [package]
 name = "perry"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "A Rust re-implementation of the core of pear-desktop (\"YouTube Music\" Electron app v3.12.0)"
 license = "MIT OR Apache-2.0"
@@ -52,11 +52,13 @@ auto-launch = "0.6.0"
 # Open the release page in the default browser ("Download" in the update dialog).
 open = "5.4.5"
 # The settings window (`perry --settings`): egui, drawn with OpenGL (glow).
-# No persistence or web features; Wayland and X11 for Linux.
+# No persistence or web features; Wayland and X11 for Linux. `system_fonts` draws
+# characters egui's own font lacks (the lyrics placeholder "♪") with a system font.
 eframe = { version = "0.37.0", default-features = false, features = [
     "accesskit",
     "default_fonts",
     "glow",
+    "system_fonts",
     "wayland",
     "x11",
 ] }
@@ -65,7 +67,7 @@ semver = "1.0.28"
 # Network filtering for the ad blocker's "With blocklists" mode (Brave's engine,
 # replacing Ghostery's). Without `single-thread`, so the engine can be built
 # on a background thread and shared with the UI thread.
-adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+adblock = { version = "0.13.6", default-features = false, features = ["content-blocking", "embedded-domain-resolver", "full-regex-handling"] }
 dotenvy = "0.15.7"
 secrecy = "0.10.3"
 md-5 = "0.11.0"
@@ -85,6 +87,12 @@ gtk = "0.18.2"
 # Unpacking perry's own ffmpeg (src/tools.rs): tar.xz, decompressed while read.
 tar = "0.4.46"
 liblzma = "0.4.9"
+# The log file (src/logfile.rs): pointing stderr (fd 2) at a pipe.
+libc = "0.2.191"
+# Reading the page's cookies for downloads with the sign-in (src/webview.rs); the
+# versions wry uses, so nothing extra is built.
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+soup3 = "0.5.0"
 
 [target.'cfg(windows)'.dependencies]
 # Dialogs on Windows (replace Electron's dialog.showMessageBox). Linux uses
@@ -94,6 +102,8 @@ liblzma = "0.4.9"
 rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
 # Unpacking perry's own ffmpeg (src/tools.rs): only the zip decoder for deflate.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+# The log file (src/logfile.rs): pointing stderr at a pipe (SetStdHandle).
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
 # WebView2 events wry does not expose: failed page loads (offline page) and
 # crashed or hung page processes (unresponsive dialog). Same versions as wry.
 webview2-com = "0.39"

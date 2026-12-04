@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+Downloads grow up: whole albums and playlists, a queue you can cancel, progress on the taskbar
+and tray, and optional sign-in for age-restricted songs. Updates install from the app, a log
+file records problems, Linux gets the offline page, crash dialog, remembered zoom and the
+filter-list ad blocker, and the settings window edits the API server, SponsorBlock, lyrics and
+scrobbler.
+
+### Changed
+
+- perry's yt-dlp and ffmpeg downloads are written straight to disk and hashed as they arrive, instead
+  of being held in memory (the ffmpeg build is 92 MB); archives are unpacked from that file.
+  `http::Fetch` streams (`get_into`); `get` stays for small files.
+
+### Added
+
+- Settings window: the details of four plugins, in a section under each switch on the Plugins
+  page: the API server's address, port, approval rule and approved programs; SponsorBlock's
+  categories; synced lyrics' search, time codes, placeholder and line effect; and the scrobbler's
+  services, Last.fm sign-out, ListenBrainz token (hidden) and rules. One generic
+  `edit_plugin` replaces the downloader-only helper. eframe's `system_fonts` feature is on, so
+  characters egui's font lacks (the lyrics placeholder "♪") are drawn with a system font.
+- Linux: the ad blocker's "With blocklists" mode. The lists are converted to WebKit
+  content-blocker rules (`blocklist::content_rules`, on a second thread while the engine is
+  built), cached as `tb-rules.json` next to the engine, and compiled by WebKitGTK's
+  `UserContentFilterStore`, which keeps the compiled filter; unchanged rules reuse it.
+  Rules from `additionalBlockLists` are stored under their own name, so they never replace the
+  cached ones. `blocklist::load` now returns `Loaded` (engine plus rules).
+- Linux: the offline page and the crash / unresponsive dialog (WebKitGTK's `load-failed`,
+  `web-process-terminated` and responsiveness signals), and the page zoom is remembered
+  (`zoom_level`). A failed load reports its own address, so Retry returns to it.
+- Updates install from the app: a copy installed with the installer is offered *Install now*,
+  which downloads the release's installer, checks it against `SHA256SUMS.txt` (the same verified,
+  streamed download the tools use, now `tools::download_verified`), runs it silently and quits;
+  the installer starts the new perry. Portable copies and Linux keep *Download*.
+- Whole albums and playlists (*Download > Album or playlist*): every song of the list the current
+  song plays from, after a confirmation, into a folder named after it with numbered files;
+  unavailable songs are skipped (`-i`), progress shows "song 3 of 25", and cancelling keeps the
+  finished songs. Radios and mixes are refused.
+- A download queue: downloads asked for while one runs wait their turn (one at a time, the same
+  song and quality once), with progress in the page notice, on the taskbar button and in the tray
+  tooltip. *Download > Cancel downloads* stops the running one, with every process yt-dlp
+  started (`taskkill /T` on Windows, its process group on Linux), deletes its partial files and
+  empties the queue.
+- Downloads can use the YouTube Music sign-in (`useSignIn`, off by default, with a warning on the
+  Downloads page that YouTube may flag accounts used with download tools), so age-restricted songs
+  download. The page's cookies for music.youtube.com (WebView2 or WebKitGTK cookie manager) are
+  written as cookies.txt to a file only the user can read, passed to yt-dlp with `--cookies` and
+  deleted afterwards; leftovers of a crash are removed at start and quit; values are secrets
+  (`secrecy`) and never logged.
+- Downloads carry the song's details: title, artist, album, genre and date, and the cover as a
+  JPEG, cropped square for audio files (`--embed-metadata --embed-thumbnail`; the video's
+  description is left out).
+- A log file for release builds, which have no console: stderr (every message, and panics) goes
+  through a pipe to `perry.log` in `%LOCALAPPDATA%\perry\logs` (Linux:
+  `~/.local/share/perry/logs`), each line with a UTC timestamp, rotated at 2 MB with one older
+  file kept. The settings window logs to `settings.log`. *About > Open log folder* opens it.
+
 ## [1.0.0] - 2026-12-02
 
 The first stable release. It adds downloads: the current song as Opus or MP3 audio, or as MP4

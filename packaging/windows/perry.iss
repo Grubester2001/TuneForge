@@ -1,7 +1,7 @@
 ; Windows installer for perry (Inno Setup 6).
 ;
 ; Build after `cargo build --release`, from the repository root:
-;   iscc /DAppVersion=1.0.0 packaging\windows\perry.iss
+;   iscc /DAppVersion=1.1.0 packaging\windows\perry.iss
 ; The installer is written to dist\.
 ;
 ; It installs for the current user only (no administrator prompt) into
@@ -61,6 +61,8 @@ Type: filesandordirs; Name: "{localappdata}\perry\ffmpeg"
 
 [Run]
 Filename: "{app}\perry.exe"; Description: "{cm:LaunchProgram,perry}"; Flags: nowait postinstall skipifsilent
+; An update started from perry runs silently: start the new perry afterwards.
+Filename: "{app}\perry.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 const

@@ -19,6 +19,7 @@
 use crate::covers::MENU_ICON_SIZE;
 use crate::song_info::SongInfo;
 use crate::window::APP_NAME;
+use std::cell::RefCell;
 use tray_icon::menu::{
     Icon as MenuIcon, IconMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem,
 };
@@ -61,12 +62,20 @@ fn separator_before(action: TrayAction) -> bool {
     matches!(action, TrayAction::Restart | TrayAction::Quit)
 }
 
-/// Tooltip for a song. Original string:
-/// `"{{applicationName}}: {{artist}} - {{title}}"`, cut to
-/// [`MAX_TOOLTIP_CHARS`] characters (not bytes, so a multi-byte character is
-/// never split).
-fn tooltip(song: &SongInfo) -> String {
-    let mut tip = format!("{APP_NAME}: {} - {}", song.artist, song.title);
+/// The tooltip's line for a song. Original string:
+/// `"{{applicationName}}: {{artist}} - {{title}}"`.
+fn song_line(song: &SongInfo) -> String {
+    format!("{APP_NAME}: {} - {}", song.artist, song.title)
+}
+
+/// The whole tooltip: a download's progress (NEW IN THIS PORT) above the
+/// song line, cut to [`MAX_TOOLTIP_CHARS`] characters (not bytes, so a
+/// multi-byte character is never split).
+fn tooltip(song_line: &str, status: Option<&str>) -> String {
+    let mut tip = match status {
+        Some(status) => format!("{status}\n{song_line}"),
+        None => song_line.to_owned(),
+    };
     // `char_indices().nth(n)` finds the byte offset of the (n+1)-th
     // character; cutting there keeps exactly n characters, in place.
     if let Some((cut, _)) = tip.char_indices().nth(MAX_TOOLTIP_CHARS) {
@@ -93,6 +102,11 @@ pub struct Tray {
     paused_icon: Icon,
     /// Menu item ids, so events can be mapped back to actions.
     items: Vec<(MenuId, TrayAction)>,
+    /// The tooltip's song line. `RefCell` allows changing it through `&self`
+    /// (the tray is only used on the UI thread).
+    song_line: RefCell<String>,
+    /// A running download's progress, shown above the song line.
+    status: RefCell<Option<String>>,
 }
 
 /// Decode a PNG embedded in the binary into a tray icon.
@@ -149,6 +163,8 @@ impl Tray {
             playing_icon,
             paused_icon,
             items,
+            song_line: RefCell::new(APP_NAME.to_owned()),
+            status: RefCell::new(None),
         })
     }
 
@@ -171,7 +187,8 @@ impl Tray {
                 let _ = self.icon.set_icon(Some(self.playing_icon.clone()));
             }
             Some(paused) => {
-                let _ = self.icon.set_tooltip(Some(tooltip(song)));
+                *self.song_line.borrow_mut() = song_line(song);
+                self.refresh_tooltip();
                 let icon = if paused {
                     &self.paused_icon
                 } else {
@@ -180,6 +197,17 @@ impl Tray {
                 let _ = self.icon.set_icon(Some(icon.clone()));
             }
         }
+    }
+
+    /// Show a download's progress in the tooltip, or stop showing it.
+    pub fn set_status(&self, status: Option<&str>) {
+        *self.status.borrow_mut() = status.map(str::to_owned);
+        self.refresh_tooltip();
+    }
+
+    fn refresh_tooltip(&self) {
+        let tip = tooltip(&self.song_line.borrow(), self.status.borrow().as_deref());
+        let _ = self.icon.set_tooltip(Some(tip));
     }
 
     /// Show `rgba` ([`MENU_ICON_SIZE`] square RGBA pixels, from
@@ -238,9 +266,11 @@ mod tests {
 
     #[test]
     fn tooltip_names_artist_and_title() {
+        let line = song_line(&song("Daft Punk", "Get Lucky"));
+        assert_eq!(tooltip(&line, None), "YouTube Music: Daft Punk - Get Lucky");
         assert_eq!(
-            tooltip(&song("Daft Punk", "Get Lucky")),
-            "YouTube Music: Daft Punk - Get Lucky"
+            tooltip(&line, Some("Downloading: 5%")),
+            "Downloading: 5%\nYouTube Music: Daft Punk - Get Lucky"
         );
     }
 
@@ -248,11 +278,11 @@ mod tests {
     fn tooltip_is_cut_by_characters_not_bytes() {
         // Multibyte characters: a byte-based cut could split one and panic.
         let long = "\u{00e9}".repeat(300);
-        let tip = tooltip(&song("Artist", &long));
+        let tip = tooltip(&song_line(&song("Artist", &long)), None);
         assert_eq!(tip.chars().count(), MAX_TOOLTIP_CHARS);
         assert!(tip.starts_with("YouTube Music: Artist - \u{00e9}"));
 
-        let short = tooltip(&song("A", "B"));
+        let short = tooltip(&song_line(&song("A", "B")), None);
         assert_eq!(short, "YouTube Music: A - B");
     }
 }

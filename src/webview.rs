@@ -330,9 +330,13 @@ pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
     }
 }
 
-/// Other platforms: wry cannot read the zoom there, so keep the saved value.
+/// Linux: WebKitGTK's zoom level (the same scale, 1.0 = 100 %).
 #[cfg(not(windows))]
-pub fn capture_zoom(_webview: &WebView, _cfg: &mut Config) {}
+pub fn capture_zoom(webview: &WebView, cfg: &mut Config) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+    cfg.options.zoom_factor = webview.webview().zoom_level();
+}
 
 /// Why the page stopped working (WebView2's `ProcessFailed` event).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,7 +394,10 @@ pub fn watch_failures(
         // interrupted navigation report it (the original skips code -3,
         // ERR_ABORTED, for the same reason).
         if !ok.as_bool() && status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-            let _ = load_proxy.send_event(UserEvent::LoadFailed(status.0));
+            let _ = load_proxy.send_event(UserEvent::LoadFailed {
+                status: status.0,
+                url: None,
+            });
         }
         Ok(())
     }));
@@ -423,13 +430,166 @@ pub fn watch_failures(
     Ok(())
 }
 
-/// Other systems: not hooked up yet, so failures show WebKit's own pages.
+/// Linux: the same through WebKitGTK's signals: `load-failed` (a page
+/// load, skipping cancelled ones such as the Premium redirect),
+/// `web-process-terminated` (crashed or killed), and the page process
+/// stopping to respond.
 #[cfg(not(windows))]
 pub fn watch_failures(
-    _webview: &WebView,
-    _proxy: &EventLoopProxy<UserEvent>,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
 ) -> Result<(), std::convert::Infallible> {
+    use webkit2gtk::{NetworkError, PolicyError, WebViewExt};
+    use wry::WebViewExtUnix;
+
+    let view = webview.webview();
+    let load_proxy = proxy.clone();
+    view.connect_load_failed(move |_, _, failed_url, error| {
+        let cancelled = error.matches(NetworkError::Cancelled)
+            || error.matches(PolicyError::FrameLoadInterruptedByPolicyChange);
+        if cancelled {
+            return false;
+        }
+        // WebKit errors have no number like WebView2's; the message says it.
+        eprintln!("[webview] {error}");
+        let _ = load_proxy.send_event(UserEvent::LoadFailed {
+            status: 0,
+            url: Some(failed_url.to_owned()),
+        });
+        // true: handled, so WebKit does not load its own error page, which
+        // would replace perry's offline page.
+        true
+    });
+    let crash_proxy = proxy.clone();
+    view.connect_web_process_terminated(move |_, _| {
+        let _ = crash_proxy.send_event(UserEvent::PageFailed(PageFailure::Crashed));
+    });
+    let hang_proxy = proxy.clone();
+    view.connect_is_web_process_responsive_notify(move |view| {
+        if !view.is_web_process_responsive() {
+            let _ = hang_proxy.send_event(UserEvent::PageFailed(PageFailure::Unresponsive));
+        }
+    });
     Ok(())
+}
+
+/// The page's cookies for music.youtube.com, or why they could not be read.
+pub type CookieResult = Result<Vec<perry::cookies::Cookie>, String>;
+
+/// Read the page's cookies for music.youtube.com (the signed-in session,
+/// see `perry::cookies`) and call `on_ready` with them. The browser answers
+/// later, on this (the UI) thread.
+#[cfg(windows)]
+pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 'static) {
+    use webview2_com::GetCookiesCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows_core::{HSTRING, Interface};
+    use wry::WebViewExtWindows;
+
+    let handler = GetCookiesCompletedHandler::create(Box::new(move |status, list| {
+        let cookies = status
+            .and_then(|()| list.map_or(Ok(Vec::new()), |list| read_cookie_list(&list)))
+            .map_err(|e| e.message());
+        on_ready(cookies);
+        Ok(())
+    }));
+    let url = HSTRING::from(perry::cookies::YOUTUBE_MUSIC_URL);
+    // SAFETY: called on the UI thread that owns the web view; `url` and
+    // `handler` live until `GetCookies` returns, and WebView2 keeps its own
+    // reference to the handler until it has called it.
+    let asked = unsafe {
+        webview
+            .webview()
+            .cast::<ICoreWebView2_2>()
+            .and_then(|core| core.CookieManager())
+            .and_then(|manager| manager.GetCookies(&url, &handler))
+    };
+    if let Err(e) = asked {
+        eprintln!("[downloader] cannot ask for the sign-in cookies: {e}");
+    }
+}
+
+/// The cookies in a WebView2 cookie list.
+#[cfg(windows)]
+fn read_cookie_list(
+    list: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CookieList,
+) -> windows_core::Result<Vec<perry::cookies::Cookie>> {
+    use webview2_com::take_pwstr;
+    use windows_core::{BOOL, PWSTR};
+
+    let mut count = 0_u32;
+    // SAFETY: `count` is a valid, writable local; WebView2 calls the
+    // completion handler (and so this) on the UI thread that owns `list`.
+    unsafe { list.Count(&mut count)? };
+    let mut cookies = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        // SAFETY: as above; `index` is below `count`. Each getter writes a
+        // string WebView2 allocated, which `take_pwstr` copies and frees.
+        let cookie = unsafe {
+            let cookie = list.GetValueAtIndex(index)?;
+            let text = |get: &dyn Fn(*mut PWSTR) -> windows_core::Result<()>| {
+                let mut value = PWSTR::null();
+                get(&mut value).map(|()| take_pwstr(value))
+            };
+            let flag = |get: &dyn Fn(*mut BOOL) -> windows_core::Result<()>| {
+                let mut value = BOOL::default();
+                get(&mut value).map(|()| value.as_bool())
+            };
+            let mut expires = 0.0_f64;
+            cookie.Expires(&mut expires)?;
+            let session = flag(&|v| cookie.IsSession(v))?;
+            perry::cookies::Cookie {
+                domain: text(&|v| cookie.Domain(v))?,
+                path: text(&|v| cookie.Path(v))?,
+                name: text(&|v| cookie.Name(v))?,
+                value: text(&|v| cookie.Value(v))?.into(),
+                secure: flag(&|v| cookie.IsSecure(v))?,
+                http_only: flag(&|v| cookie.IsHttpOnly(v))?,
+                // Whole seconds are what cookies.txt holds.
+                expires: (!session).then_some(expires as i64),
+            }
+        };
+        cookies.push(cookie);
+    }
+    Ok(cookies)
+}
+
+/// Linux: the same through WebKitGTK's cookie manager.
+#[cfg(not(windows))]
+pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 'static) {
+    use webkit2gtk::{CookieManagerExt, WebContextExt, WebViewExt};
+    use wry::WebViewExtUnix;
+
+    let Some(manager) = webview
+        .webview()
+        .context()
+        .and_then(|context| context.cookie_manager())
+    else {
+        on_ready(Err("the web view has no cookie manager".into()));
+        return;
+    };
+    manager.cookies(
+        perry::cookies::YOUTUBE_MUSIC_URL,
+        None::<&webkit2gtk::gio::Cancellable>,
+        move |result| {
+            let cookies = result.map_err(|e| e.to_string()).map(|list| {
+                list.into_iter()
+                    .filter_map(|mut cookie| {
+                        Some(perry::cookies::Cookie {
+                            domain: cookie.domain()?.to_string(),
+                            path: cookie.path()?.to_string(),
+                            name: cookie.name()?.to_string(),
+                            value: cookie.value()?.to_string().into(),
+                            secure: cookie.is_secure(),
+                            http_only: cookie.is_http_only(),
+                            expires: cookie.expires().map(|t| t.to_unix()),
+                        })
+                    })
+                    .collect()
+            });
+            on_ready(cookies);
+        },
+    );
 }
 
 /// The filter engine, once a background thread has built it. Until then
@@ -536,14 +696,207 @@ pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_
     Ok(())
 }
 
-/// Other systems: request blocking is not hooked up yet.
-#[cfg(not(windows))]
-pub fn block_requests(
-    _webview: &WebView,
-    _blocklist: SharedBlocklist,
-) -> Result<(), std::convert::Infallible> {
-    eprintln!("[adblock] \"With blocklists\" is not available on this system yet");
-    Ok(())
+/// Block ad and tracker requests on Linux ("With blocklists" mode of the
+/// ad blocker), with the lists converted to WebKit content-blocker rules.
+///
+/// WebKitGTK cannot ask the app about each request the way WebView2 does;
+/// instead it compiles the rules once into a filter (kept in
+/// `<data dir>/perry/content-filters`) and applies it itself. Rules that are
+/// unchanged since last time ([`ContentRules::Cached`]) reuse that compiled
+/// filter, so only new lists are compiled. Failures are logged; the page
+/// then loads unfiltered.
+///
+/// [`ContentRules::Cached`]: perry::blocklist::ContentRules::Cached
+#[cfg(target_os = "linux")]
+pub fn add_content_rules(webview: &WebView, rules: perry::blocklist::ContentRules) {
+    use webkit2gtk::WebViewExt;
+    use wry::WebViewExtUnix;
+
+    let Some(manager) = webview.webview().user_content_manager() else {
+        eprintln!("[adblock] the page has no content manager; nothing is blocked");
+        return;
+    };
+    let dir = dirs::data_local_dir()
+        .unwrap_or_else(|| ".".into())
+        .join(perry::config::APP_DIR_NAME)
+        .join("content-filters");
+    content_filter::add(&dir, &manager, rules);
+}
+
+/// The parts of WebKitGTK's content filter API that webkit2gtk-rs does not
+/// wrap, called through its raw C bindings (`ffi`).
+///
+/// The C functions are asynchronous: they take a callback (`on_finished`)
+/// and a `void*` for it. A Rust closure is boxed and passed as that pointer,
+/// and the callback turns it back into the box and runs it once.
+#[cfg(target_os = "linux")]
+mod content_filter {
+    use glib::ObjectType;
+    use glib::translate::{FromGlibPtrFull, ToGlibPtr};
+    use perry::blocklist::ContentRules;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::ptr::{self, NonNull};
+    use webkit2gtk::{UserContentManager, ffi, gio, glib};
+
+    type Store = ffi::WebKitUserContentFilterStore;
+
+    /// `webkit_user_content_filter_store_{save,load,save_from_file}_finish`.
+    type Finish = unsafe extern "C" fn(
+        *mut Store,
+        *mut gio::ffi::GAsyncResult,
+        *mut *mut glib::ffi::GError,
+    ) -> *mut ffi::WebKitUserContentFilter;
+
+    /// What to do with the outcome; gets the store to start another step.
+    type Done = Box<dyn FnOnce(*mut Store, Result<Filter, glib::Error>)>;
+
+    /// A compiled filter we hold a reference to (released on drop).
+    struct Filter(NonNull<ffi::WebKitUserContentFilter>);
+
+    impl Drop for Filter {
+        fn drop(&mut self) {
+            // SAFETY: we own one reference, from a `*_finish` call.
+            unsafe { ffi::webkit_user_content_filter_unref(self.0.as_ptr()) };
+        }
+    }
+
+    /// The data handed through the C callback.
+    struct Pending {
+        finish: Finish,
+        done: Done,
+    }
+
+    impl Pending {
+        /// Box `self` as the `void*` for [`on_finished`].
+        fn into_raw(finish: Finish, done: Done) -> glib::ffi::gpointer {
+            Box::into_raw(Box::new(Self { finish, done })).cast()
+        }
+    }
+
+    /// Callback of every store call: finish it and run the [`Done`].
+    unsafe extern "C" fn on_finished(
+        source: *mut glib::gobject_ffi::GObject,
+        result: *mut gio::ffi::GAsyncResult,
+        data: glib::ffi::gpointer,
+    ) {
+        // SAFETY: `data` is the box `Pending::into_raw` made for this call,
+        // and GLib calls this exactly once; `source` is the store (kept alive
+        // by GLib for the duration of the call).
+        let (pending, store) = unsafe { (Box::from_raw(data.cast::<Pending>()), source.cast()) };
+        let mut error = ptr::null_mut();
+        // SAFETY: arguments as GLib passed them; `error` is a valid out-pointer.
+        let filter = unsafe { (pending.finish)(store, result, &mut error) };
+        let outcome = match NonNull::new(filter) {
+            Some(filter) => Ok(Filter(filter)),
+            // SAFETY: a `*_finish` that returns NULL sets `error`, which we
+            // now own.
+            None => Err(unsafe { glib::Error::from_glib_full(error) }),
+        };
+        (pending.done)(store, outcome);
+    }
+
+    /// Compile (or reuse) `rules` and add them to `manager`.
+    pub fn add(dir: &Path, manager: &UserContentManager, rules: ContentRules) {
+        let (Ok(dir), Ok(id)) = (
+            CString::new(dir.as_os_str().as_bytes()),
+            CString::new(rules.identifier()),
+        ) else {
+            eprintln!("[adblock] the filter folder name is not usable; nothing is blocked");
+            return;
+        };
+        let manager = manager.clone();
+        let use_filter = move |_: *mut Store, outcome: Result<Filter, glib::Error>| {
+            match outcome {
+                // SAFETY: both are live; the manager takes its own reference.
+                Ok(filter) => unsafe {
+                    ffi::webkit_user_content_manager_add_filter(
+                        manager.to_glib_none().0,
+                        filter.0.as_ptr(),
+                    );
+                },
+                Err(e) => eprintln!("[adblock] WebKit cannot use the rules: {e}"),
+            }
+        };
+        // SAFETY: `dir` is a valid C string; we own the returned reference
+        // and `glib::Object` releases it (each pending call holds its own).
+        let owned_store = unsafe {
+            glib::Object::from_glib_full(
+                ffi::webkit_user_content_filter_store_new(dir.as_ptr())
+                    .cast::<glib::gobject_ffi::GObject>(),
+            )
+        };
+        let store: *mut Store = owned_store.as_ptr().cast();
+        match rules {
+            ContentRules::Built { json, .. } => {
+                let bytes = glib::Bytes::from_owned(json.into_bytes());
+                save(store, &id, &bytes, Box::new(use_filter));
+            }
+            ContentRules::Cached(file) => {
+                // Compiled last time? Else compile the cached JSON.
+                let load_id = id.clone();
+                let compile = move |store: *mut Store, outcome: Result<Filter, glib::Error>| {
+                    if outcome.is_ok() {
+                        use_filter(store, outcome);
+                    } else {
+                        save_from_file(store, &id, &file, Box::new(use_filter));
+                    }
+                };
+                load(store, &load_id, Box::new(compile));
+            }
+        }
+    }
+
+    /// Compile `json` and store it as `id`.
+    fn save(store: *mut Store, id: &CString, json: &glib::Bytes, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_save_finish;
+        // SAFETY: `store` is live, the strings and bytes outlive the call
+        // (WebKit copies or references them), and `on_finished` receives
+        // the matching `Pending`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_save(
+                store,
+                id.as_ptr(),
+                json.to_glib_none().0,
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
+
+    /// Compile the JSON in `file` and store it as `id`.
+    fn save_from_file(store: *mut Store, id: &CString, file: &Path, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_save_from_file_finish;
+        let file = gio::File::for_path(file);
+        // SAFETY: as in `save`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_save_from_file(
+                store,
+                id.as_ptr(),
+                file.to_glib_none().0,
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
+
+    /// Load the filter stored as `id` (fails if there is none).
+    fn load(store: *mut Store, id: &CString, done: Done) {
+        let finish: Finish = ffi::webkit_user_content_filter_store_load_finish;
+        // SAFETY: as in `save`.
+        unsafe {
+            ffi::webkit_user_content_filter_store_load(
+                store,
+                id.as_ptr(),
+                ptr::null_mut(),
+                Some(on_finished),
+                Pending::into_raw(finish, done),
+            );
+        }
+    }
 }
 
 /// Add the lists' element-hiding CSS to the page (replacing earlier CSS).

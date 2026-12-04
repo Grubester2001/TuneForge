@@ -19,12 +19,17 @@
 //! blocks, so main.rs calls it on a background thread.
 
 use crate::config::{AudioFormat, DownloaderConfig};
+use crate::cookies::{self, CookieFile};
+use crate::download_queue::{Request, Target};
 use crate::http::HttpFetch;
 use crate::tools::{self, InstallError, ManagedTool, Tool};
+use secrecy::SecretString;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use thiserror::Error;
 
@@ -59,6 +64,9 @@ impl Quality {
 /// Why a download failed.
 #[derive(Debug, Error)]
 pub enum DownloadError {
+    /// "Cancel downloads" stopped it.
+    #[error("cancelled")]
+    Cancelled,
     /// yt-dlp could not be started (usually: not installed or wrong path).
     #[error("cannot run yt-dlp ({program}): {source}. Set its path in Settings > Downloads")]
     NotFound {
@@ -71,6 +79,9 @@ pub enum DownloadError {
     /// Reading yt-dlp's output failed.
     #[error("lost contact with yt-dlp: {0}")]
     Io(#[from] io::Error),
+    /// The sign-in cookies could not be written for yt-dlp.
+    #[error("cannot pass the sign-in to yt-dlp: {0}")]
+    Cookies(#[source] io::Error),
     /// yt-dlp exited with an error.
     #[error("yt-dlp failed: {0}")]
     Failed(String),
@@ -85,8 +96,13 @@ pub enum Event {
     /// perry is fetching (or updating) its copy of this tool first
     /// (`"yt-dlp"` or `"ffmpeg"`).
     Fetching(&'static str),
-    /// Download progress, 0 to 100.
-    Progress(f32),
+    /// Download progress.
+    Progress {
+        /// How far the file being downloaded is, 0 to 100.
+        percent: f32,
+        /// For an album or playlist: which song (from 1) of how many.
+        item: Option<(u32, u32)>,
+    },
     /// The finished file.
     Done(PathBuf),
 }
@@ -163,6 +179,11 @@ pub struct Job {
     pub audio_format: AudioFormat,
     /// Where yt-dlp finds ffmpeg, for converting and joining files.
     pub ffmpeg: Ffmpeg,
+    /// A cookies.txt with the signed-in session, if the user opted in
+    /// (see `cookies`).
+    pub cookies: Option<PathBuf>,
+    /// A whole album or playlist rather than one song.
+    pub playlist: bool,
 }
 
 /// Where yt-dlp finds ffmpeg.
@@ -186,8 +207,8 @@ impl Ffmpeg {
 /// A finished download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
-    /// The file, as yt-dlp reported it.
-    pub file: PathBuf,
+    /// The files, as yt-dlp reported them (one per song).
+    pub files: Vec<PathBuf>,
     /// ffmpeg was found, so the preferred file types were used.
     pub ffmpeg: bool,
 }
@@ -215,6 +236,29 @@ pub fn video_url(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
 
+/// With ffmpeg: write the title, artist, album, genre and date into the
+/// file, and the cover (as JPEG, which every player and container takes).
+/// The video's description is left out: for a song it is usually a wall
+/// of links that players show as the song's comment.
+const TAG_ARGS: [&str; 8] = [
+    "--embed-metadata",
+    "--embed-thumbnail",
+    "--convert-thumbnails",
+    "jpg",
+    "--parse-metadata",
+    ":(?P<meta_description>)",
+    "--parse-metadata",
+    ":(?P<meta_synopsis>)",
+];
+
+/// With ffmpeg, for audio: crop the cover to a square, the shape of album
+/// art (YouTube's thumbnails are often 16:9 video frames).
+const SQUARE_COVER_ARGS: [&str; 2] = [
+    "--ppa",
+    "ThumbnailsConvertor+FFmpeg_o:-c:v mjpeg -vf \
+     crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\"",
+];
+
 /// yt-dlp's arguments for `job`, downloading `url` into `folder`.
 ///
 /// * Audio: `-f ba/b`, the best audio-only stream (or the best file if there
@@ -228,6 +272,9 @@ pub fn video_url(video_id: &str) -> String {
 ///   the two are joined into an `.mp4`, or an `.mkv` when the codecs do not
 ///   fit in an MP4 (`--merge-output-format mp4/mkv`), and a single `.webm`
 ///   file is repackaged as `.mkv` (`--remux-video webm>mkv`).
+/// * With ffmpeg, the song's details and cover are written into the file
+///   (`TAG_ARGS`; for audio the cover is cropped square,
+///   `SQUARE_COVER_ARGS`).
 /// * perry's own ffmpeg is passed with `--ffmpeg-location`. Without any
 ///   ffmpeg none of the conversions are asked for (yt-dlp would fail on
 ///   them), so the file stays as YouTube serves it.
@@ -243,6 +290,9 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::with_capacity(30);
     if let Ffmpeg::At(dir) = &job.ffmpeg {
         args.extend(["--ffmpeg-location".into(), dir.as_os_str().to_owned()]);
+    }
+    if let Some(cookies) = &job.cookies {
+        args.extend(["--cookies".into(), cookies.as_os_str().to_owned()]);
     }
     let name = match job.quality {
         Quality::Audio => {
@@ -260,8 +310,13 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
                     "--audio-quality".into(),
                     "0".into(),
                 ]);
+                args.extend(SQUARE_COVER_ARGS.map(OsString::from));
             }
-            "%(title)s [%(id)s].%(ext)s"
+            if job.playlist {
+                "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s].%(ext)s"
+            } else {
+                "%(title)s [%(id)s].%(ext)s"
+            }
         }
         Quality::Video => {
             args.extend(["-S".into(), "res,fps,vcodec,acodec,ext:mp4:m4a".into()]);
@@ -273,17 +328,34 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
                     "webm>mkv".into(),
                 ]);
             }
-            "%(title)s [%(id)s] (video).%(ext)s"
+            if job.playlist {
+                "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s] (video).%(ext)s"
+            } else {
+                "%(title)s [%(id)s] (video).%(ext)s"
+            }
         }
     };
+    if job.playlist {
+        // `-i`: an unavailable song does not stop the rest.
+        args.extend(["--yes-playlist".into(), "-i".into()]);
+    } else {
+        args.push("--no-playlist".into());
+    }
+    if job.ffmpeg.available() {
+        args.extend(TAG_ARGS.map(OsString::from));
+    }
     args.extend([
         "--encoding".into(),
         "utf-8".into(),
-        "--no-playlist".into(),
         "--newline".into(),
         "--progress".into(),
         "--progress-template".into(),
-        format!("download:{PROGRESS_PREFIX}%(progress._percent_str)s").into(),
+        // The song's number and the count are `NA` outside a playlist.
+        format!(
+            "download:{PROGRESS_PREFIX}%(progress._percent_str)s \
+             %(info.playlist_index)s %(info.n_entries)s"
+        )
+        .into(),
         "--print".into(),
         format!("after_move:{DONE_PREFIX}%(filepath)s").into(),
         "-P".into(),
@@ -298,9 +370,15 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
 /// Understand one line of yt-dlp's output, if it is one perry asked for.
 pub fn parse_line(line: &str) -> Option<Event> {
     let line = line.trim();
-    if let Some(percent) = line.strip_prefix(PROGRESS_PREFIX) {
-        let value: f32 = percent.trim().trim_end_matches('%').trim().parse().ok()?;
-        return Some(Event::Progress(value.clamp(0.0, 100.0)));
+    if let Some(progress) = line.strip_prefix(PROGRESS_PREFIX) {
+        let mut parts = progress.split_whitespace();
+        let percent: f32 = parts.next()?.trim_end_matches('%').parse().ok()?;
+        let number = |part: Option<&str>| part.and_then(|p| p.parse::<u32>().ok());
+        let item = number(parts.next()).zip(number(parts.next()));
+        return Some(Event::Progress {
+            percent: percent.clamp(0.0, 100.0),
+            item,
+        });
     }
     line.strip_prefix(DONE_PREFIX)
         .map(|path| Event::Done(PathBuf::from(path.trim())))
@@ -321,22 +399,113 @@ pub fn parse_line(line: &str) -> Option<Event> {
 /// * [`DownloadError::Io`] if its output cannot be read.
 pub fn download(
     cfg: &DownloaderConfig,
-    quality: Quality,
-    video_id: &str,
+    request: &Request,
+    cookies: Option<&SecretString>,
+    cancel: &Canceller,
     mut on_event: impl FnMut(&Event),
 ) -> Result<Saved, DownloadError> {
     let program = resolve_program(cfg, &mut on_event)?;
+    // Kept until the end of this function: dropping it deletes the file.
+    let cookie_file = match cookies {
+        Some(text) => Some(
+            cookies::cookie_dir()
+                .ok_or_else(|| io::Error::other("no data folder for the cookie file"))
+                .and_then(|dir| CookieFile::write(&dir, text))
+                .map_err(DownloadError::Cookies)?,
+        ),
+        None => None,
+    };
     let job = Job {
-        quality,
+        quality: request.quality,
         audio_format: cfg.audio_format,
         ffmpeg: resolve_ffmpeg(&program, &mut on_event),
+        cookies: cookie_file.as_ref().map(|f| f.path().to_path_buf()),
+        playlist: matches!(request.target, Target::Playlist(_)),
     };
-    let args = arguments(&job, &folder(cfg), &video_url(video_id));
-    let file = run(&program, &args, on_event)?;
+    let folder = folder(cfg);
+    let url = match &request.target {
+        Target::Song(id) => video_url(id),
+        Target::Playlist(id) => playlist_url(id),
+    };
+    let args = arguments(&job, &folder, &url);
+    let started = SystemTime::now();
+    let files = run(&program, &args, cancel, on_event).inspect_err(|e| {
+        if matches!(e, DownloadError::Cancelled) {
+            remove_partial(&folder, request, started);
+        }
+    })?;
     Ok(Saved {
-        file,
+        files,
         ffmpeg: job.ffmpeg.available(),
     })
+}
+
+/// The page address yt-dlp gets for an album or playlist.
+pub fn playlist_url(list_id: &str) -> String {
+    format!("https://music.youtube.com/playlist?list={list_id}")
+}
+
+/// Whether a file name is one yt-dlp leaves while working: a `.part` (or
+/// fragment) download, its `.ytdl` state, a fetched thumbnail.
+fn unfinished(name: &str) -> bool {
+    name.ends_with(".part")
+        || name.ends_with(".ytdl")
+        || name.contains(".part-Frag")
+        || [".jpg", ".webp", ".png"]
+            .iter()
+            .any(|ext| name.ends_with(ext))
+}
+
+/// Delete what a cancelled download left in `folder`, written since
+/// `since` (so earlier downloads are kept):
+///
+/// * a song: every file of this song and kind (named `... [id].ext` or
+///   `... [id] (video).ext`, see [`arguments`]);
+/// * an album or playlist: the unfinished files in its folder (the songs
+///   already finished stay).
+///
+/// # Returns
+///
+/// How many files were removed.
+pub fn remove_partial(folder: &Path, request: &Request, since: SystemTime) -> usize {
+    let written_since = |entry: &std::fs::DirEntry| {
+        entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|modified| modified >= since)
+    };
+    let files_in = |dir: &Path| -> Vec<std::fs::DirEntry> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    };
+    let doomed: Vec<PathBuf> = match &request.target {
+        Target::Song(id) => {
+            let song = format!("[{id}]");
+            let video = format!("[{id}] (video)");
+            let ours = |name: &str| match request.quality {
+                Quality::Audio => name.contains(&song) && !name.contains(&video),
+                Quality::Video => name.contains(&video),
+            };
+            files_in(folder)
+                .into_iter()
+                .filter(|e| ours(&e.file_name().to_string_lossy()) && written_since(e))
+                .map(|e| e.path())
+                .collect()
+        }
+        // The album's own folder is one of the folders written to since.
+        Target::Playlist(_) => files_in(folder)
+            .into_iter()
+            .filter(|e| e.path().is_dir() && written_since(e))
+            .flat_map(|dir| files_in(&dir.path()))
+            .filter(|e| unfinished(&e.file_name().to_string_lossy()) && written_since(e))
+            .map(|e| e.path())
+            .collect(),
+    };
+    doomed
+        .iter()
+        .filter(|path| std::fs::remove_file(path).is_ok())
+        .count()
 }
 
 /// The page notice while perry fetches or updates its copy of `tool`.
@@ -344,29 +513,61 @@ pub fn fetching_message(tool: &str) -> String {
     format!("Getting {tool} for downloads (first time or an update; this takes a moment)...")
 }
 
-/// The page notice while `title` downloads (`percent` done).
-pub fn progress_message(title: &str, quality: Quality, percent: f32) -> String {
+/// The page notice while `title` downloads (`percent` of the current file;
+/// for an album, `item` is which song of how many), with how many
+/// downloads wait after it.
+pub fn progress_message(
+    title: &str,
+    quality: Quality,
+    percent: f32,
+    item: Option<(u32, u32)>,
+    waiting: usize,
+) -> String {
+    let song = item.map_or_else(String::new, |(number, count)| {
+        format!("song {number} of {count}, ")
+    });
+    let more = match waiting {
+        0 => String::new(),
+        n => format!(" ({n} more waiting)"),
+    };
     format!(
-        "Downloading \"{title}\" ({}): {percent:.0}%",
+        "Downloading \"{title}\" ({}): {song}{percent:.0}%{more}",
         quality.label().to_lowercase()
     )
+}
+
+/// The page notice when `title` joins the queue at `place` (1 = next).
+pub fn queued_message(title: &str, place: usize) -> String {
+    format!("\"{title}\" will download after the current one ({place} in line)")
 }
 
 /// The page notice when a download has finished.
 pub fn result_message(title: &str, result: &Result<Saved, DownloadError>) -> String {
     match result {
-        Ok(Saved { file, ffmpeg }) => format!(
-            "Saved \"{title}\" as {}{}",
-            file.file_name().map_or_else(
-                || file.display().to_string(),
-                |name| name.to_string_lossy().into_owned()
-            ),
-            if *ffmpeg {
+        Ok(Saved { files, ffmpeg }) => {
+            let name = |path: &Path| {
+                path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().into_owned(),
+                )
+            };
+            let saved = match files.as_slice() {
+                [file] => format!("Saved \"{title}\" as {}", name(file)),
+                [first, ..] => format!(
+                    "Saved {} songs of \"{title}\" in {}",
+                    files.len(),
+                    first.parent().map_or_else(String::new, name)
+                ),
+                [] => format!("Saved \"{title}\""),
+            };
+            let hint = if *ffmpeg {
                 ""
             } else {
                 " (install ffmpeg to get .opus/.mp3 and .mp4/.mkv files)"
-            }
-        ),
+            };
+            format!("{saved}{hint}")
+        }
+        Err(DownloadError::Cancelled) => format!("Stopped downloading \"{title}\""),
         Err(e) => format!("Could not download \"{title}\": {e}"),
     }
 }
@@ -381,13 +582,103 @@ pub fn notice_script(text: &str, sticky: bool) -> String {
     )
 }
 
+/// Stops a running download from another thread ("Cancel downloads").
+/// Clones share the same download (`Arc` is a thread-safe shared pointer).
+#[derive(Debug, Clone, Default)]
+pub struct Canceller(Arc<CancelState>);
+
+#[derive(Debug, Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    /// The running yt-dlp's process id.
+    running: Mutex<Option<u32>>,
+}
+
+impl Canceller {
+    /// Stop the download: its yt-dlp, with every program yt-dlp started
+    /// (its own second process, ffmpeg), ends now; one not started yet
+    /// never starts.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+        let running = self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pid) = *running {
+            kill_tree(pid);
+        }
+    }
+
+    /// Whether [`Canceller::cancel`] was called.
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::SeqCst)
+    }
+
+    /// Note the running yt-dlp (kill it at once if already cancelled).
+    fn started(&self, pid: u32) {
+        let mut running = self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *running = Some(pid);
+        if self.is_cancelled() {
+            kill_tree(pid);
+        }
+    }
+
+    /// yt-dlp is done: nothing left to stop.
+    fn ended(&self) {
+        *self
+            .0
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// End process `pid` and every process it started.
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let killed = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    if let Err(e) = killed {
+        eprintln!("[downloader] cannot stop yt-dlp: {e}");
+    }
+}
+
+/// End the process group `pid` leads (yt-dlp is started as a group leader,
+/// so the programs it starts are in the group).
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let Ok(group) = i32::try_from(pid) else {
+        return;
+    };
+    // SAFETY: `kill` only sends a signal; a negative id addresses the
+    // process group, which is yt-dlp's own (see `run`).
+    if unsafe { libc::kill(-group, libc::SIGTERM) } == -1 {
+        eprintln!(
+            "[downloader] cannot stop yt-dlp: {}",
+            io::Error::last_os_error()
+        );
+    }
+}
+
 /// Run `program` with `args` and follow its output (see [`download`]).
 /// Separate so tests can run a stand-in program.
 fn run(
     program: &Path,
     args: &[OsString],
+    cancel: &Canceller,
     mut on_event: impl FnMut(&Event),
-) -> Result<PathBuf, DownloadError> {
+) -> Result<Vec<PathBuf>, DownloadError> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -402,10 +693,21 @@ fn run(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    // Linux: a process group of its own, so cancelling reaches the programs
+    // yt-dlp starts (ffmpeg) too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
     let mut child = command.spawn().map_err(|source| DownloadError::NotFound {
         program: program.display().to_string(),
         source,
     })?;
+    cancel.started(child.id());
 
     // stderr is read on its own thread, so neither pipe can fill up and
     // stall yt-dlp while the other one is being read.
@@ -419,7 +721,7 @@ fn run(
         })
     });
 
-    let mut done = None;
+    let mut done = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         // Lines are read as bytes and decoded leniently: a stray byte that is
         // not UTF-8 must not end the download.
@@ -427,20 +729,26 @@ fn run(
             if let Some(event) = parse_line(&String::from_utf8_lossy(&line?)) {
                 on_event(&event);
                 if let Event::Done(path) = event {
-                    done = Some(path);
+                    done.push(path);
                 }
             }
         }
     }
+    // Output closed: yt-dlp is ending, so there is nothing left to cancel.
+    cancel.ended();
     let status = child.wait()?;
     let last_error = stderr.and_then(|thread| thread.join().ok().flatten());
 
-    match (status.success(), done) {
-        (true, Some(path)) => Ok(path),
-        (true, None) => Err(DownloadError::Failed(
+    if cancel.is_cancelled() {
+        return Err(DownloadError::Cancelled);
+    }
+    // Files saved count as success even if some songs of an album failed.
+    match (done.is_empty(), status.success()) {
+        (false, _) => Ok(done),
+        (true, true) => Err(DownloadError::Failed(
             "it finished without reporting a file".into(),
         )),
-        (false, _) => Err(DownloadError::Failed(
+        (true, false) => Err(DownloadError::Failed(
             last_error.unwrap_or_else(|| format!("exit status {status}")),
         )),
     }
@@ -461,6 +769,8 @@ mod tests {
             quality,
             audio_format,
             ffmpeg,
+            cookies: None,
+            playlist: false,
         })
     }
 
@@ -510,13 +820,38 @@ mod tests {
     }
 
     #[test]
+    fn with_ffmpeg_details_and_cover_are_written_into_the_file() {
+        let audio = args_for(Quality::Audio, AudioFormat::Opus, true);
+        let video = args_for(Quality::Video, AudioFormat::Opus, true);
+        for args in [&audio, &video] {
+            assert!(args.contains(&"--embed-metadata".to_owned()));
+            assert!(args.contains(&"--embed-thumbnail".to_owned()));
+            assert!(has(args, "--convert-thumbnails", "jpg"));
+            assert!(has(args, "--parse-metadata", ":(?P<meta_description>)"));
+        }
+        // Only audio gets a square cover.
+        assert!(audio.iter().any(|a| a.contains("crop=")));
+        assert!(!video.iter().any(|a| a.contains("crop=")));
+        // Without ffmpeg none of it (yt-dlp would fail).
+        let plain = args_for(Quality::Audio, AudioFormat::Opus, false);
+        assert!(!plain.contains(&"--embed-metadata".to_owned()));
+        assert!(!plain.iter().any(|a| a.contains("crop=")));
+    }
+
+    #[test]
     fn perrys_own_ffmpeg_is_passed_to_yt_dlp() {
         let own = job_args(&Job {
             quality: Quality::Video,
             audio_format: AudioFormat::Opus,
             ffmpeg: Ffmpeg::At(PathBuf::from("/data/perry/ffmpeg")),
+            cookies: Some(PathBuf::from("/data/perry/cookies-1.txt")),
+            playlist: false,
         });
         assert!(has(&own, "--ffmpeg-location", "/data/perry/ffmpeg"));
+        assert!(has(&own, "--cookies", "/data/perry/cookies-1.txt"));
+        assert!(
+            !args_for(Quality::Audio, AudioFormat::Opus, true).contains(&"--cookies".to_owned())
+        );
         assert!(has(&own, "--merge-output-format", "mp4/mkv"));
         let installed = args_for(Quality::Video, AudioFormat::Opus, true);
         assert!(!installed.contains(&"--ffmpeg-location".to_owned()));
@@ -540,15 +875,50 @@ mod tests {
         }
     }
 
+    /// Progress without an album position.
+    fn progress(percent: f32) -> Event {
+        Event::Progress {
+            percent,
+            item: None,
+        }
+    }
+
+    #[test]
+    fn a_playlist_is_downloaded_whole_into_its_own_folder() {
+        let args = job_args(&Job {
+            quality: Quality::Audio,
+            audio_format: AudioFormat::Opus,
+            ffmpeg: Ffmpeg::Installed,
+            cookies: None,
+            playlist: true,
+        });
+        assert!(args.contains(&"--yes-playlist".to_owned()));
+        assert!(args.contains(&"-i".to_owned()));
+        assert!(!args.contains(&"--no-playlist".to_owned()));
+        assert!(has(
+            &args,
+            "-o",
+            "%(playlist_title)s/%(playlist_index)02d - %(title)s [%(id)s].%(ext)s"
+        ));
+        assert_eq!(
+            playlist_url("OLAK5uy_x"),
+            "https://music.youtube.com/playlist?list=OLAK5uy_x"
+        );
+    }
+
     #[test]
     fn progress_and_done_lines_are_understood() {
         assert_eq!(
-            parse_line("perry-progress  45.3%"),
-            Some(Event::Progress(45.3))
+            parse_line("perry-progress  45.3% NA NA"),
+            Some(progress(45.3))
         );
+        assert_eq!(parse_line("perry-progress 100.0%\r"), Some(progress(100.0)));
         assert_eq!(
-            parse_line("perry-progress 100.0%\r"),
-            Some(Event::Progress(100.0))
+            parse_line("perry-progress  12.0% 3 25"),
+            Some(Event::Progress {
+                percent: 12.0,
+                item: Some((3, 25)),
+            })
         );
         assert_eq!(parse_line("perry-progress N/A"), None);
         assert_eq!(
@@ -579,15 +949,42 @@ mod tests {
     #[test]
     fn messages_and_the_notice_script() {
         assert_eq!(
-            progress_message("Song", Quality::Audio, 45.6),
+            progress_message("Song", Quality::Audio, 45.6, None, 0),
             "Downloading \"Song\" (best audio only): 46%"
+        );
+        assert_eq!(
+            progress_message("Song", Quality::Video, 3.0, None, 2),
+            "Downloading \"Song\" (best video and audio): 3% (2 more waiting)"
+        );
+        assert_eq!(
+            progress_message("Album", Quality::Audio, 50.0, Some((3, 12)), 0),
+            "Downloading \"Album\" (best audio only): song 3 of 12, 50%"
+        );
+        assert_eq!(
+            queued_message("Song", 1),
+            "\"Song\" will download after the current one (1 in line)"
+        );
+        assert_eq!(
+            result_message("Song", &Err(DownloadError::Cancelled)),
+            "Stopped downloading \"Song\""
         );
         let saved = |ffmpeg| {
             Ok(Saved {
-                file: PathBuf::from("/music/Song [abc].opus"),
+                files: vec![PathBuf::from("/music/Song [abc].opus")],
                 ffmpeg,
             })
         };
+        let album = Ok(Saved {
+            files: vec![
+                PathBuf::from("/music/Album/01 - A [a].opus"),
+                PathBuf::from("/music/Album/02 - B [b].opus"),
+            ],
+            ffmpeg: true,
+        });
+        assert_eq!(
+            result_message("Album", &album),
+            "Saved 2 songs of \"Album\" in Album"
+        );
         assert_eq!(
             result_message("Song", &saved(true)),
             "Saved \"Song\" as Song [abc].opus"
@@ -625,13 +1022,78 @@ mod tests {
         });
         let mut seen = Vec::new();
 
-        let file = run(program, &args, |e| seen.push(e.clone())).expect("success");
+        let files = run(program, &args, &Canceller::default(), |e| {
+            seen.push(e.clone())
+        })
+        .expect("success");
 
-        assert_eq!(file, PathBuf::from("out.m4a"));
+        assert_eq!(files, [PathBuf::from("out.m4a")]);
         assert_eq!(
             seen,
-            [Event::Progress(50.0), Event::Done(PathBuf::from("out.m4a"))]
+            [progress(50.0), Event::Done(PathBuf::from("out.m4a"))]
         );
+    }
+
+    #[test]
+    fn cancelling_stops_yt_dlp_and_what_it_started() {
+        // A stand-in that would run for 30 s, through a child program.
+        let (program, args) = shell(if cfg!(windows) {
+            "ping -n 30 127.0.0.1 >nul & echo perry-done late.m4a"
+        } else {
+            "sleep 30; echo 'perry-done late.m4a'"
+        });
+        let cancel = Canceller::default();
+        let remote = cancel.clone();
+        let started = std::time::Instant::now();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            remote.cancel();
+        });
+
+        let result = run(program, &args, &cancel, |_| {});
+
+        stopper.join().expect("stopper");
+        assert!(
+            matches!(result, Err(DownloadError::Cancelled)),
+            "{result:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // Cancelled before the start: yt-dlp never runs.
+        assert!(matches!(
+            run(program, &args, &cancel, |_| {}),
+            Err(DownloadError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_download_leaves_nothing_behind_but_older_files_stay() {
+        let folder = std::env::temp_dir().join(format!("perry-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("folder");
+        let write = |name: &str| std::fs::write(folder.join(name), b"x").expect("write");
+        // Finished earlier.
+        write("Song [abc].opus");
+        let since = SystemTime::now();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // This (video) download's leftovers, and files that are not its own.
+        write("Song [abc] (video).f399.mp4.part");
+        write("Song [abc] (video).jpg");
+        write("Other [xyz] (video).mp4.part");
+        let request = Request {
+            title: "Song".into(),
+            target: Target::Song("abc".into()),
+            quality: Quality::Video,
+        };
+
+        assert_eq!(remove_partial(&folder, &request, since), 2);
+
+        let mut left: Vec<String> = std::fs::read_dir(&folder)
+            .expect("folder")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["Other [xyz] (video).mp4.part", "Song [abc].opus"]);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
@@ -641,13 +1103,19 @@ mod tests {
         } else {
             "echo 'ERROR: Video unavailable' >&2; exit 1"
         });
-        let error = run(program, &args, |_| {}).expect_err("fails");
+        let error = run(program, &args, &Canceller::default(), |_| {}).expect_err("fails");
         assert!(
             matches!(&error, DownloadError::Failed(m) if m.contains("Video unavailable")),
             "{error}"
         );
 
-        let missing = run(Path::new("perry-no-such-program"), &[], |_| {}).expect_err("missing");
+        let missing = run(
+            Path::new("perry-no-such-program"),
+            &[],
+            &Canceller::default(),
+            |_| {},
+        )
+        .expect_err("missing");
         assert!(matches!(missing, DownloadError::NotFound { .. }));
     }
 }
