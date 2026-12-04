@@ -1,4 +1,4 @@
-# Pushing a version tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`)
+# Pushing a version tag (e.g. `git tag v1.1.0 && git push origin v1.1.0`)
 # builds perry for Windows (zip and installer), Linux x86-64 and Linux ARM64,
 # and publishes them as a GitHub release with that version's CHANGELOG text.
 name: Release

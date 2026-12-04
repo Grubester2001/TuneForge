@@ -61,11 +61,11 @@ Pushing a version tag publishes a release
 ([.github/workflows/release.yml](.github/workflows/release.yml)):
 
 ```
-git tag v1.0.0 && git push origin v1.0.0
+git tag v1.1.0 && git push origin v1.1.0
 ```
 
 The tag must match `version` in Cargo.toml, and CHANGELOG.md needs a
-`## [1.0.0]` section, which becomes the release text. The release gets a
+`## [1.1.0]` section, which becomes the release text. The release gets a
 Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs, and
 `SHA256SUMS.txt`. The installer ([packaging/windows/perry.iss](packaging/windows/perry.iss),
 Inno Setup) installs for the current user only, without an administrator

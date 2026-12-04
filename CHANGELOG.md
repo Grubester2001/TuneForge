@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-03
+
+Downloads grow up: whole albums and playlists, a queue you can cancel, progress on the taskbar
+and tray, and optional sign-in for age-restricted songs. Updates install from the app, a log
+file records problems, Linux gets the offline page, crash dialog, remembered zoom and the
+filter-list ad blocker, and the settings window edits the API server, SponsorBlock, lyrics and
+scrobbler.
+
 ### Changed
 
 - perry's yt-dlp and ffmpeg downloads are written straight to disk and hashed as they arrive, instead

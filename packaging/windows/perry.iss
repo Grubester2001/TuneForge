@@ -1,7 +1,7 @@
 ; Windows installer for perry (Inno Setup 6).
 ;
 ; Build after `cargo build --release`, from the repository root:
-;   iscc /DAppVersion=1.0.0 packaging\windows\perry.iss
+;   iscc /DAppVersion=1.1.0 packaging\windows\perry.iss
 ; The installer is written to dist\.
 ;
 ; It installs for the current user only (no administrator prompt) into
