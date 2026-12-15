@@ -20,7 +20,7 @@
 //! * The scrobble timestamp is when the song *started*, as Last.fm and
 //!   ListenBrainz specify. The original subtracted seconds from milliseconds,
 //!   which gave "now".
-//! * ListenBrainz identifies the client as perry, not as the original app.
+//! * ListenBrainz identifies the client as TuneForge, not as the original app.
 
 use crate::config::ScrobblerConfig;
 use crate::song_info::{MediaType, SongInfo};
@@ -53,7 +53,7 @@ const MAX_SCROBBLE_AFTER: f64 = 240.0;
 /// Load `.env` files, without overriding variables that are already set.
 ///
 /// Looked for, in order: next to the program, in the config folder
-/// (`%APPDATA%\perry\.env`), and in the current folder (for `cargo run`).
+/// (`%APPDATA%\tuneforge\.env`), and in the current folder (for `cargo run`).
 /// Values from the first file win.
 pub fn load_env_files() {
     let candidates = [
@@ -125,12 +125,12 @@ pub fn listenbrainz_token_from_env() -> Option<SecretString> {
 /// # Examples
 ///
 /// ```
-/// use perry::config::ScrobblerConfig;
-/// use perry::song_info::SongInfo;
+/// use tuneforge::config::ScrobblerConfig;
+/// use tuneforge::song_info::SongInfo;
 /// use std::time::Duration;
 /// let song = SongInfo { song_duration: 200.0, elapsed_seconds: 30.0, is_paused: Some(false), ..Default::default() };
 /// // Half of 200 s is 100 s; 30 s are done.
-/// assert_eq!(perry::scrobbler::scrobble_delay(&song, &ScrobblerConfig::default()), Some(Duration::from_secs(70)));
+/// assert_eq!(tuneforge::scrobbler::scrobble_delay(&song, &ScrobblerConfig::default()), Some(Duration::from_secs(70)));
 /// ```
 pub fn scrobble_delay(song: &SongInfo, cfg: &ScrobblerConfig) -> Option<Duration> {
     if song.is_paused == Some(true) || !wanted(song, cfg) {
@@ -202,7 +202,7 @@ fn listenbrainz_body(
             "track_name": title,
             "release_name": song.album,
             "additional_info": {
-                "media_player": "perry",
+                "media_player": "TuneForge",
                 "submission_client": client,
                 "origin_url": song.url,
                 "duration": song.song_duration.round() as u64,
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(listen["track_metadata"]["additional_info"]["duration"], 369);
         assert_eq!(
             listen["track_metadata"]["additional_info"]["media_player"],
-            "perry"
+            "TuneForge"
         );
         let now = listenbrainz_body("playing_now", &song(), &ScrobblerConfig::default(), None);
         assert!(now["payload"][0].get("listened_at").is_none());

@@ -23,7 +23,7 @@
 //! 26538, which is already linked to this app). Only `127.0.0.1` is used, so
 //! nothing from the network can reach it.
 //!
-//! The settings window (`perry --settings`, a separate process) has its own
+//! The settings window (`tuneforge --settings`, a separate process) has its own
 //! lock on the next port ([`acquire_settings`]), so opening it twice brings
 //! the open one to the front, and it asks the app to restart with
 //! [`send_to_app`] and [`RESTART_REQUEST`].
@@ -172,7 +172,7 @@ mod tests {
         })
         .expect("listener thread starts");
 
-        let args = vec!["perry.exe".to_owned(), "youtubemusic://next".to_owned()];
+        let args = vec!["tuneforge.exe".to_owned(), "youtubemusic://next".to_owned()];
         assert!(matches!(acquire_at(addr, &args, false), Lock::Secondary));
 
         let got = rx

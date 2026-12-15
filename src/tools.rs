@@ -1,9 +1,9 @@
-//! Programs perry fetches and keeps up to date itself: yt-dlp and ffmpeg.
+//! Programs TuneForge fetches and keeps up to date itself: yt-dlp and ffmpeg.
 //!
 //! NEW IN THIS PORT. The downloader (src/downloader.rs) needs yt-dlp, and
 //! ffmpeg for converting and joining files. Rather than asking the user to
-//! install them, perry keeps its own copies in its data folder
-//! (`%LOCALAPPDATA%\perry\<tool>` on Windows, `~/.local/share/perry/<tool>`
+//! install them, TuneForge keeps its own copies in its data folder
+//! (`%LOCALAPPDATA%\tuneforge\<tool>` on Windows, `~/.local/share/tuneforge/<tool>`
 //! on Linux):
 //!
 //! * [`ManagedTool::ensure`] fetches the official build for this system
@@ -56,7 +56,7 @@ pub enum InstallError {
     /// The tool publishes no build for this system.
     #[error("{0} has no ready-made build for this system; install it yourself")]
     Unsupported(&'static str),
-    /// There is no folder for perry's data.
+    /// There is no folder for TuneForge's data.
     #[error("no folder to keep {0} in")]
     NoDataFolder(&'static str),
     /// A download failed.
@@ -99,7 +99,7 @@ pub enum Package {
     TarXz,
 }
 
-/// A tool perry can fetch: where from, and what to keep.
+/// A tool TuneForge can fetch: where from, and what to keep.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tool {
     /// Its name, also the name of its folder.
@@ -217,14 +217,17 @@ pub struct ManagedTool {
 }
 
 impl ManagedTool {
-    /// `tool`'s copy in perry's data folder.
+    /// `tool`'s copy in TuneForge's data folder.
     ///
     /// # Errors
     ///
     /// [`InstallError::NoDataFolder`] if there is no data folder.
     pub fn in_data_folder(tool: Tool) -> Result<Self, InstallError> {
         let base = dirs::data_local_dir().ok_or(InstallError::NoDataFolder(tool.name))?;
-        Ok(Self::new(tool, base.join("perry").join(tool.name)))
+        Ok(Self::new(
+            tool,
+            base.join(crate::config::APP_DIR_NAME).join(tool.name),
+        ))
     }
 
     /// `tool`'s copy in `dir`.
@@ -415,7 +418,7 @@ pub enum VerifyError {
 
 /// Download `url` (at most `limit` bytes) into the file `path`, hashing it
 /// as it arrives (it is never held in memory whole), and check that its
-/// SHA-256 is `expected` (lowercase hex). Shared by perry's tools and its
+/// SHA-256 is `expected` (lowercase hex). Shared by TuneForge's tools and its
 /// own updates.
 ///
 /// # Errors
@@ -585,7 +588,8 @@ mod tests {
 
     /// A tool copy in a fresh, empty folder.
     fn managed(name: &str, tool: Tool) -> ManagedTool {
-        let dir = std::env::temp_dir().join(format!("perry-tools-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tuneforge-tools-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(dir.with_extension("new"));
         ManagedTool::new(tool, dir)

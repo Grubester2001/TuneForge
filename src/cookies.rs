@@ -1,7 +1,7 @@
 //! The signed-in YouTube Music session, handed to yt-dlp (opt-in).
 //!
 //! NEW IN THIS PORT. With `plugins.downloader.useSignIn`, a download uses
-//! the account signed in to perry's YouTube Music page, so age-restricted
+//! the account signed in to TuneForge's YouTube Music page, so age-restricted
 //! songs download (and Premium audio may be offered). main.rs reads the
 //! page's cookies for `music.youtube.com` from the web view (WebView2 or
 //! WebKitGTK) at the moment of the download; this module turns them into
@@ -23,10 +23,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// The page whose cookies yt-dlp needs.
 pub const YOUTUBE_MUSIC_URL: &str = "https://music.youtube.com";
 
-/// The folder a download's cookie file is kept in meanwhile: perry's
+/// The folder a download's cookie file is kept in meanwhile: TuneForge's
 /// per-user data folder.
 pub fn cookie_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("perry"))
+    dirs::data_local_dir().map(|d| d.join(crate::config::APP_DIR_NAME))
 }
 
 /// One browser cookie.
@@ -132,9 +132,9 @@ impl Drop for CookieFile {
     }
 }
 
-/// Delete cookie files left in `dir` by a perry that was closed or crashed
+/// Delete cookie files left in `dir` by a TuneForge that was closed or crashed
 /// during a download (when [`CookieFile`]'s clean-up never ran). main.rs
-/// calls this when perry starts and when it quits.
+/// calls this when TuneForge starts and when it quits.
 ///
 /// # Returns
 ///
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn the_cookie_file_is_private_and_removed_when_dropped() {
-        let dir = std::env::temp_dir().join(format!("perry-cookies-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-cookies-{}", std::process::id()));
         let file = CookieFile::write(&dir, &SecretString::from("secret")).expect("written");
         let path = file.path().to_path_buf();
         assert_eq!(fs::read_to_string(&path).expect("file"), "secret");
@@ -219,9 +219,9 @@ mod tests {
 
     #[test]
     fn leftovers_from_a_crash_are_removed_and_nothing_else() {
-        let dir = std::env::temp_dir().join(format!("perry-leftovers-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-leftovers-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("dir");
-        // As if perry was killed mid-download: the file is never dropped.
+        // As if TuneForge was killed mid-download: the file is never dropped.
         let left = CookieFile::write(&dir, &SecretString::from("secret")).expect("written");
         std::mem::forget(left);
         fs::write(dir.join("config.json"), "{}").expect("other file");

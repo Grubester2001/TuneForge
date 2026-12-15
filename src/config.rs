@@ -14,7 +14,7 @@
 //! file (`%APPDATA%\YouTube Music\config.json`). That file contains settings
 //! for ~45 plugins we do not implement, and writing it back from Rust could
 //! corrupt it for the real app. Our file lives at
-//! `%APPDATA%\perry\config.json` instead. Unknown keys are still
+//! `%APPDATA%\tuneforge\config.json` instead. Unknown keys are still
 //! preserved (see the `extra` fields) so hand-edited values survive a save.
 
 use serde::de::DeserializeOwned;
@@ -25,11 +25,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Folder name used under the OS config / data directories.
-pub const APP_DIR_NAME: &str = "perry";
+pub const APP_DIR_NAME: &str = "tuneforge";
 
-/// Folder name used before the project was renamed to "perry". Folders with
-/// this name are moved to [`APP_DIR_NAME`] once, by [`migrate_legacy_dirs`].
-const LEGACY_APP_DIR_NAME: &str = "ai_youtube_music";
+/// Folder names of the project's earlier names, newest first: `perry`
+/// (1.0 to 1.1) and `ai_youtube_music` (before 1.0). The newest one found is
+/// moved to [`APP_DIR_NAME`] once, by [`migrate_legacy_dirs`].
+const LEGACY_APP_DIR_NAMES: [&str; 2] = ["perry", "ai_youtube_music"];
 
 /// The default page — `url` in the original defaults object (`zn`).
 pub const DEFAULT_URL: &str = "https://music.youtube.com";
@@ -531,11 +532,11 @@ pub struct DownloaderConfig {
     pub enabled: bool,
     /// Where downloads go; empty: the user's Downloads folder.
     pub download_folder: String,
-    /// The yt-dlp program; empty: perry's own copy (src/tools.rs).
+    /// The yt-dlp program; empty: TuneForge's own copy (src/tools.rs).
     pub yt_dlp_path: String,
     /// The file type of "best audio only" downloads.
     pub audio_format: AudioFormat,
-    /// Download with the YouTube Music account signed in to perry (see
+    /// Download with the YouTube Music account signed in to TuneForge (see
     /// `cookies`). Off by default: YouTube may flag accounts used this way.
     pub use_sign_in: bool,
     /// Other keys, preserved but unused.
@@ -927,8 +928,8 @@ impl Default for VideoToggleConfig {
 // -----------------------------------------------------------------------------
 
 impl Config {
-    /// `%APPDATA%\perry\config.json` on Windows
-    /// (`~/.config/perry/config.json` on Linux).
+    /// `%APPDATA%\tuneforge\config.json` on Windows
+    /// (`~/.config/tuneforge/config.json` on Linux).
     pub fn path() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from("."))
@@ -982,7 +983,7 @@ impl Config {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        // One temp file per process: the settings window (`perry --settings`)
+        // One temp file per process: the settings window (`tuneforge --settings`)
         // saves too, and two writers must not share a half-written file.
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
@@ -1049,8 +1050,9 @@ impl Config {
 // One-time migration from the old project name
 // -----------------------------------------------------------------------------
 
-/// Move the folders of the old name (`ai_youtube_music`) to the new one
-/// (`perry`), so settings and the Google login survive the rename.
+/// Move the folders of an earlier name (`perry`, `ai_youtube_music`) to the
+/// current one (`tuneforge`), so settings and the Google login survive the
+/// rename.
 ///
 /// Both the config folder (`%APPDATA%`, `~/.config`) and the WebView2 data
 /// folder (`%LOCALAPPDATA%`, `~/.local/share`) are checked. Must run before
@@ -1064,43 +1066,53 @@ pub fn migrate_legacy_dirs() {
         .into_iter()
         .flatten()
     {
+        let current = base.join(APP_DIR_NAME);
         match migrate_dir(&base) {
-            Ok(true) => eprintln!(
-                "[config] moved old data folder into {}",
-                base.join(APP_DIR_NAME).display()
+            Ok(Some(legacy)) => eprintln!(
+                "[config] moved old data folder {} to {}",
+                legacy.display(),
+                current.display()
             ),
-            Ok(false) => {}
+            Ok(None) => {}
             Err(err) => eprintln!(
-                "[config] could not move {} (close any old copy of the app and delete {} to retry): {err}",
-                base.join(LEGACY_APP_DIR_NAME).display(),
-                base.join(APP_DIR_NAME).display(),
+                "[config] could not move the old data folder in {} (close any old copy of the \
+                 app and delete {} to retry): {err}",
+                base.display(),
+                current.display(),
             ),
         }
     }
 }
 
-/// Rename `base/ai_youtube_music` to `base/perry` when the old folder exists
-/// and the new one does not.
+/// Rename the newest earlier folder in `base` (see [`LEGACY_APP_DIR_NAMES`])
+/// to `base/tuneforge` when such a folder exists and the new one does not.
 ///
 /// # Returns
 ///
-/// `Ok(true)` if a folder was moved, `Ok(false)` if there was nothing to do
-/// (no old folder, or the new one already exists and is never overwritten).
+/// `Ok(Some(old_folder))` if a folder was moved, `Ok(None)` if there was
+/// nothing to do (no old folder, or the new one already exists and is never
+/// overwritten).
 ///
 /// # Errors
 ///
 /// Returns the I/O error from the rename, for example when a running copy of
 /// the old build still holds files in the folder open.
-fn migrate_dir(base: &Path) -> io::Result<bool> {
-    let legacy = base.join(LEGACY_APP_DIR_NAME);
+fn migrate_dir(base: &Path) -> io::Result<Option<PathBuf>> {
     let current = base.join(APP_DIR_NAME);
-    if !legacy.is_dir() || current.exists() {
-        return Ok(false);
+    if current.exists() {
+        return Ok(None);
     }
+    let Some(legacy) = LEGACY_APP_DIR_NAMES
+        .iter()
+        .map(|name| base.join(name))
+        .find(|dir| dir.is_dir())
+    else {
+        return Ok(None);
+    };
     // A rename within one parent folder is a single, atomic metadata update:
     // nothing is copied, so even a large WebView2 cache moves instantly.
     fs::rename(&legacy, &current)?;
-    Ok(true)
+    Ok(Some(legacy))
 }
 
 #[cfg(test)]
@@ -1110,37 +1122,55 @@ mod tests {
     /// A fresh, empty folder under the OS temp dir for one test.
     fn scratch_dir(test_name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("perry-test-{test_name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("tuneforge-test-{test_name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create scratch dir");
         dir
     }
 
     #[test]
-    fn migrate_moves_legacy_folder() {
-        let base = scratch_dir("migrate-moves");
-        fs::create_dir_all(base.join(LEGACY_APP_DIR_NAME)).unwrap();
-        fs::write(base.join(LEGACY_APP_DIR_NAME).join("config.json"), "{}").unwrap();
+    fn migrate_moves_each_legacy_folder() {
+        for name in LEGACY_APP_DIR_NAMES {
+            let base = scratch_dir(&format!("migrate-moves-{name}"));
+            fs::create_dir_all(base.join(name)).unwrap();
+            fs::write(base.join(name).join("config.json"), "{}").unwrap();
 
-        assert!(migrate_dir(&base).unwrap());
+            assert_eq!(migrate_dir(&base).unwrap(), Some(base.join(name)));
 
-        assert!(!base.join(LEGACY_APP_DIR_NAME).exists());
+            assert!(!base.join(name).exists());
+            assert_eq!(
+                fs::read_to_string(base.join(APP_DIR_NAME).join("config.json")).unwrap(),
+                "{}"
+            );
+            fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    #[test]
+    fn migrate_prefers_the_newest_legacy_folder() {
+        let base = scratch_dir("migrate-newest");
+        for name in LEGACY_APP_DIR_NAMES {
+            fs::create_dir_all(base.join(name)).unwrap();
+        }
+
         assert_eq!(
-            fs::read_to_string(base.join(APP_DIR_NAME).join("config.json")).unwrap(),
-            "{}"
+            migrate_dir(&base).unwrap(),
+            Some(base.join(LEGACY_APP_DIR_NAMES[0]))
         );
+
+        assert!(base.join(LEGACY_APP_DIR_NAMES[1]).exists());
         fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn migrate_never_overwrites_new_folder() {
         let base = scratch_dir("migrate-keeps");
-        fs::create_dir_all(base.join(LEGACY_APP_DIR_NAME)).unwrap();
+        fs::create_dir_all(base.join(LEGACY_APP_DIR_NAMES[0])).unwrap();
         fs::create_dir_all(base.join(APP_DIR_NAME)).unwrap();
 
-        assert!(!migrate_dir(&base).unwrap());
+        assert_eq!(migrate_dir(&base).unwrap(), None);
 
-        assert!(base.join(LEGACY_APP_DIR_NAME).exists());
+        assert!(base.join(LEGACY_APP_DIR_NAMES[0]).exists());
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -1148,7 +1178,7 @@ mod tests {
     fn migrate_without_legacy_folder_is_a_no_op() {
         let base = scratch_dir("migrate-none");
 
-        assert!(!migrate_dir(&base).unwrap());
+        assert_eq!(migrate_dir(&base).unwrap(), None);
 
         assert!(!base.join(APP_DIR_NAME).exists());
         fs::remove_dir_all(&base).unwrap();

@@ -3,15 +3,15 @@
 //! ORIGIN: pear-desktop's "downloader" plugin, which downloads through a
 //! JavaScript YouTube client. This port runs
 //! [yt-dlp](https://github.com/yt-dlp/yt-dlp) instead, which is maintained
-//! against YouTube's changes: perry's own copy, fetched and kept up to date
-//! by perry (src/tools.rs), unless a program is set
+//! against YouTube's changes: TuneForge's own copy, fetched and kept up to date
+//! by TuneForge (src/tools.rs), unless a program is set
 //! (`plugins.downloader.ytDlpPath`). The download folder (`downloadFolder`,
 //! empty: the Downloads folder) and that path are set in the settings window.
 //!
 //! Two qualities ([`Quality`]): the best audio only, saved as `.opus` or
 //! `.mp3` (`plugins.downloader.audioFormat`), or the best video and audio,
 //! saved as `.mp4`, or `.mkv` when the codecs do not fit in an MP4. Those
-//! conversions are done by ffmpeg, also a copy perry keeps itself. If that
+//! conversions are done by ffmpeg, also a copy TuneForge keeps itself. If that
 //! cannot be had, an installed ffmpeg is used; with none, yt-dlp saves the
 //! best file as YouTube serves it (often `.webm`), and the notice says so.
 //!
@@ -37,10 +37,10 @@ use thiserror::Error;
 /// is set: `yt-dlp` found on the PATH.
 pub const DEFAULT_PROGRAM: &str = "yt-dlp";
 
-/// Prefix of the progress lines perry asks yt-dlp to print.
-const PROGRESS_PREFIX: &str = "perry-progress ";
+/// Prefix of the progress lines TuneForge asks yt-dlp to print.
+const PROGRESS_PREFIX: &str = "tuneforge-progress ";
 /// Prefix of the line with the finished file's path.
-const DONE_PREFIX: &str = "perry-done ";
+const DONE_PREFIX: &str = "tuneforge-done ";
 
 /// What to download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +70,7 @@ pub enum DownloadError {
     /// yt-dlp could not be started (usually: not installed or wrong path).
     #[error("cannot run yt-dlp ({program}): {source}. Set its path in Settings > Downloads")]
     NotFound {
-        /// The program perry tried to run.
+        /// The program TuneForge tried to run.
         program: String,
         /// The OS error.
         #[source]
@@ -85,7 +85,7 @@ pub enum DownloadError {
     /// yt-dlp exited with an error.
     #[error("yt-dlp failed: {0}")]
     Failed(String),
-    /// perry's copy of yt-dlp could not be fetched or updated.
+    /// TuneForge's copy of yt-dlp could not be fetched or updated.
     #[error("{0}")]
     Install(#[from] InstallError),
 }
@@ -93,7 +93,7 @@ pub enum DownloadError {
 /// What a download reports while it runs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    /// perry is fetching (or updating) its copy of this tool first
+    /// TuneForge is fetching (or updating) its copy of this tool first
     /// (`"yt-dlp"` or `"ffmpeg"`).
     Fetching(&'static str),
     /// Download progress.
@@ -112,7 +112,7 @@ pub fn configured_program(cfg: &DownloaderConfig) -> Option<&str> {
     Some(cfg.yt_dlp_path.trim()).filter(|path| !path.is_empty())
 }
 
-/// The yt-dlp to run: the configured one, else perry's own copy (fetched or
+/// The yt-dlp to run: the configured one, else TuneForge's own copy (fetched or
 /// updated first if needed, reported as [`Event::Fetching`]), else
 /// [`DEFAULT_PROGRAM`] where yt-dlp has no build for this system.
 fn resolve_program(
@@ -129,7 +129,7 @@ fn resolve_program(
     }
 }
 
-/// ffmpeg for yt-dlp: perry's own copy (fetched or updated first if
+/// ffmpeg for yt-dlp: TuneForge's own copy (fetched or updated first if
 /// needed), else an installed one found next to `yt_dlp` or on the PATH.
 fn resolve_ffmpeg(yt_dlp: &Path, on_event: &mut impl FnMut(&Event)) -> Ffmpeg {
     match ensure_tool(Tool::ffmpeg(), "ffmpeg", on_event) {
@@ -145,7 +145,7 @@ fn resolve_ffmpeg(yt_dlp: &Path, on_event: &mut impl FnMut(&Event)) -> Ffmpeg {
     }
 }
 
-/// perry's copy of `tool` (`None`: no build for this system), made ready;
+/// TuneForge's copy of `tool` (`None`: no build for this system), made ready;
 /// reports [`Event::Fetching`] before a long download.
 fn ensure_tool(
     tool: Option<Tool>,
@@ -193,7 +193,7 @@ pub enum Ffmpeg {
     Missing,
     /// An installed one, which yt-dlp finds itself (PATH or next to it).
     Installed,
-    /// perry's own copy in this folder (`--ffmpeg-location`).
+    /// TuneForge's own copy in this folder (`--ffmpeg-location`).
     At(PathBuf),
 }
 
@@ -275,7 +275,7 @@ const SQUARE_COVER_ARGS: [&str; 2] = [
 /// * With ffmpeg, the song's details and cover are written into the file
 ///   (`TAG_ARGS`; for audio the cover is cropped square,
 ///   `SQUARE_COVER_ARGS`).
-/// * perry's own ffmpeg is passed with `--ffmpeg-location`. Without any
+/// * TuneForge's own ffmpeg is passed with `--ffmpeg-location`. Without any
 ///   ffmpeg none of the conversions are asked for (yt-dlp would fail on
 ///   them), so the file stays as YouTube serves it.
 /// * Files are named `Title [video id].ext`, videos `Title [video id]
@@ -367,7 +367,7 @@ pub fn arguments(job: &Job, folder: &Path, url: &str) -> Vec<OsString> {
     args
 }
 
-/// Understand one line of yt-dlp's output, if it is one perry asked for.
+/// Understand one line of yt-dlp's output, if it is one TuneForge asked for.
 pub fn parse_line(line: &str) -> Option<Event> {
     let line = line.trim();
     if let Some(progress) = line.strip_prefix(PROGRESS_PREFIX) {
@@ -393,7 +393,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
 ///
 /// # Errors
 ///
-/// * [`DownloadError::Install`] if perry's copy of yt-dlp cannot be fetched.
+/// * [`DownloadError::Install`] if TuneForge's copy of yt-dlp cannot be fetched.
 /// * [`DownloadError::NotFound`] if yt-dlp cannot be started.
 /// * [`DownloadError::Failed`] with yt-dlp's last error line if it fails.
 /// * [`DownloadError::Io`] if its output cannot be read.
@@ -508,7 +508,7 @@ pub fn remove_partial(folder: &Path, request: &Request, since: SystemTime) -> us
         .count()
 }
 
-/// The page notice while perry fetches or updates its copy of `tool`.
+/// The page notice while TuneForge fetches or updates its copy of `tool`.
 pub fn fetching_message(tool: &str) -> String {
     format!("Getting {tool} for downloads (first time or an update; this takes a moment)...")
 }
@@ -577,7 +577,7 @@ pub fn result_message(title: &str, result: &Result<Saved, DownloadError>) -> Str
 /// JavaScript string literal, so the text cannot inject code.
 pub fn notice_script(text: &str, sticky: bool) -> String {
     format!(
-        "window.__perryToast?.({}, {sticky});",
+        "window.__tuneforgeToast?.({}, {sticky});",
         serde_json::Value::from(text)
     )
 }
@@ -685,7 +685,7 @@ fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // Windows: perry has no console, so a console program would open a
+    // Windows: TuneForge has no console, so a console program would open a
     // black window of its own. CREATE_NO_WINDOW prevents that.
     #[cfg(windows)]
     {
@@ -839,16 +839,16 @@ mod tests {
     }
 
     #[test]
-    fn perrys_own_ffmpeg_is_passed_to_yt_dlp() {
+    fn tuneforges_own_ffmpeg_is_passed_to_yt_dlp() {
         let own = job_args(&Job {
             quality: Quality::Video,
             audio_format: AudioFormat::Opus,
-            ffmpeg: Ffmpeg::At(PathBuf::from("/data/perry/ffmpeg")),
-            cookies: Some(PathBuf::from("/data/perry/cookies-1.txt")),
+            ffmpeg: Ffmpeg::At(PathBuf::from("/data/tuneforge/ffmpeg")),
+            cookies: Some(PathBuf::from("/data/tuneforge/cookies-1.txt")),
             playlist: false,
         });
-        assert!(has(&own, "--ffmpeg-location", "/data/perry/ffmpeg"));
-        assert!(has(&own, "--cookies", "/data/perry/cookies-1.txt"));
+        assert!(has(&own, "--ffmpeg-location", "/data/tuneforge/ffmpeg"));
+        assert!(has(&own, "--cookies", "/data/tuneforge/cookies-1.txt"));
         assert!(
             !args_for(Quality::Audio, AudioFormat::Opus, true).contains(&"--cookies".to_owned())
         );
@@ -909,20 +909,23 @@ mod tests {
     #[test]
     fn progress_and_done_lines_are_understood() {
         assert_eq!(
-            parse_line("perry-progress  45.3% NA NA"),
+            parse_line("tuneforge-progress  45.3% NA NA"),
             Some(progress(45.3))
         );
-        assert_eq!(parse_line("perry-progress 100.0%\r"), Some(progress(100.0)));
         assert_eq!(
-            parse_line("perry-progress  12.0% 3 25"),
+            parse_line("tuneforge-progress 100.0%\r"),
+            Some(progress(100.0))
+        );
+        assert_eq!(
+            parse_line("tuneforge-progress  12.0% 3 25"),
             Some(Event::Progress {
                 percent: 12.0,
                 item: Some((3, 25)),
             })
         );
-        assert_eq!(parse_line("perry-progress N/A"), None);
+        assert_eq!(parse_line("tuneforge-progress N/A"), None);
         assert_eq!(
-            parse_line("perry-done /music/Song [abc].m4a"),
+            parse_line("tuneforge-done /music/Song [abc].m4a"),
             Some(Event::Done(PathBuf::from("/music/Song [abc].m4a")))
         );
         assert_eq!(parse_line("[youtube] abc: Downloading webpage"), None);
@@ -1000,7 +1003,7 @@ mod tests {
         );
         assert_eq!(
             notice_script("a \"quoted\" </script>", true),
-            r#"window.__perryToast?.("a \"quoted\" </script>", true);"#
+            r#"window.__tuneforgeToast?.("a \"quoted\" </script>", true);"#
         );
     }
 
@@ -1016,9 +1019,9 @@ mod tests {
     #[test]
     fn a_run_reports_progress_and_the_file() {
         let (program, args) = shell(if cfg!(windows) {
-            "echo perry-progress 50.0%& echo noise& echo perry-done out.m4a"
+            "echo tuneforge-progress 50.0%& echo noise& echo tuneforge-done out.m4a"
         } else {
-            "echo 'perry-progress 50.0%'; echo noise; echo 'perry-done out.m4a'"
+            "echo 'tuneforge-progress 50.0%'; echo noise; echo 'tuneforge-done out.m4a'"
         });
         let mut seen = Vec::new();
 
@@ -1038,9 +1041,9 @@ mod tests {
     fn cancelling_stops_yt_dlp_and_what_it_started() {
         // A stand-in that would run for 30 s, through a child program.
         let (program, args) = shell(if cfg!(windows) {
-            "ping -n 30 127.0.0.1 >nul & echo perry-done late.m4a"
+            "ping -n 30 127.0.0.1 >nul & echo tuneforge-done late.m4a"
         } else {
-            "sleep 30; echo 'perry-done late.m4a'"
+            "sleep 30; echo 'tuneforge-done late.m4a'"
         });
         let cancel = Canceller::default();
         let remote = cancel.clone();
@@ -1067,7 +1070,7 @@ mod tests {
 
     #[test]
     fn a_cancelled_download_leaves_nothing_behind_but_older_files_stay() {
-        let folder = std::env::temp_dir().join(format!("perry-partial-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("tuneforge-partial-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("folder");
         let write = |name: &str| std::fs::write(folder.join(name), b"x").expect("write");
@@ -1110,7 +1113,7 @@ mod tests {
         );
 
         let missing = run(
-            Path::new("perry-no-such-program"),
+            Path::new("tuneforge-no-such-program"),
             &[],
             &Canceller::default(),
             |_| {},

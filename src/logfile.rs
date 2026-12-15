@@ -1,12 +1,12 @@
 //! The log file of release builds.
 //!
-//! NEW IN THIS PORT. Release builds have no console, so everything perry
+//! NEW IN THIS PORT. Release builds have no console, so everything TuneForge
 //! writes to stderr (all its `eprintln!` messages, and panics) used to go
 //! nowhere. [`start`] points the process's stderr at a pipe; a background
 //! thread reads it, puts a UTC timestamp in front of each line and appends
-//! it to `perry.log` in [`log_dir`] (`%LOCALAPPDATA%\perry\logs`, Linux:
-//! `~/.local/share/perry/logs`). When the file passes [`MAX_LOG_BYTES`] it
-//! is renamed to `perry.log.1` (replacing the older one) and a new one
+//! it to `tuneforge.log` in [`log_dir`] (`%LOCALAPPDATA%\tuneforge\logs`, Linux:
+//! `~/.local/share/tuneforge/logs`). When the file passes [`MAX_LOG_BYTES`] it
+//! is renamed to `tuneforge.log.1` (replacing the older one) and a new one
 //! starts, so the logs never take more than about twice that.
 //!
 //! Debug builds keep writing to the console instead (main.rs only calls
@@ -22,7 +22,7 @@ pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The folder the logs are in, or `None` if there is no data folder.
 pub fn log_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("perry").join("logs"))
+    dirs::data_local_dir().map(|d| d.join(crate::config::APP_DIR_NAME).join("logs"))
 }
 
 /// `time` as `YYYY-MM-DD HH:MM:SS` in UTC.
@@ -202,9 +202,9 @@ mod tests {
 
     #[test]
     fn lines_are_stamped_and_the_file_rotates() {
-        let dir = std::env::temp_dir().join(format!("perry-log-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("perry.log");
+        let path = dir.join("tuneforge.log");
         let mut log = RotatingFile::open(path.clone(), 60).expect("open");
 
         log.write_line(at(0), "[tools] first\r\n").expect("write");
@@ -220,7 +220,7 @@ mod tests {
             fs::read_to_string(&path).expect("log"),
             "1970-01-01 00:00:02 [tools] third\n"
         );
-        let older = fs::read_to_string(dir.join("perry.log.1")).expect("older");
+        let older = fs::read_to_string(dir.join("tuneforge.log.1")).expect("older");
         assert!(older.ends_with("[tools] second\n"));
 
         // Reopening appends and remembers the size.

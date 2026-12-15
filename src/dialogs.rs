@@ -6,8 +6,8 @@
 //! the user answers; closing a dialog gives the safe answer.
 
 use crate::webview::PageFailure;
-use perry::updates::Release;
 use std::net::IpAddr;
+use tuneforge::updates::Release;
 
 /// The answer to "a new version is available".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +143,7 @@ mod native {
 pub fn confirm_client(id: &str, origin: IpAddr) -> bool {
     const ALLOW: &str = "Allow";
     let text = format!(
-        "A program at {origin} wants to control perry through its API.\n\n\
+        "A program at {origin} wants to control TuneForge through its API.\n\n\
          Client name: {id}\n\n\
          If you allow it, it can play, pause, skip, change the queue and see what is \
          playing, until you remove \"{id}\" from authorizedClients in config.json."
@@ -168,7 +168,7 @@ pub fn update_available(release: &Release, can_install: bool) -> UpdateChoice {
     let (text, buttons) = if can_install {
         (
             format!(
-                "perry {} is available (you have {version}).\n\nInstall it now? perry closes, \
+                "TuneForge {} is available (you have {version}).\n\nInstall it now? TuneForge closes, \
                  updates and starts again.",
                 release.version
             ),
@@ -177,7 +177,7 @@ pub fn update_available(release: &Release, can_install: bool) -> UpdateChoice {
     } else {
         (
             format!(
-                "perry {} is available (you have {version}).\n\nIt can be downloaded at {}",
+                "TuneForge {} is available (you have {version}).\n\nIt can be downloaded at {}",
                 release.version, release.page_url
             ),
             ["OK", "Download", "Disable updates"],
@@ -243,7 +243,7 @@ pub fn confirm_playlist_download(title: &str, quality: &str) -> bool {
 /// A menu change needs a restart: restart now? (the original's
 /// "restartNeeded" prompt). Closing the dialog means "later".
 pub fn restart_now() -> bool {
-    let text = "This change takes effect after a restart.\n\nRestart perry now?";
+    let text = "This change takes effect after a restart.\n\nRestart TuneForge now?";
     native::ask(
         Level::Info,
         "Restart needed",
@@ -257,11 +257,11 @@ pub fn restart_now() -> bool {
 /// WebView2's profile is still held by leftover processes: close them and
 /// try again? `false` quits.
 pub fn profile_in_use() -> bool {
-    let text = "perry's browser data is still in use, probably by leftovers of an earlier \
-                perry that was closed by force.\n\nClose those leftover processes and try again?";
+    let text = "TuneForge's browser data is still in use, probably by leftovers of an earlier \
+                TuneForge that was closed by force.\n\nClose those leftover processes and try again?";
     native::ask(
         Level::Warning,
-        "perry is already starting",
+        "TuneForge is already starting",
         text,
         &["Close them and retry", "Quit"],
     )
@@ -269,7 +269,7 @@ pub fn profile_in_use() -> bool {
         == Some("Close them and retry")
 }
 
-/// perry cannot start: say why (release builds have no console).
+/// TuneForge cannot start: say why (release builds have no console).
 pub fn startup_failed(reason: &str) {
-    native::ask(Level::Error, "perry could not start", reason, &["OK"]);
+    native::ask(Level::Error, "TuneForge could not start", reason, &["OK"]);
 }

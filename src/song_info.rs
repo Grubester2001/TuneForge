@@ -237,7 +237,7 @@ static SUFFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 /// # Examples
 ///
 /// ```
-/// use perry::song_info::clean_title;
+/// use tuneforge::song_info::clean_title;
 /// assert_eq!(clean_title("Daft Punk - Topic"), "Daft Punk");
 /// assert_eq!(clean_title("Get Lucky (Official Video)"), "Get Lucky");
 /// ```

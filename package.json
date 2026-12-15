@@ -1,7 +1,7 @@
 {
-  "name": "perry-page-script-tests",
+  "name": "tuneforge-page-script-tests",
   "private": true,
-  "description": "Tests for the scripts perry injects into music.youtube.com (src/*.js). Not shipped.",
+  "description": "Tests for the scripts TuneForge injects into music.youtube.com (src/*.js). Not shipped.",
   "type": "module",
   "scripts": {
     "test": "node --test \"tests/js/*.test.mjs\""

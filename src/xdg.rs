@@ -2,12 +2,12 @@
 //!
 //! NEW IN THIS PORT (Linux). [`install`] writes, for the current user only:
 //!
-//! * `~/.local/share/icons/hicolor/256x256/apps/perry.png`: the app icon;
-//! * `~/.local/share/applications/perry.desktop`: the launcher entry, which
-//!   puts perry in the app menu with its icon and, with
+//! * `~/.local/share/icons/hicolor/256x256/apps/tuneforge.png`: the app icon;
+//! * `~/.local/share/applications/tuneforge.desktop`: the launcher entry, which
+//!   puts TuneForge in the app menu with its icon and, with
 //!   `options.registerProtocol`, declares that it opens `youtubemusic://`;
-//! * `~/.config/mimeapps.list`: makes perry the default for those links, or
-//!   removes that again (only if perry is the one registered).
+//! * `~/.config/mimeapps.list`: makes TuneForge the default for those links, or
+//!   removes that again (only if TuneForge is the one registered).
 //!
 //! Windows does the same through the registry (see `system`), so this module
 //! is only called on Linux. Everything here takes its folders as arguments,
@@ -19,7 +19,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The launcher entry's file name (also how other files refer to it).
-pub const DESKTOP_FILE_NAME: &str = "perry.desktop";
+pub const DESKTOP_FILE_NAME: &str = "tuneforge.desktop";
 
 /// The MIME type desktops use for `youtubemusic://` links.
 pub const LINK_MIME_TYPE: &str = "x-scheme-handler/youtubemusic";
@@ -64,7 +64,7 @@ pub fn exec_arg(path: &Path) -> String {
     quoted
 }
 
-/// The text of perry.desktop. `%u` passes a clicked link to perry, which
+/// The text of tuneforge.desktop. `%u` passes a clicked link to TuneForge, which
 /// hands it to the running copy (see `instance`).
 pub fn desktop_entry(exe: &Path, handle_links: bool) -> String {
     let mime = if handle_links {
@@ -75,11 +75,11 @@ pub fn desktop_entry(exe: &Path, handle_links: bool) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=perry\n\
+         Name=TuneForge\n\
          GenericName=Music player\n\
          Comment=YouTube Music desktop app\n\
          Exec={} %u\n\
-         Icon=perry\n\
+         Icon=tuneforge\n\
          Terminal=false\n\
          Categories=AudioVideo;Audio;Player;\n\
          {mime}",
@@ -155,7 +155,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::write(path, bytes)
 }
 
-/// Install the icon and the launcher entry for `exe`, and make perry the
+/// Install the icon and the launcher entry for `exe`, and make TuneForge the
 /// default for `youtubemusic://` links or stop being it.
 ///
 /// # Arguments
@@ -173,7 +173,9 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
 ///
 /// Returns the I/O error if a file cannot be read or written.
 pub fn install(dirs: &XdgDirs, exe: &Path, handle_links: bool) -> io::Result<Change> {
-    let icon = dirs.data_home.join("icons/hicolor/256x256/apps/perry.png");
+    let icon = dirs
+        .data_home
+        .join("icons/hicolor/256x256/apps/tuneforge.png");
     write_if_changed(&icon, ICON_PNG)?;
     let entry = dirs.data_home.join("applications").join(DESKTOP_FILE_NAME);
     write_if_changed(&entry, desktop_entry(exe, handle_links).as_bytes())?;
@@ -203,43 +205,43 @@ mod tests {
 
     #[test]
     fn exec_paths_are_quoted_and_escaped() {
-        assert_eq!(exec_arg(Path::new("/opt/perry")), r#""/opt/perry""#);
+        assert_eq!(exec_arg(Path::new("/opt/tuneforge")), r#""/opt/tuneforge""#);
         assert_eq!(
-            exec_arg(Path::new(r#"/home/a b/$x"`y`\perry"#)),
-            r#""/home/a b/\$x\"\`y\`\\perry""#
+            exec_arg(Path::new(r#"/home/a b/$x"`y`\tuneforge"#)),
+            r#""/home/a b/\$x\"\`y\`\\tuneforge""#
         );
     }
 
     #[test]
     fn the_entry_declares_links_only_when_asked() {
-        let with = desktop_entry(Path::new("/opt/perry"), true);
+        let with = desktop_entry(Path::new("/opt/tuneforge"), true);
         assert!(with.starts_with("[Desktop Entry]\n"));
-        assert!(with.contains("\nExec=\"/opt/perry\" %u\n"));
-        assert!(with.contains("\nIcon=perry\n"));
+        assert!(with.contains("\nExec=\"/opt/tuneforge\" %u\n"));
+        assert!(with.contains("\nIcon=tuneforge\n"));
         assert!(with.ends_with(&format!("MimeType={MIME};\n")));
-        assert!(!desktop_entry(Path::new("/opt/perry"), false).contains("MimeType"));
+        assert!(!desktop_entry(Path::new("/opt/tuneforge"), false).contains("MimeType"));
     }
 
     #[test]
     fn default_is_added_replaced_and_removed() {
         // No file yet: the section is created.
-        let added = set_default_handler("", MIME, Some("perry.desktop"));
+        let added = set_default_handler("", MIME, Some("tuneforge.desktop"));
         assert_eq!(
             added,
-            format!("[Default Applications]\n{MIME}=perry.desktop\n")
+            format!("[Default Applications]\n{MIME}=tuneforge.desktop\n")
         );
-        assert_eq!(default_handler(&added, MIME), Some("perry.desktop"));
+        assert_eq!(default_handler(&added, MIME), Some("tuneforge.desktop"));
 
         // Replaced in place; other sections and keys are kept.
         let existing = format!(
             "[Default Applications]\ntext/html=firefox.desktop\n{MIME}=other.desktop\n\n\
              [Added Associations]\n{MIME}=other.desktop;\n"
         );
-        let replaced = set_default_handler(&existing, MIME, Some("perry.desktop"));
+        let replaced = set_default_handler(&existing, MIME, Some("tuneforge.desktop"));
         assert_eq!(
             replaced,
             format!(
-                "[Default Applications]\ntext/html=firefox.desktop\n{MIME}=perry.desktop\n\n\
+                "[Default Applications]\ntext/html=firefox.desktop\n{MIME}=tuneforge.desktop\n\n\
                  [Added Associations]\n{MIME}=other.desktop;\n"
             )
         );
@@ -255,9 +257,9 @@ mod tests {
     fn a_defaults_section_before_another_gets_the_line() {
         let text = "[Default Applications]\ntext/html=firefox.desktop\n[Other]\nx=y\n";
         assert_eq!(
-            set_default_handler(text, MIME, Some("perry.desktop")),
+            set_default_handler(text, MIME, Some("tuneforge.desktop")),
             format!(
-                "[Default Applications]\ntext/html=firefox.desktop\n{MIME}=perry.desktop\n\
+                "[Default Applications]\ntext/html=firefox.desktop\n{MIME}=tuneforge.desktop\n\
                  [Other]\nx=y\n"
             )
         );
@@ -265,7 +267,8 @@ mod tests {
 
     /// A fresh, empty pair of XDG folders.
     fn temp_dirs(name: &str) -> XdgDirs {
-        let base = std::env::temp_dir().join(format!("perry-xdg-{name}-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("tuneforge-xdg-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         XdgDirs {
             data_home: base.join("share"),
@@ -276,21 +279,23 @@ mod tests {
     #[test]
     fn install_writes_everything_and_leaves_other_apps_alone() {
         let dirs = temp_dirs("install");
-        let exe = Path::new("/opt/perry/perry");
+        let exe = Path::new("/opt/tuneforge/tuneforge");
 
         assert_eq!(install(&dirs, exe, true).expect("install"), Change::Enabled);
         assert_eq!(install(&dirs, exe, true).expect("again"), Change::Unchanged);
-        let icon = dirs.data_home.join("icons/hicolor/256x256/apps/perry.png");
+        let icon = dirs
+            .data_home
+            .join("icons/hicolor/256x256/apps/tuneforge.png");
         assert_eq!(fs::read(icon).expect("icon"), ICON_PNG);
-        let entry =
-            fs::read_to_string(dirs.data_home.join("applications/perry.desktop")).expect("entry");
+        let entry = fs::read_to_string(dirs.data_home.join("applications/tuneforge.desktop"))
+            .expect("entry");
         assert!(entry.contains("MimeType="));
 
         assert_eq!(install(&dirs, exe, false).expect("off"), Change::Disabled);
         let mimeapps = fs::read_to_string(dirs.config_home.join("mimeapps.list")).expect("list");
         assert_eq!(default_handler(&mimeapps, MIME), None);
 
-        // Another app's default is not removed when perry's is off.
+        // Another app's default is not removed when TuneForge's is off.
         let other = set_default_handler("", MIME, Some("other.desktop"));
         fs::write(dirs.config_home.join("mimeapps.list"), &other).expect("write");
         assert_eq!(install(&dirs, exe, false).expect("off"), Change::Unchanged);

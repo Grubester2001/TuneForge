@@ -78,7 +78,7 @@ pub fn segments_url(api_url: &str, categories: &[String], video_id: &str) -> Str
 /// # Examples
 ///
 /// ```
-/// let merged = perry::sponsorblock::merge_segments(vec![[30.0, 40.0], [0.0, 10.0], [5.0, 12.0]]);
+/// let merged = tuneforge::sponsorblock::merge_segments(vec![[30.0, 40.0], [0.0, 10.0], [5.0, 12.0]]);
 /// assert_eq!(merged, [[0.0, 12.0], [30.0, 40.0]]);
 /// ```
 pub fn merge_segments(mut segments: Vec<Segment>) -> Vec<Segment> {

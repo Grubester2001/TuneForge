@@ -2,8 +2,28 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-14
+
+perry is now **TuneForge**, with its own icon.
+
 ### Changed
 
+- Renamed the project from `perry` to TuneForge. The executable is now `tuneforge.exe`
+  (`tuneforge` on Linux), the GitHub repository `BrandonG2001/TuneForge` (old links redirect).
+- Settings, the WebView2 data, logs and the fetched yt-dlp and ffmpeg live in `tuneforge`
+  folders (`%APPDATA%\tuneforge`, `%LOCALAPPDATA%\tuneforge`; Linux `~/.config/tuneforge`,
+  `~/.local/share/tuneforge`). On the first start the `perry` folders, or else the older
+  `ai_youtube_music` ones, are moved there, so settings and the Google sign-in carry over.
+  The cover cache starts empty in its new folder.
+- New icons from the TuneForge artwork (`assets/TuneForge.png`): the rounded-square design for
+  the exe, window, settings window and Linux launcher; the round play-button design for the tray,
+  dimmed while paused.
+- The Windows installer keeps the old AppId, so it upgrades a perry install: it installs into
+  `%LOCALAPPDATA%\Programs\tuneforge`, removes `Programs\perry` with its shortcuts, and drops
+  perry's start-at-login entry. Each release also carries the installer under perry's old name,
+  so perry 1.1's *Install now* updates straight to TuneForge.
+- On Linux, the old `perry.desktop` launcher entry and autostart entry are not removed
+  automatically; delete them from `~/.local/share/applications` and `~/.config/autostart`.
 - CI and release workflows use the Node.js 24 versions of GitHub's actions (`checkout@v7`,
   `setup-node@v7`, `cache@v6`, `upload-artifact@v7`, `download-artifact@v8`); the Node.js 20
   ones are deprecated.

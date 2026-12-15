@@ -6,12 +6,12 @@
 //! the release page) or Disable Updates. `autoDownload` is off, so it never
 //! downloads or installs anything itself.
 //!
-//! NEW IN THIS PORT: a copy installed with perry's installer (in
-//! `%LOCALAPPDATA%\Programs\perry`, see [`installed_copy`]) is offered
+//! NEW IN THIS PORT: a copy installed with TuneForge's installer (in
+//! `%LOCALAPPDATA%\Programs\tuneforge`, see [`installed_copy`]) is offered
 //! "Install now" instead: [`download_installer`] fetches the release's
 //! Windows installer, checks it against the release's `SHA256SUMS.txt`, and
 //! main.rs runs it silently ([`INSTALLER_ARGS`]) and quits; the installer
-//! replaces perry and starts the new version. Portable copies and Linux keep
+//! replaces TuneForge and starts the new version. Portable copies and Linux keep
 //! "Download" (the release page).
 //!
 //! The releases checked are this project's own, from `repository` in
@@ -51,8 +51,8 @@ pub struct Installer {
 /// The release's checksum list (made by the release workflow).
 const SUMS_NAME: &str = "SHA256SUMS.txt";
 
-/// The installer runs without questions, closes the running perry, and
-/// starts the new one when done (see packaging/windows/perry.iss).
+/// The installer runs without questions, closes the running TuneForge, and
+/// starts the new one when done (see packaging/windows/tuneforge.iss).
 pub const INSTALLER_ARGS: [&str; 4] = [
     "/SILENT",
     "/SUPPRESSMSGBOXES",
@@ -63,14 +63,15 @@ pub const INSTALLER_ARGS: [&str; 4] = [
 /// The release workflow's installer name for `version` on this system.
 pub fn installer_name(version: &Version) -> Option<String> {
     cfg!(all(windows, target_arch = "x86_64"))
-        .then(|| format!("perry-{version}-setup-windows-x86_64.exe"))
+        .then(|| format!("tuneforge-{version}-setup-windows-x86_64.exe"))
 }
 
-/// Whether `exe` is the copy perry's installer installed (it installs per
-/// user into `%LOCALAPPDATA%\Programs\perry`). Only such a copy may update
+/// Whether `exe` is the copy TuneForge's installer installed (it installs per
+/// user into `%LOCALAPPDATA%\Programs\tuneforge`). Only such a copy may update
 /// itself with the installer; a portable copy would get a second one.
 pub fn installed_copy(exe: &Path) -> bool {
-    let Some(expected) = dirs::data_local_dir().map(|d| d.join("Programs").join("perry")) else {
+    let Some(expected) = dirs::data_local_dir().map(|d| d.join("Programs").join("tuneforge"))
+    else {
         return false;
     };
     // Letter case is ignored: Windows paths are not case sensitive.
@@ -182,7 +183,7 @@ impl GitHubReleases {
     /// # Examples
     ///
     /// ```
-    /// use perry::updates::GitHubReleases;
+    /// use tuneforge::updates::GitHubReleases;
     /// assert!(GitHubReleases::from_repository("https://github.com/owner/repo.git").is_ok());
     /// assert!(GitHubReleases::from_repository("https://example.com/owner/repo").is_err());
     /// ```
@@ -304,8 +305,8 @@ mod tests {
     /// A release with an installer and checksum list attached.
     fn release_with_assets() -> String {
         r#"{"tag_name":"v2.0.0","html_url":"https://x/r/v2.0.0","assets":[
-            {"name":"perry-2.0.0-setup-windows-x86_64.exe","browser_download_url":"https://x/setup.exe"},
-            {"name":"perry-2.0.0-linux-x86_64.tar.gz","browser_download_url":"https://x/linux.tar.gz"},
+            {"name":"tuneforge-2.0.0-setup-windows-x86_64.exe","browser_download_url":"https://x/setup.exe"},
+            {"name":"tuneforge-2.0.0-linux-x86_64.tar.gz","browser_download_url":"https://x/linux.tar.gz"},
             {"name":"SHA256SUMS.txt","browser_download_url":"https://x/sums"}]}"#
             .to_owned()
     }
@@ -319,7 +320,7 @@ mod tests {
             assert_eq!(
                 release.installer,
                 Some(Installer {
-                    name: "perry-2.0.0-setup-windows-x86_64.exe".into(),
+                    name: "tuneforge-2.0.0-setup-windows-x86_64.exe".into(),
                     url: "https://x/setup.exe".into(),
                     sums_url: "https://x/sums".into(),
                 })
@@ -353,7 +354,7 @@ mod tests {
     fn the_installer_is_downloaded_only_if_it_matches_its_checksum() {
         use sha2::{Digest, Sha256};
         let installer = Installer {
-            name: "perry-setup.exe".into(),
+            name: "tuneforge-setup.exe".into(),
             url: "https://x/setup.exe".into(),
             sums_url: "https://x/sums".into(),
         };
@@ -361,12 +362,12 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect();
-        let dir = std::env::temp_dir().join(format!("perry-update-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-update-{}", std::process::id()));
         let server = |body: &[u8]| {
             FakeServer(vec![
                 (
                     "https://x/sums",
-                    format!("{hash}  perry-setup.exe\n").into_bytes(),
+                    format!("{hash}  tuneforge-setup.exe\n").into_bytes(),
                 ),
                 ("https://x/setup.exe", body.to_vec()),
             ])
@@ -386,8 +387,12 @@ mod tests {
         let programs = dirs::data_local_dir()
             .expect("data folder")
             .join("Programs");
-        assert!(installed_copy(&programs.join("perry").join("perry.exe")));
-        assert!(!installed_copy(Path::new("/downloads/perry/perry.exe")));
+        assert!(installed_copy(
+            &programs.join("tuneforge").join("tuneforge.exe")
+        ));
+        assert!(!installed_copy(Path::new(
+            "/downloads/tuneforge/tuneforge.exe"
+        )));
     }
 
     #[test]
@@ -422,21 +427,21 @@ mod tests {
     #[test]
     fn repository_urls() {
         let api = |url: &str| GitHubReleases::from_repository(url).map(|g| g.api_url);
-        let expected = "https://api.github.com/repos/BrandonG2001/perry-desktop/releases/latest";
+        let expected = "https://api.github.com/repos/BrandonG2001/TuneForge/releases/latest";
         assert_eq!(
-            api("https://github.com/BrandonG2001/perry-desktop")
+            api("https://github.com/BrandonG2001/TuneForge")
                 .ok()
                 .as_deref(),
             Some(expected)
         );
         assert_eq!(
-            api("https://github.com/BrandonG2001/perry-desktop/")
+            api("https://github.com/BrandonG2001/TuneForge/")
                 .ok()
                 .as_deref(),
             Some(expected)
         );
         assert_eq!(
-            api("https://github.com/BrandonG2001/perry-desktop.git")
+            api("https://github.com/BrandonG2001/TuneForge.git")
                 .ok()
                 .as_deref(),
             Some(expected)

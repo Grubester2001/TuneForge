@@ -1,10 +1,10 @@
 # Third-party notices
 
-perry is a port of [pear-desktop](https://github.com/pear-devs/pear-desktop) (formerly
+TuneForge is a port of [pear-desktop](https://github.com/pear-devs/pear-desktop) (formerly
 th-ch/youtube-music). Its behaviour, settings, texts and page scripts were studied and ported
 from pear-desktop v3.12.0, which is distributed under the MIT License below.
 
-Libraries perry is built with keep their own licenses; `cargo tree` lists them.
+Libraries TuneForge is built with keep their own licenses; `cargo tree` lists them.
 
 ## pear-desktop
 

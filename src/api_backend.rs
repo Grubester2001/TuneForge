@@ -7,12 +7,12 @@
 //! thread of its own.
 
 use crate::UserEvent;
-use perry::api_server::{PageRequest, PlayerBackend};
-use perry::player::PlayerCommand;
 use serde_json::Value;
 use std::net::IpAddr;
 use tao::event_loop::EventLoopProxy;
 use tokio::sync::oneshot;
+use tuneforge::api_server::{PageRequest, PlayerBackend};
+use tuneforge::player::PlayerCommand;
 
 /// Forwards API calls to the event loop.
 pub struct EventLoopBackend {

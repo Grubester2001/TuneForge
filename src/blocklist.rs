@@ -191,8 +191,8 @@ impl ContentRules {
     /// cached) get another, so they do not replace those.
     pub fn identifier(&self) -> &'static str {
         match self {
-            Self::Built { cached: true, .. } | Self::Cached(_) => "perry-blocklist",
-            Self::Built { cached: false, .. } => "perry-blocklist-uncached",
+            Self::Built { cached: true, .. } | Self::Cached(_) => "tuneforge-blocklist",
+            Self::Built { cached: false, .. } => "tuneforge-blocklist-uncached",
         }
     }
 }
@@ -395,7 +395,7 @@ fn write_cache(file: &Path, bytes: &[u8]) {
 /// # Examples
 ///
 /// ```
-/// let json = perry::blocklist::content_rules(&["||ads.example^"]);
+/// let json = tuneforge::blocklist::content_rules(&["||ads.example^"]);
 /// assert!(json.contains("ads"));
 /// ```
 pub fn content_rules<S: AsRef<str>>(lists: &[S]) -> String {
@@ -587,7 +587,7 @@ music.youtube.com##.ytmusic-mealbar-promo-renderer
 
     #[test]
     fn fresh_cache_skips_the_network() {
-        let dir = std::env::temp_dir().join(format!("perry-blocklist-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-blocklist-{}", std::process::id()));
         let cache = dir.join("tb-engine.bin");
         let _ = std::fs::remove_dir_all(&dir);
 
@@ -624,7 +624,7 @@ music.youtube.com##.ytmusic-mealbar-promo-renderer
 
     #[test]
     fn content_rules_are_cached_with_the_engine() {
-        let dir = std::env::temp_dir().join(format!("perry-rules-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-rules-{}", std::process::id()));
         let cache = dir.join("tb-engine.bin");
         let _ = std::fs::remove_dir_all(&dir);
         let opts = LoadOptions {
@@ -658,7 +658,7 @@ music.youtube.com##.ytmusic-mealbar-promo-renderer
         ));
         assert_ne!(uncached.identifier(), rules.identifier());
 
-        // An engine cache without rules (e.g. from an older perry) is rebuilt.
+        // An engine cache without rules (e.g. from an older TuneForge) is rebuilt.
         std::fs::remove_file(&file).expect("remove");
         assert!(load(&FakeWeb::new(&[]), &opts).is_err());
         let _ = std::fs::remove_dir_all(&dir);

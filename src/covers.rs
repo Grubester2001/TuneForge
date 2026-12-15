@@ -3,8 +3,8 @@
 //! NEW IN THIS PORT, in place of the original's `image` field: pear-desktop
 //! downloads each song's cover into an Electron `NativeImage` for the tray
 //! and notifications. Here [`CoverCache::get`] downloads it once into the
-//! user's cache folder (`%LOCALAPPDATA%\perry\covers` on Windows,
-//! `~/.cache/perry/covers` on Linux), so a song played again needs no
+//! user's cache folder (`%LOCALAPPDATA%\tuneforge\covers` on Windows,
+//! `~/.cache/tuneforge/covers` on Linux), so a song played again needs no
 //! network. The tray menu shows it next to the song's name
 //! ([`Cover::menu_icon`]), and the API serves the bytes at
 //! `GET /api/v1/song/cover`.
@@ -135,7 +135,7 @@ impl CoverCache {
 
     /// The user's cache folder for covers, or `None` if the OS has none.
     pub fn default_dir() -> Option<PathBuf> {
-        dirs::cache_dir().map(|d| d.join("perry").join("covers"))
+        dirs::cache_dir().map(|d| d.join(crate::config::APP_DIR_NAME).join("covers"))
     }
 
     /// The cover of `video_id`: from the cache folder if it is there,
@@ -290,7 +290,8 @@ mod tests {
 
     /// A fresh, empty folder for one test.
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("perry-covers-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("tuneforge-covers-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }

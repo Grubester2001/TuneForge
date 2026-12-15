@@ -179,7 +179,7 @@ pub enum MenuAction {
     RemoveCss(usize),
     /// Advanced: open config.json in an editor.
     EditConfig,
-    /// Options: open the settings window (`perry --settings`).
+    /// Options: open the settings window (`tuneforge --settings`).
     OpenSettings,
     /// Download: the current song, in this quality (see `downloader`).
     Download(Quality),

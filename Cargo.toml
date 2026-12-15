@@ -1,12 +1,12 @@
 [package]
-name = "perry"
-version = "1.1.0"
+name = "tuneforge"
+version = "1.2.0"
 edition = "2024"
-description = "A Rust re-implementation of the core of pear-desktop (\"YouTube Music\" Electron app v3.12.0)"
+description = "TuneForge: a native Rust desktop app for YouTube Music, ported from pear-desktop"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 # Where update checks look for new releases (see src/updates.rs).
-repository = "https://github.com/BrandonG2001/perry-desktop"
+repository = "https://github.com/BrandonG2001/TuneForge"
 
 [dependencies]
 # Window + event loop (replaces Electron's BrowserWindow / app lifecycle).
@@ -51,7 +51,7 @@ getrandom = "0.4.3"
 auto-launch = "0.6.0"
 # Open the release page in the default browser ("Download" in the update dialog).
 open = "5.4.5"
-# The settings window (`perry --settings`): egui, drawn with OpenGL (glow).
+# The settings window (`tuneforge --settings`): egui, drawn with OpenGL (glow).
 # No persistence or web features; Wayland and X11 for Linux. `system_fonts` draws
 # characters egui's own font lacks (the lyrics placeholder "♪") with a system font.
 eframe = { version = "0.37.0", default-features = false, features = [
@@ -84,7 +84,7 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 # Linux dialogs (message boxes, the CSS file picker). Same version as the one
 # tao and wry already use for the window, so nothing extra is built.
 gtk = "0.18.2"
-# Unpacking perry's own ffmpeg (src/tools.rs): tar.xz, decompressed while read.
+# Unpacking TuneForge's own ffmpeg (src/tools.rs): tar.xz, decompressed while read.
 tar = "0.4.46"
 liblzma = "0.4.9"
 # The log file (src/logfile.rs): pointing stderr (fd 2) at a pipe.
@@ -100,7 +100,7 @@ soup3 = "0.5.0"
 # `common-controls-v6` allows button labels like "Relaunch"; it needs the
 # application manifest that build.rs embeds.
 rfd = { version = "0.18.0", default-features = false, features = ["common-controls-v6"] }
-# Unpacking perry's own ffmpeg (src/tools.rs): only the zip decoder for deflate.
+# Unpacking TuneForge's own ffmpeg (src/tools.rs): only the zip decoder for deflate.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 # The log file (src/logfile.rs): pointing stderr at a pipe (SetStdHandle).
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Console"] }
@@ -134,11 +134,11 @@ egui_kittest = "0.37.0"
 # The testable, documented logic lives in a library (src/lib.rs); the
 # event loop and web view wiring live in the binary (src/main.rs).
 [lib]
-name = "perry"
+name = "tuneforge"
 path = "src/lib.rs"
 
 [[bin]]
-name = "perry"
+name = "tuneforge"
 path = "src/main.rs"
 
 [[bench]]

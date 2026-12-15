@@ -1,6 +1,6 @@
-# perry
+# TuneForge
 
-*Perry* is cider made from pears: this is a Rust port of pear-desktop.
+*TuneForge* is a native Rust desktop app for YouTube Music: a port of pear-desktop.
 
 A Rust re-implementation of the **core** of the "YouTube Music" desktop app,
 reverse-engineered from `YouTube-Music.exe`.
@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 256 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 257 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -31,20 +31,20 @@ event loop and the web view. Before committing, all of these must pass:
 
 | System | Needs | Build |
 |---|---|---|
-| Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\perry.exe` (about 18 MB) |
+| Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\tuneforge.exe` (about 18 MB) |
 | Linux x86-64 | WebKitGTK 4.1, GTK 3, AppIndicator (Ubuntu: `libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1`) | `./scripts/linux-deps.sh` once (the `-dev` packages), then `cargo build --release` |
 | Linux ARM64 | the same, ARM builds | the same, on the ARM machine |
 
 The program is a single file; copy it anywhere you like. On Linux, a release
-build installs its launcher entry and icon (`~/.local/share/applications/perry.desktop`)
-on start, so perry shows up in the app menu.
+build installs its launcher entry and icon (`~/.local/share/applications/tuneforge.desktop`)
+on start, so TuneForge shows up in the app menu.
 
 **On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
 media controls, API, lyrics and the other page plugins work as on Windows.
 Windows-only so far: the stale-profile recovery (it uses WebView2 events). The
 offline page, the crash dialog and the remembered page zoom work on Linux too,
 through WebKitGTK's signals, and the ad blocker's *With blocklists* mode through
-WebKit content filters. Media keys reach perry through MPRIS (with
+WebKit content filters. Media keys reach TuneForge through MPRIS (with
 `systemMediaControls` on) instead of a global key grab, and the tray icon only
 has its menu, because Linux tray icons report no clicks.
 
@@ -67,13 +67,15 @@ git tag v1.1.0 && git push origin v1.1.0
 The tag must match `version` in Cargo.toml, and CHANGELOG.md needs a
 `## [1.1.0]` section, which becomes the release text. The release gets a
 Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs, and
-`SHA256SUMS.txt`. The installer ([packaging/windows/perry.iss](packaging/windows/perry.iss),
+`SHA256SUMS.txt`. The installer ([packaging/windows/tuneforge.iss](packaging/windows/tuneforge.iss),
 Inno Setup) installs for the current user only, without an administrator
 prompt, adds a Start menu entry and an uninstaller, and on uninstall removes the
-start-at-login and `youtubemusic://` entries if they point at that perry.
+start-at-login and `youtubemusic://` entries if they point at that TuneForge.
 
-**Exe icon:** [build.rs](build.rs) embeds `assets/icon.ico` (the original app's
-artwork at 16 to 256 px) plus version info into the `.exe`, so Explorer, the
+**Icons:** all come from the TuneForge artwork in `assets/TuneForge.png`: the
+rounded square is the app icon (`icon.ico`, `icon.png`), the round play button the
+tray icon (`tray.png`, dimmed in `tray-paused.png`). [build.rs](build.rs) embeds
+`assets/icon.ico` (16 to 256 px) plus version info into the `.exe`, so Explorer, the
 taskbar and shortcuts show it. To use a different icon, replace
 `assets/icon.ico` and rebuild. Include several sizes, or small views will look
 blurry. Windows caches icons, so an old icon may linger in Explorer until you
@@ -189,13 +191,13 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/dialogs.rs](src/dialogs.rs) | `dialog.showMessageBox` | approval, update and crash dialogs |
 | [src/http.rs](src/http.rs) | | the HTTP client shared by lyrics and updates |
 | [src/menu.rs](src/menu.rs) + [src/settings.rs](src/settings.rs) | `menu.ts` | the menu bar, and what each item changes |
-| [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`perry --settings`) |
+| [src/settings_window.rs](src/settings_window.rs) | (new) | the settings window (`tuneforge --settings`) |
 | [src/themes.rs](src/themes.rs) | `options.themes` | colour schemes and custom CSS |
 | [src/download_queue.rs](src/download_queue.rs) | (new) | the running download and the waiting ones |
 | [src/downloader.rs](src/downloader.rs) + [src/toast.js](src/toast.js) | downloader plugin | downloads with yt-dlp, and the notice in the page |
 | [src/logfile.rs](src/logfile.rs) | (new) | the log file of release builds |
 | [src/pickers.rs](src/pickers.rs) | `dialog.showOpenDialog` | the file and folder dialogs |
-| [src/tools.rs](src/tools.rs) | (new) | perry's own yt-dlp and ffmpeg: fetched, checked, kept up to date |
+| [src/tools.rs](src/tools.rs) | (new) | TuneForge's own yt-dlp and ffmpeg: fetched, checked, kept up to date |
 | [src/xdg.rs](src/xdg.rs) | (new) | Linux launcher entry, icon and link handler |
 
 A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.rs` → `player.rs` →
@@ -205,8 +207,8 @@ A good reading order is `main.rs` → `bridge.js` → `bridge.rs` → `session.r
 
 ## 3. Configuration
 
-File: `%APPDATA%\perry\config.json`, created on first exit.
-You can edit it while perry runs: saved changes are picked up within a second or
+File: `%APPDATA%\tuneforge\config.json`, created on first exit.
+You can edit it while TuneForge runs: saved changes are picked up within a second or
 two. Themes, custom CSS, always on top, the window title, start at login and the
 `youtubemusic://` handler apply at once. Anything else (plugins, proxy, tray, ...)
 asks whether to restart. A file that is not valid JSON yet is ignored until it is.
@@ -247,8 +249,9 @@ It uses the same key names as the original. Example:
 }
 ```
 
-Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\perry\webview`.
-Folders from before the rename (`ai_youtube_music`) are moved to `perry` automatically on the first start, unless a `perry` folder already exists.
+Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\tuneforge\webview`.
+Folders of the project's earlier names (`perry`, before that `ai_youtube_music`) are moved to
+`tuneforge` automatically on the first start, unless a `tuneforge` folder already exists.
 The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
 
 ### Menu bar and themes
@@ -265,7 +268,7 @@ rules in [src/settings.rs](src/settings.rs)):
 * **View:** reload, zoom, full screen. **Navigation:** back, forward, copy the
   current URL, restart, quit. **About.**
 
-Most plugin and advanced changes need a restart: perry asks *Restart now /
+Most plugin and advanced changes need a restart: TuneForge asks *Restart now /
 Later*, or restarts by itself with *Restart on config changes*. Themes, always
 on top, start at login and the link handler apply at once.
 
@@ -289,12 +292,12 @@ CSS is applied after the scheme, so it can override it.
 General, Appearance, Tray, Plugins, Downloads and Advanced, plus what the menu
 cannot hold: a fixed window title, the custom CSS files, the proxy, and the
 download folder and yt-dlp program. It is a separate process
-(`perry --settings`, built with egui) that only edits config.json, so perry
+(`tuneforge --settings`, built with egui) that only edits config.json, so TuneForge
 applies each change the same way as a hand edit. Changes that need a restart do
-not ask every time: the window shows *Restart perry now* once instead. Opening
+not ask every time: the window shows *Restart TuneForge now* once instead. Opening
 it again brings the open one to the front.
 
-It uses the same colour theme as perry (dark by default, light, dark blue or
+It uses the same colour theme as TuneForge (dark by default, light, dark blue or
 gray), and Ctrl+scroll or Ctrl+= / Ctrl+- / Ctrl+0 zoom it. Text fields are
 saved when you press Enter or leave them.
 
@@ -306,18 +309,18 @@ switch (greyed out while the plugin is off):
 | API server | address, port, whether programs on other devices must be approved, and the approved programs (each with *Revoke*) |
 | SponsorBlock | which parts to skip (sponsor, self promotion, intro, ...); categories it does not list are kept |
 | Synced lyrics | the looser search, time codes, the text shown during instrumental parts, the line effect |
-| Scrobbler | Last.fm on/off and *Sign out of Last.fm* (perry asks you to approve it again on the next start), ListenBrainz on/off and its user token (shown hidden), and the scrobbling rules |
+| Scrobbler | Last.fm on/off and *Sign out of Last.fm* (TuneForge asks you to approve it again on the next start), ListenBrainz on/off and its user token (shown hidden), and the scrobbling rules |
 
 The rest (Discord, the equalizer's filters, ...) is edited in config.json
 (*Advanced > Edit config.json*).
 
 ### Log files
 
-Release builds have no console, so perry writes its messages (download
-progress, errors, panics, ...) to a log instead: `perry.log` in
-`%LOCALAPPDATA%\perry\logs` (Linux: `~/.local/share/perry/logs`), one line each
+Release builds have no console, so TuneForge writes its messages (download
+progress, errors, panics, ...) to a log instead: `tuneforge.log` in
+`%LOCALAPPDATA%\tuneforge\logs` (Linux: `~/.local/share/tuneforge/logs`), one line each
 with a UTC timestamp. The settings window writes `settings.log` there. A log
-that passes 2 MB is renamed `perry.log.1` (replacing the older one) and a new
+that passes 2 MB is renamed `tuneforge.log.1` (replacing the older one) and a new
 one starts. *About > Open log folder* opens the folder. Debug builds
 (`cargo run`) still write to the console.
 
@@ -325,16 +328,16 @@ one starts. *About > Open log folder* opens the folder. Debug builds
 
 | Setting (`options.`) | Default | Meaning |
 |---|---|---|
-| `startAtLogin` | `false` | start perry when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
-| `registerProtocol` | `false` | make perry the handler for `youtubemusic://` links (see below) |
-| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates** (Download opens the release page). A copy installed with the installer is offered **Install now / Later / Disable updates** instead: perry downloads the release's installer, checks it against the release's `SHA256SUMS.txt`, runs it silently, and quits; the installer starts the new perry. Nothing happens without that click |
+| `startAtLogin` | `false` | start TuneForge when you sign in (Windows: the `Run` registry key; Linux: `~/.config/autostart`) |
+| `registerProtocol` | `false` | make TuneForge the handler for `youtubemusic://` links (see below) |
+| `autoUpdates` | `true` | 2 s after start, check this project's GitHub releases and offer **OK / Download / Disable updates** (Download opens the release page). A copy installed with the installer is offered **Install now / Later / Disable updates** instead: TuneForge downloads the release's installer, checks it against the release's `SHA256SUMS.txt`, runs it silently, and quits; the installer starts the new TuneForge. Nothing happens without that click |
 | `systemMediaControls` | `true` | show the song, cover and play state in the OS media controls (Windows volume flyout and lock screen, Linux MPRIS), with working play/pause, next, previous and seeking. Chromium's own entry is switched off so the song is not listed twice |
 
 The first two are applied on every start of a **release** build, so they keep
 working if you move the exe. Debug builds (`cargo run`) leave them alone. The
 update check is skipped in debug builds too.
 
-If YouTube Music **cannot be loaded** (no internet, DNS failure), perry shows
+If YouTube Music **cannot be loaded** (no internet, DNS failure), TuneForge shows
 a "Cannot load YouTube Music" page. **Retry** reloads the page that failed. The
 page also retries by itself when Windows reports that the connection is back.
 
@@ -381,7 +384,7 @@ Two providers, tried in this order:
 2. **YouTube Music's own lyrics** ([src/youtube_lyrics.rs](src/youtube_lyrics.rs)),
    when LRCLib has nothing, or only plain text while YouTube Music has synced
    lyrics. The original's "YTMusic" provider sent these requests through a
-   third-party proxy server; perry sends them straight to `music.youtube.com`,
+   third-party proxy server; TuneForge sends them straight to `music.youtube.com`,
    without your cookies, so no one else sees what you look up.
 
 MusixMatch (it relies on an unofficial app token) and Genius (it scrapes
@@ -414,7 +417,7 @@ Change the volume in exact steps:
 * **mouse wheel** over the video / album art or the player bar at the bottom;
 * **Arrow Up / Arrow Down** while the window has focus (not while typing or
   searching);
-* optional **system-wide shortcuts**, which work even while perry is hidden.
+* optional **system-wide shortcuts**, which work even while TuneForge is hidden.
 
 A large "NN%" appears for 2 seconds. The volume you set is **remembered** and
 restored on the next start.
@@ -434,7 +437,7 @@ restored on the next start.
 | `steps` | percent per notch or key press (default 1, range 1–100) |
 | `arrowsShortcut` | Arrow Up / Down (default on) |
 | `globalShortcuts` | Electron-style accelerators: modifiers `CommandOrControl`, `Ctrl`, `Alt`, `Shift`, `Super`, joined with `+` to a key such as `Up`, `F9`, `K`, `Plus`. Empty = none. A key another app already owns is skipped with a log message |
-| `savedVolume` | written by perry |
+| `savedVolume` | written by TuneForge |
 
 It must be **inside `"plugins"`**. A `precise-volume` block at the top level of
 the file is ignored.
@@ -467,7 +470,7 @@ uBlock Origin-style filter lists as the original. It uses Brave's `adblock`
 engine instead of Ghostery's. On Windows it answers WebView2's request events.
 On Linux the lists are converted to WebKit content-blocker rules (about 71,000
 from the default lists), which WebKitGTK compiles once into
-`~/.local/share/perry/content-filters` and applies itself; later starts reuse
+`~/.local/share/tuneforge/content-filters` and applies itself; later starts reuse
 the compiled filter.
 
 ```json
@@ -477,7 +480,7 @@ the compiled filter.
 
 | Setting | Meaning |
 |---|---|
-| `cache` | keep the built engine in `%LOCALAPPDATA%\perry\tb-engine.bin` (Linux: `~/.local/share/perry/`, with the WebKit rules as `tb-rules.json`); later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
+| `cache` | keep the built engine in `%LOCALAPPDATA%\tuneforge\tb-engine.bin` (Linux: `~/.local/share/tuneforge/`, with the WebKit rules as `tb-rules.json`); later starts load it in milliseconds instead of downloading the lists (about 2 s). It is rebuilt when older than 7 days |
 | `additionalBlockLists` | extra list URLs. As in the original, the cache is not used when there are any |
 | `disableDefaultLists` | use only `additionalBlockLists` |
 
@@ -508,7 +511,7 @@ sends the video id to the server, as the original does.
 
 Shows "Listening to ..." with the song, artist, album art, a progress bar and a
 "Play on YouTube Music" button on your Discord profile. Off by default, as in
-the original. Discord must be running on the same PC. perry connects to it by
+the original. Discord must be running on the same PC. TuneForge connects to it by
 itself, and reconnects if Discord is started later.
 
 ```json
@@ -544,15 +547,15 @@ and the current song shows as "now playing". Off by default.
 ```
 
 **Last.fm** needs an API account of your own, because the API key is not built
-into perry:
+into TuneForge:
 
 1. Create one at <https://www.last.fm/api/account/create> (the callback URL can
    stay empty).
 2. Copy [.env.example](.env.example) to `.env` and fill in `LASTFM_API_KEY` and
-   `LASTFM_SECRET`. perry looks for `.env` next to `perry.exe`, then in
-   `%APPDATA%\perry\`, then in the current folder. `.env` is git-ignored.
-3. Start perry. Last.fm's approval page opens in your browser. Approve it, and
-   perry saves the resulting session key in config.json (`sessionKey`).
+   `LASTFM_SECRET`. TuneForge looks for `.env` next to `tuneforge.exe`, then in
+   `%APPDATA%\tuneforge\`, then in the current folder. `.env` is git-ignored.
+3. Start TuneForge. Last.fm's approval page opens in your browser. Approve it, and
+   TuneForge saves the resulting session key in config.json (`sessionKey`).
    Delete that key to sign in again.
 
 **ListenBrainz** needs your user token from <https://listenbrainz.org/settings/>,
@@ -561,7 +564,7 @@ either as `LISTENBRAINZ_TOKEN` in `.env` (preferred) or as `token` in config.jso
 
 Differences: no built-in API key; approval in your normal browser instead of a
 pop-up window; scrobbles carry the time the song *started* (the original sent
-"now"); ListenBrainz sees the client as perry.
+"now"); ListenBrainz sees the client as TuneForge.
 
 ### Equalizer and visualizer (`plugins.equalizer`, `plugins.visualizer`)
 
@@ -616,26 +619,26 @@ Both get the song's details written into the file: title, artist, album, genre
 and date (`--embed-metadata`; the video description is left out), and the cover
 as a JPEG (`--embed-thumbnail`), cropped square for audio like album art.
 
-perry runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background, with
+TuneForge runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) in the background, with
 [ffmpeg](https://ffmpeg.org) for the conversions, and shows the progress and
 the result in a small notice in the page. **There is nothing to install:**
-perry fetches both on the first download and keeps them up to date
+TuneForge fetches both on the first download and keeps them up to date
 ([src/tools.rs](src/tools.rs)):
 
-| Tool | From | Kept in (Linux: `~/.local/share/perry/...`) | Checked for updates |
+| Tool | From | Kept in (Linux: `~/.local/share/tuneforge/...`) | Checked for updates |
 |---|---|---|---|
-| yt-dlp | yt-dlp's latest GitHub release (`yt-dlp.exe`, `yt-dlp_linux`, ...) | `%LOCALAPPDATA%\perry\yt-dlp` | daily |
-| ffmpeg + ffprobe | yt-dlp's [FFmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds), which yt-dlp recommends (Windows: the 92 MB "shared" build; Linux: the static build) | `%LOCALAPPDATA%\perry\ffmpeg` | monthly |
+| yt-dlp | yt-dlp's latest GitHub release (`yt-dlp.exe`, `yt-dlp_linux`, ...) | `%LOCALAPPDATA%\tuneforge\yt-dlp` | daily |
+| ffmpeg + ffprobe | yt-dlp's [FFmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds), which yt-dlp recommends (Windows: the 92 MB "shared" build; Linux: the static build) | `%LOCALAPPDATA%\tuneforge\ffmpeg` | monthly |
 
 Each download is checked against the release's published SHA-256 checksums
 before it is kept, and an update is unpacked next to the old copy and swapped
 in only when complete. Without a network the existing copies are used. YouTube
 changes often and an old yt-dlp soon stops working, which is why the tools are
-fetched rather than built into perry. A yt-dlp program set in the settings is
-used instead of perry's copy; if perry's ffmpeg cannot be had, an installed one
+fetched rather than built into TuneForge. A yt-dlp program set in the settings is
+used instead of TuneForge's copy; if TuneForge's ffmpeg cannot be had, an installed one
 is used, and with none, files are saved as YouTube serves them (often `.webm`)
 and the result notice says so. The ffmpeg builds are GPL-licensed programs that
-perry runs; they are not part of perry. Files are named
+TuneForge runs; they are not part of TuneForge. Files are named
 `Title [video id].ext` (videos: `Title [video id] (video).ext`); only the song is
 downloaded, never the playlist it was played from. Downloads run one at a
 time: asking for another while one runs adds it to a queue (the same song and
@@ -646,9 +649,9 @@ in the tray tooltip.
 |---|---|---|
 | `enabled` | `false` | show the Download menu |
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
-| `ytDlpPath` | `""` | your own yt-dlp program; empty: perry's own copy (above) |
+| `ytDlpPath` | `""` | your own yt-dlp program; empty: TuneForge's own copy (above) |
 | `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |
-| `useSignIn` | `false` | download with the YouTube Music account signed in to perry (see below) |
+| `useSignIn` | `false` | download with the YouTube Music account signed in to TuneForge (see below) |
 
 All four are set on the settings window's **Downloads** page (with *Choose
 folder...* and *Choose program...*) and apply to the next download without a
@@ -656,11 +659,11 @@ restart. Downloading may go against YouTube's terms of service; it is up to you.
 
 **Downloading with your sign-in** (`useSignIn`, off by default): age-restricted
 songs only download for a signed-in account, and Premium audio may only be
-offered to one. With the switch on, perry reads the page's cookies for
+offered to one. With the switch on, TuneForge reads the page's cookies for
 `music.youtube.com` at the moment of the download, writes them in the
 cookies.txt format to a file in its data folder (readable only by you), passes
 it to yt-dlp with `--cookies`, and deletes it when yt-dlp finishes. Cookie files
-of a download cut short by a crash or a forced close are deleted when perry
+of a download cut short by a crash or a forced close are deleted when TuneForge
 starts or quits. Cookie values are never logged. yt-dlp's authors warn that
 YouTube may flag or block accounts used with download tools, so only switch it
 on for an account you are willing to risk.
@@ -675,7 +678,7 @@ includes the **queue** (`GET`/`POST`/`PATCH`/`DELETE /api/v1/queue`,
 `/queue/{index}`, `GET /queue/next`), **search** (`POST /api/v1/search`) and a
 **WebSocket** feed (`/api/v1/ws`) that pushes `VIDEO_CHANGED`,
 `PLAYER_STATE_CHANGED`, `POSITION_CHANGED`, `VOLUME_CHANGED`, `REPEAT_CHANGED`
-and `SHUFFLE_CHANGED` as they happen. New in perry: `GET /api/v1/song/cover` returns the
+and `SHUFFLE_CHANGED` as they happen. New in TuneForge: `GET /api/v1/song/cover` returns the
 current song's cover image (`204` until it has been downloaded); `imageSrc` in `/song` still
 has YouTube's URL.
 
@@ -697,7 +700,7 @@ curl.exe http://127.0.0.1:26538/api/v1/queue/next
 
 **Tokens.** Programs on this PC need none. Anything else, such as a phone, a
 Stream Deck on another PC, or a web page served from another site, must first
-call `POST /auth/{some-name}`. perry then asks you whether to allow it (Windows
+call `POST /auth/{some-name}`. TuneForge then asks you whether to allow it (Windows
 shows a dialog; on other systems, add the name to `authorizedClients` by hand).
 If you allow it, the reply is `{"accessToken": "..."}`. The client then sends
 `Authorization: Bearer <token>` with each request, or `?token=<token>` on the
@@ -713,12 +716,12 @@ does not answer within 10 s (still loading, signed out), the reply is `504`.
 ### `youtubemusic://` links (optional)
 
 Set `"registerProtocol": true` in `options` and start the release build once.
-perry then registers itself under `HKEY_CURRENT_USER\Software\Classes\youtubemusic`.
+TuneForge then registers itself under `HKEY_CURRENT_USER\Software\Classes\youtubemusic`.
 Setting it back to `false` removes that registration, but only if it still
-points at perry, so the original app's registration is never deleted.
+points at TuneForge, so the original app's registration is never deleted.
 
 It is off by default because the original YouTube Music app registers the same
-scheme, and installing perry should not take its links away. To register by
+scheme, and installing TuneForge should not take its links away. To register by
 hand instead, save this as `youtubemusic.reg` (fix the path) and double-click it:
 
 ```reg
@@ -729,15 +732,15 @@ Windows Registry Editor Version 5.00
 "URL Protocol"=""
 
 [HKEY_CURRENT_USER\Software\Classes\youtubemusic\shell\open\command]
-@="\"C:\\path\\to\\perry.exe\" \"%1\""
+@="\"C:\\path\\to\\tuneforge.exe\" \"%1\""
 ```
 
 Then `start youtubemusic://next` or `start "youtubemusic://seekTo%2030"` controls the running app.
 
-**On Linux**, perry's launcher entry declares the scheme
+**On Linux**, TuneForge's launcher entry declares the scheme
 (`MimeType=x-scheme-handler/youtubemusic;`) and `~/.config/mimeapps.list` gets
-`x-scheme-handler/youtubemusic=perry.desktop`. Turning the option off removes
-that line, again only if it names perry. Then `xdg-open youtubemusic://next`
+`x-scheme-handler/youtubemusic=tuneforge.desktop`. Turning the option off removes
+that line, again only if it names TuneForge. Then `xdg-open youtubemusic://next`
 controls the running app.
 
 ---
@@ -772,8 +775,8 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - Player state (volume/shuffle/repeat/like) is pushed to Rust when it changes and cached,
   rather than fetched with request/response IPC round-trips.
 - `imageSrc` keeps YouTube's full URL (the original strips the query string after an HTTP
-  HEAD check). Covers are downloaded once into `%LOCALAPPDATA%\perry\covers`
-  (`~/.cache/perry/covers` on Linux, at most 200, least recently used removed first), only
+  HEAD check). Covers are downloaded once into `%LOCALAPPDATA%\tuneforge\covers`
+  (`~/.cache/tuneforge/covers` on Linux, at most 200, least recently used removed first), only
   when the tray or the API is on.
 - Separate config file (see §3).
 
@@ -788,15 +791,15 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 - **Hard-killing the app** (Task Manager "End task" on a hung process) can
   leave WebView2 helper processes holding the profile folder, so the next start
   fails with `0x800700AA` ("resource in use"). Startup retries for 10 s, then
-  offers to close those leftovers (only perry's own, recognised by their profile
+  offers to close those leftovers (only TuneForge's own, recognised by their profile
   folder) and try again. If even that fails, delete
-  `%LOCALAPPDATA%\perry\webview\EBWebView` (this signs you out).
+  `%LOCALAPPDATA%\tuneforge\webview\EBWebView` (this signs you out).
 
 ---
 
 ## License
 
-perry is licensed under either of
+TuneForge is licensed under either of
 
 * Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 * MIT License ([LICENSE-MIT](LICENSE-MIT))
