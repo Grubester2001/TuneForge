@@ -22,8 +22,8 @@ AppName=TuneForge
 AppVersion={#AppVersion}
 AppVerName=TuneForge {#AppVersion}
 AppPublisher=Brandon Graeber
-AppPublisherURL=https://github.com/BrandonG2001/TuneForge
-AppSupportURL=https://github.com/BrandonG2001/TuneForge/issues
+AppPublisherURL=https://github.com/Grubester2001/TuneForge
+AppSupportURL=https://github.com/Grubester2001/TuneForge/issues
 DefaultDirName={localappdata}\Programs\tuneforge
 ; An upgrade from perry (the name before 1.2) installs here too, not into
 ; perry's folder, which [InstallDelete] removes.
