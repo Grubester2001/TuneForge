@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Releases no longer carry a copy of the Windows installer under perry's old name; it was removed
+  from the 1.2.0 release too.
+
 ## [1.2.0] - 2026-12-14
 
 perry is now **TuneForge**, with its own icon.
@@ -20,8 +25,8 @@ perry is now **TuneForge**, with its own icon.
   dimmed while paused.
 - The Windows installer keeps the old AppId, so it upgrades a perry install: it installs into
   `%LOCALAPPDATA%\Programs\tuneforge`, removes `Programs\perry` with its shortcuts, and drops
-  perry's start-at-login entry. Each release also carries the installer under perry's old name,
-  so perry 1.1's *Install now* updates straight to TuneForge.
+  perry's start-at-login entry. perry 1.1's update check offers *Download* (not *Install now*)
+  for this release; run the TuneForge installer from the release page.
 - On Linux, the old `perry.desktop` launcher entry and autostart entry are not removed
   automatically; delete them from `~/.local/share/applications` and `~/.config/autostart`.
 - CI and release workflows use the Node.js 24 versions of GitHub's actions (`checkout@v7`,
