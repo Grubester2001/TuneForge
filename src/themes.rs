@@ -182,7 +182,7 @@ pub fn pick_css_file() -> Option<std::path::PathBuf> {
     crate::pickers::pick_file("Import a CSS theme", "CSS", &["css"])
 }
 
-/// JavaScript that puts `css` into the page as `<style id="perry-theme">`,
+/// JavaScript that puts `css` into the page as `<style id="tuneforge-theme">`,
 /// replacing an earlier one, on YouTube Music only (not the Google sign-in
 /// pages). Safe for any CSS text: it travels as a JSON
 /// string. Works before `<head>` exists (it waits for the DOM).
@@ -191,8 +191,8 @@ pub fn style_script(css: &str) -> String {
     format!(
         "(() => {{ if (location.hostname !== 'music.youtube.com') return; \
          const css = {css}; const apply = () => {{ \
-         let s = document.getElementById('perry-theme'); \
-         if (!s) {{ s = document.createElement('style'); s.id = 'perry-theme'; \
+         let s = document.getElementById('tuneforge-theme'); \
+         if (!s) {{ s = document.createElement('style'); s.id = 'tuneforge-theme'; \
          document.head.appendChild(s); }} s.textContent = css; }}; \
          if (document.head) apply(); \
          else document.addEventListener('DOMContentLoaded', apply, {{ once: true }}); }})();"
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn custom_files_follow_the_scheme_and_missing_ones_are_skipped() {
-        let dir = std::env::temp_dir().join(format!("perry-themes-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("tuneforge-themes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let file = dir.join("mine.css");
         std::fs::write(&file, "body{color:red}").expect("write");
@@ -261,7 +261,7 @@ mod tests {
     fn style_script_carries_css_safely() {
         let js = style_script("a{content:\"</style>\"}");
         assert!(js.contains(r#"const css = "a{content:\"</style>\"}";"#));
-        assert!(js.contains("perry-theme"));
+        assert!(js.contains("tuneforge-theme"));
     }
 
     #[test]

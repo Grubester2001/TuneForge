@@ -1,5 +1,5 @@
-//! perry's executable: the event loop that ties the window, the web view
-//! and the [`perry`] library modules together.
+//! TuneForge's executable: the event loop that ties the window, the web view
+//! and the [`TuneForge`] library modules together.
 //!
 //! Everything runs on **one main thread** driven by the `tao` event loop
 //! below. Other threads (HTTP API, single-instance listener, lyrics search)
@@ -17,33 +17,6 @@ mod webview;
 
 use anyhow::Context;
 use global_hotkey::GlobalHotKeyEvent;
-use perry::api_server::{self, ApiEvent, CoverImage, PageRequest, PageRequests, SharedNowPlaying};
-use perry::blocklist::{self, HttpFetcher, LoadOptions};
-use perry::config::{
-    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
-    PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
-};
-use perry::cookies;
-use perry::covers::{self, Cover, CoverCache, CoverError};
-use perry::discord::Presence;
-use perry::download_queue::{self, Added, DownloadQueue, Request, Target};
-use perry::downloader::{self, Canceller, DownloadError, Quality};
-use perry::http::HttpFetch;
-use perry::lyrics::{self, HttpLrcLib, LyricsError};
-use perry::media_keys::{self, GlobalKeys};
-use perry::media_session::{self, MediaAction, MediaSession};
-use perry::player::PlayerCommand;
-use perry::scrobbler::{self, Scrobbler};
-use perry::session::{self, BridgeOutcome, LyricsCache};
-use perry::settings::{self, Effect, MenuAction};
-use perry::song_info::SongInfo;
-use perry::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
-use perry::themes;
-use perry::tray::{Tray, TrayAction};
-use perry::updates::{self, GitHubReleases};
-use perry::window::{self, GeometrySaver};
-use perry::youtube_lyrics::{self, HttpYouTube};
-use perry::{instance, logfile, offline, protocol, settings_window, system};
 use secrecy::SecretString;
 use serde_json::Value;
 use std::sync::Arc;
@@ -54,6 +27,35 @@ use tao::window::{Fullscreen, ProgressBarState, ProgressState, Window};
 use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
+use tuneforge::api_server::{
+    self, ApiEvent, CoverImage, PageRequest, PageRequests, SharedNowPlaying,
+};
+use tuneforge::blocklist::{self, HttpFetcher, LoadOptions};
+use tuneforge::config::{
+    self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
+    PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
+};
+use tuneforge::cookies;
+use tuneforge::covers::{self, Cover, CoverCache, CoverError};
+use tuneforge::discord::Presence;
+use tuneforge::download_queue::{self, Added, DownloadQueue, Request, Target};
+use tuneforge::downloader::{self, Canceller, DownloadError, Quality};
+use tuneforge::http::HttpFetch;
+use tuneforge::lyrics::{self, HttpLrcLib, LyricsError};
+use tuneforge::media_keys::{self, GlobalKeys};
+use tuneforge::media_session::{self, MediaAction, MediaSession};
+use tuneforge::player::PlayerCommand;
+use tuneforge::scrobbler::{self, Scrobbler};
+use tuneforge::session::{self, BridgeOutcome, LyricsCache};
+use tuneforge::settings::{self, Effect, MenuAction};
+use tuneforge::song_info::SongInfo;
+use tuneforge::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
+use tuneforge::themes;
+use tuneforge::tray::{Tray, TrayAction};
+use tuneforge::updates::{self, GitHubReleases};
+use tuneforge::window::{self, GeometrySaver};
+use tuneforge::youtube_lyrics::{self, HttpYouTube};
+use tuneforge::{instance, logfile, offline, protocol, settings_window, system};
 use webview::CookieResult;
 use wry::{WebContext, WebView};
 
@@ -126,7 +128,7 @@ pub enum UserEvent {
         /// The segments to skip.
         result: Result<Vec<Segment>, SponsorBlockError>,
     },
-    /// A download is first fetching or updating perry's copy of a tool
+    /// A download is first fetching or updating TuneForge's copy of a tool
     /// (yt-dlp or ffmpeg).
     FetchingTool(&'static str),
     /// The page's cookies for a download that uses the sign-in (see
@@ -159,7 +161,7 @@ pub enum UserEvent {
 fn main() {
     // `{e:#}` prints the error with its whole `.context()` chain on one line.
     if let Err(e) = run() {
-        eprintln!("[perry] {e:#}");
+        eprintln!("[TuneForge] {e:#}");
         // Release builds have no console: say it in a dialog too.
         dialogs::startup_failed(&format!("{e:#}"));
         std::process::exit(1);
@@ -182,11 +184,11 @@ fn run() -> anyhow::Result<()> {
         let name = if settings_window {
             "settings.log"
         } else {
-            "perry.log"
+            "tuneforge.log"
         };
         if let Ok(path) = logfile::start(name) {
             eprintln!(
-                "[perry] {} {} starting; log: {}",
+                "[TuneForge] {} {} starting; log: {}",
                 env!("CARGO_PKG_NAME"),
                 env!("CARGO_PKG_VERSION"),
                 path.display()
@@ -195,10 +197,10 @@ fn run() -> anyhow::Result<()> {
     }
 
     // Cookie files of a download that was cut short by a crash or a forced
-    // close (see `perry::cookies`) hold the sign-in: remove them.
+    // close (see `tuneforge::cookies`) hold the sign-in: remove them.
     remove_cookie_leftovers();
 
-    // `perry --settings` is the settings window, a process of its own.
+    // `tuneforge --settings` is the settings window, a process of its own.
     if settings_window {
         // eframe's error is not `Send + Sync`, so it is turned into text.
         return settings_window::run(&args)
@@ -215,7 +217,7 @@ fn run() -> anyhow::Result<()> {
     };
 
     // Before anything creates the new folders: carry over settings and the
-    // login from the old "ai_youtube_music" folders, once.
+    // login from the folders of earlier names ("perry", "ai_youtube_music"), once.
     config::migrate_legacy_dirs();
     // API keys for the scrobbler (see `scrobbler::load_env_files`).
     scrobbler::load_env_files();
@@ -238,13 +240,13 @@ fn run() -> anyhow::Result<()> {
     let mut web_context = WebContext::new(Some(data_dir.clone()));
     let webview = match webview::create_with_retry(&window, &cfg, &proxy, &mut web_context) {
         Ok(webview) => webview,
-        // Leftover helpers of a killed perry still hold the profile: offer
-        // to close them (only perry's own) and try once more.
+        // Leftover helpers of a killed TuneForge still hold the profile: offer
+        // to close them (only TuneForge's own) and try once more.
         Err(e) if webview::is_profile_in_use(&e) => {
             if !dialogs::profile_in_use() {
                 return Ok(());
             }
-            let closed = perry::profile_lock::close_stale_helpers(&data_dir);
+            let closed = tuneforge::profile_lock::close_stale_helpers(&data_dir);
             eprintln!("[webview] closed {closed} leftover WebView2 process(es)");
             webview::create_with_retry(&window, &cfg, &proxy, &mut web_context)
                 .context("the web view profile is still in use")?
@@ -391,7 +393,7 @@ fn start_blocklist(
 /// precise-volume's `globalShortcuts`.
 ///
 /// Linux: the media keys are not grabbed. The desktop sends them to MPRIS
-/// players, which perry is with `options.systemMediaControls` (see
+/// players, which TuneForge is with `options.systemMediaControls` (see
 /// `media_session`); X11 cannot grab them anyway.
 fn register_global_keys(cfg: &Config) -> Option<GlobalKeys> {
     let mut wanted = Vec::new();
@@ -541,7 +543,7 @@ fn watch_config_file(proxy: &EventLoopProxy<UserEvent>) -> Option<notify::Recomm
 /// the original does on every start (so they follow a moved exe).
 ///
 /// Skipped in debug builds: `cargo run` would otherwise point Windows at
-/// `target\debug\perry.exe`.
+/// `target\debug\tuneforge.exe`.
 fn apply_system_settings(cfg: &Config) {
     if cfg!(debug_assertions) {
         eprintln!("[system] debug build: start-at-login and youtubemusic:// left unchanged");
@@ -595,7 +597,7 @@ fn spawn_update_check(proxy: EventLoopProxy<UserEvent>) {
                 dialogs::UpdateChoice::Download => open_page(),
                 dialogs::UpdateChoice::Install => {
                     let Some(installer) = installer else { return };
-                    let fetch = HttpFetch::with_timeout(perry::tools::DOWNLOAD_TIMEOUT);
+                    let fetch = HttpFetch::with_timeout(tuneforge::tools::DOWNLOAD_TIMEOUT);
                     match updates::download_installer(&installer, &fetch, &std::env::temp_dir()) {
                         Ok(path) => {
                             let _ = proxy.send_event(UserEvent::InstallUpdate(path));
@@ -843,7 +845,7 @@ impl App {
 
             // Original `second-instance` handler: run a youtubemusic://
             // command if there is one, otherwise bring the window forward.
-            // NEW IN THIS PORT: the settings window's "Restart perry now".
+            // NEW IN THIS PORT: the settings window's "Restart TuneForge now".
             UserEvent::SecondInstance(args) if args == [instance::RESTART_REQUEST] => {
                 self.relaunch(control_flow);
             }
@@ -883,7 +885,7 @@ impl App {
     /// it comes back as [`UserEvent::CoverReady`]. Until then the tray shows
     /// no cover, rather than the last song's.
     /// Download the current song with yt-dlp, or queue it if a download is
-    /// running (one at a time, see `perry::download_queue`). Progress and
+    /// running (one at a time, see `tuneforge::download_queue`). Progress and
     /// the result come back as [`UserEvent::DownloadProgress`] /
     /// [`UserEvent::DownloadFinished`] and are shown in the page notice, the
     /// taskbar button and the tray tooltip.
@@ -1081,7 +1083,7 @@ impl App {
     }
 
     /// Run the downloaded installer silently and quit, so it can replace
-    /// perry; it starts the new version when done.
+    /// TuneForge; it starts the new version when done.
     fn install_update(&mut self, installer: &std::path::Path, control_flow: &mut ControlFlow) {
         match std::process::Command::new(installer)
             .args(updates::INSTALLER_ARGS)
@@ -1301,7 +1303,7 @@ impl App {
         }
     }
 
-    /// A menu bar click (see src/menu.rs and `perry::settings`).
+    /// A menu bar click (see src/menu.rs and `tuneforge::settings`).
     fn on_menu_action(&mut self, action: MenuAction, control_flow: &mut ControlFlow) {
         if let Some(effect) = settings::apply(action, &mut self.cfg) {
             self.save_now();
@@ -1329,7 +1331,7 @@ impl App {
             MenuAction::CancelDownloads => self.cancel_downloads(),
             MenuAction::OpenLogFolder => {
                 if let Err(e) = logfile::open_folder() {
-                    eprintln!("[perry] cannot open the log folder: {e}");
+                    eprintln!("[TuneForge] cannot open the log folder: {e}");
                 }
             }
             MenuAction::EditConfig => {
@@ -1674,7 +1676,7 @@ fn push_lyrics(webview: &WebView, payload: &Value) {
 }
 
 /// Delete cookie files a cut-off download left behind (they hold the
-/// sign-in; see `perry::cookies`).
+/// sign-in; see `tuneforge::cookies`).
 fn remove_cookie_leftovers() {
     if let Some(dir) = cookies::cookie_dir() {
         let removed = cookies::remove_leftovers(&dir);
@@ -1684,7 +1686,7 @@ fn remove_cookie_leftovers() {
     }
 }
 
-/// Start `perry --settings`. If a settings window is open already, that
+/// Start `tuneforge --settings`. If a settings window is open already, that
 /// process brings it to the front and exits.
 fn open_settings_window() {
     let started = std::env::current_exe().and_then(|exe| {

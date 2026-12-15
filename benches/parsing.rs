@@ -9,10 +9,10 @@
 //! run, so a slowdown shows up as a regression in its report.
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use perry::lyrics::{LrcLibEntry, LyricsQuery, choose_best, parse_lrc};
-use perry::song_info::{SongInfo, clean_title};
 use serde_json::json;
 use std::fmt::Write;
+use tuneforge::lyrics::{LrcLibEntry, LyricsQuery, choose_best, parse_lrc};
+use tuneforge::song_info::{SongInfo, clean_title};
 // `black_box` stops the compiler from optimising the benchmarked call away.
 use std::hint::black_box;
 

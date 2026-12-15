@@ -15,7 +15,7 @@
 //! | POST   | /api/v1/volume              | `{"volume": n}`                        | 204   |
 //! | POST   | /api/v1/fullscreen          | `{"state": bool}`                      | 204   |
 //! | GET    | /api/v1/song (+ /song-info) |                                        | 200 SongInfo / 204 |
-//! | GET    | /api/v1/song/cover          | (perry only)                           | 200 image / 204 |
+//! | GET    | /api/v1/song/cover          | (TuneForge only)                           | 200 image / 204 |
 //! | GET    | /api/v1/like-state, /shuffle, /repeat-mode, /volume, /fullscreen | | 200 |
 //! | GET    | /api/v1/queue (+ /queue-info) |                                      | 200 queue / 204 |
 //! | GET    | /api/v1/queue/next          |                                        | 200 song / 204 |

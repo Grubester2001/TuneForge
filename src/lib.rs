@@ -1,4 +1,4 @@
-//! # perry
+//! # TuneForge
 //!
 //! A Rust re-implementation of the **core** of "YouTube Music" for desktop,
 //! reverse-engineered from `YouTube-Music.exe` (pear-desktop v3.12.0, the

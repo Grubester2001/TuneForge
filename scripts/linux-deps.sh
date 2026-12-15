@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the libraries perry builds against on Ubuntu / Debian (x86-64 or
+# Install the libraries TuneForge builds against on Ubuntu / Debian (x86-64 or
 # ARM64): WebKitGTK (the web view), GTK 3 (window, menus, dialogs) and the
 # AppIndicator library (tray icon).
 set -euo pipefail

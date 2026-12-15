@@ -4,14 +4,14 @@
 //! ORIGIN: the `BrowserWindow` / `webContents` setup in `src/index.ts`.
 
 use crate::UserEvent;
-use perry::config::{
-    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
-    SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
-};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
+use tuneforge::config::{
+    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
+    SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
+};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 /// Where the original sends you instead of the YouTube Premium upsell page
@@ -60,12 +60,12 @@ pub fn create_with_retry(
 }
 
 /// Whether `error` means WebView2's profile folder is still in use
-/// (`0x800700AA`), see `perry::profile_lock`.
+/// (`0x800700AA`), see `tuneforge::profile_lock`.
 pub fn is_profile_in_use(error: &wry::Error) -> bool {
     #[cfg(windows)]
     {
         if let wry::Error::WebView2Error(webview2_com::Error::WindowsError(e)) = error {
-            return perry::profile_lock::is_profile_in_use(e.code().0);
+            return tuneforge::profile_lock::is_profile_in_use(e.code().0);
         }
     }
     let _ = error;
@@ -194,9 +194,9 @@ fn build(
 
     // Colour scheme and custom CSS themes, from the first paint. Menu changes
     // are applied live by main.rs (`App::apply_theme`).
-    let css = perry::themes::page_css(cfg.options.color_theme, &cfg.options.themes);
+    let css = tuneforge::themes::page_css(cfg.options.color_theme, &cfg.options.themes);
     if !css.is_empty() {
-        builder = builder.with_initialization_script(perry::themes::style_script(&css));
+        builder = builder.with_initialization_script(tuneforge::themes::style_script(&css));
     }
 
     builder = builder
@@ -269,7 +269,7 @@ fn build(
 ///
 /// With `options.systemMediaControls` on, Chromium's own link between the
 /// page's media session and the OS media controls is switched off
-/// (`HardwareMediaKeyHandling`), so perry's entry (src/media_session.rs) is
+/// (`HardwareMediaKeyHandling`), so TuneForge's entry (src/media_session.rs) is
 /// the only one instead of the song showing up twice.
 #[cfg(windows)]
 fn browser_args(cfg: &Config) -> Option<String> {
@@ -457,7 +457,7 @@ pub fn watch_failures(
             url: Some(failed_url.to_owned()),
         });
         // true: handled, so WebKit does not load its own error page, which
-        // would replace perry's offline page.
+        // would replace TuneForge's offline page.
         true
     });
     let crash_proxy = proxy.clone();
@@ -474,10 +474,10 @@ pub fn watch_failures(
 }
 
 /// The page's cookies for music.youtube.com, or why they could not be read.
-pub type CookieResult = Result<Vec<perry::cookies::Cookie>, String>;
+pub type CookieResult = Result<Vec<tuneforge::cookies::Cookie>, String>;
 
 /// Read the page's cookies for music.youtube.com (the signed-in session,
-/// see `perry::cookies`) and call `on_ready` with them. The browser answers
+/// see `tuneforge::cookies`) and call `on_ready` with them. The browser answers
 /// later, on this (the UI) thread.
 #[cfg(windows)]
 pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 'static) {
@@ -493,7 +493,7 @@ pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 
         on_ready(cookies);
         Ok(())
     }));
-    let url = HSTRING::from(perry::cookies::YOUTUBE_MUSIC_URL);
+    let url = HSTRING::from(tuneforge::cookies::YOUTUBE_MUSIC_URL);
     // SAFETY: called on the UI thread that owns the web view; `url` and
     // `handler` live until `GetCookies` returns, and WebView2 keeps its own
     // reference to the handler until it has called it.
@@ -513,7 +513,7 @@ pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 
 #[cfg(windows)]
 fn read_cookie_list(
     list: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2CookieList,
-) -> windows_core::Result<Vec<perry::cookies::Cookie>> {
+) -> windows_core::Result<Vec<tuneforge::cookies::Cookie>> {
     use webview2_com::take_pwstr;
     use windows_core::{BOOL, PWSTR};
 
@@ -538,7 +538,7 @@ fn read_cookie_list(
             let mut expires = 0.0_f64;
             cookie.Expires(&mut expires)?;
             let session = flag(&|v| cookie.IsSession(v))?;
-            perry::cookies::Cookie {
+            tuneforge::cookies::Cookie {
                 domain: text(&|v| cookie.Domain(v))?,
                 path: text(&|v| cookie.Path(v))?,
                 name: text(&|v| cookie.Name(v))?,
@@ -569,13 +569,13 @@ pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 
         return;
     };
     manager.cookies(
-        perry::cookies::YOUTUBE_MUSIC_URL,
+        tuneforge::cookies::YOUTUBE_MUSIC_URL,
         None::<&webkit2gtk::gio::Cancellable>,
         move |result| {
             let cookies = result.map_err(|e| e.to_string()).map(|list| {
                 list.into_iter()
                     .filter_map(|mut cookie| {
-                        Some(perry::cookies::Cookie {
+                        Some(tuneforge::cookies::Cookie {
                             domain: cookie.domain()?.to_string(),
                             path: cookie.path()?.to_string(),
                             name: cookie.name()?.to_string(),
@@ -594,7 +594,7 @@ pub fn youtube_cookies(webview: &WebView, on_ready: impl FnOnce(CookieResult) + 
 
 /// The filter engine, once a background thread has built it. Until then
 /// (and if building fails) nothing is blocked.
-pub type SharedBlocklist = std::sync::Arc<std::sync::OnceLock<perry::blocklist::Blocklist>>;
+pub type SharedBlocklist = std::sync::Arc<std::sync::OnceLock<tuneforge::blocklist::Blocklist>>;
 
 /// Block ad and tracker requests matching the filter lists
 /// ("With blocklists" mode of the ad blocker).
@@ -609,7 +609,7 @@ pub type SharedBlocklist = std::sync::Arc<std::sync::OnceLock<perry::blocklist::
 /// Returns the COM error if WebView2 refuses the subscription.
 #[cfg(windows)]
 pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_core::Result<()> {
-    use perry::blocklist::ResourceKind;
+    use tuneforge::blocklist::ResourceKind;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH,
@@ -641,7 +641,7 @@ pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_
     let core = webview.webview();
     let environment = webview.environment();
     let everything = HSTRING::from("*");
-    let reason = HSTRING::from("Blocked by perry");
+    let reason = HSTRING::from("Blocked by TuneForge");
     let no_headers = HSTRING::new();
 
     let handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
@@ -701,14 +701,14 @@ pub fn block_requests(webview: &WebView, blocklist: SharedBlocklist) -> windows_
 ///
 /// WebKitGTK cannot ask the app about each request the way WebView2 does;
 /// instead it compiles the rules once into a filter (kept in
-/// `<data dir>/perry/content-filters`) and applies it itself. Rules that are
+/// `<data dir>/tuneforge/content-filters`) and applies it itself. Rules that are
 /// unchanged since last time ([`ContentRules::Cached`]) reuse that compiled
 /// filter, so only new lists are compiled. Failures are logged; the page
 /// then loads unfiltered.
 ///
-/// [`ContentRules::Cached`]: perry::blocklist::ContentRules::Cached
+/// [`ContentRules::Cached`]: tuneforge::blocklist::ContentRules::Cached
 #[cfg(target_os = "linux")]
-pub fn add_content_rules(webview: &WebView, rules: perry::blocklist::ContentRules) {
+pub fn add_content_rules(webview: &WebView, rules: tuneforge::blocklist::ContentRules) {
     use webkit2gtk::WebViewExt;
     use wry::WebViewExtUnix;
 
@@ -718,7 +718,7 @@ pub fn add_content_rules(webview: &WebView, rules: perry::blocklist::ContentRule
     };
     let dir = dirs::data_local_dir()
         .unwrap_or_else(|| ".".into())
-        .join(perry::config::APP_DIR_NAME)
+        .join(tuneforge::config::APP_DIR_NAME)
         .join("content-filters");
     content_filter::add(&dir, &manager, rules);
 }
@@ -733,11 +733,11 @@ pub fn add_content_rules(webview: &WebView, rules: perry::blocklist::ContentRule
 mod content_filter {
     use glib::ObjectType;
     use glib::translate::{FromGlibPtrFull, ToGlibPtr};
-    use perry::blocklist::ContentRules;
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
     use std::ptr::{self, NonNull};
+    use tuneforge::blocklist::ContentRules;
     use webkit2gtk::{UserContentManager, ffi, gio, glib};
 
     type Store = ffi::WebKitUserContentFilterStore;
@@ -903,7 +903,7 @@ mod content_filter {
 pub fn apply_hiding_css(webview: &WebView, css: &str) {
     // serde_json output is a safe JS string literal.
     let js = format!(
-        "(() => {{ const id = 'perry-adblock-hide'; \
+        "(() => {{ const id = 'tuneforge-adblock-hide'; \
          const s = document.getElementById(id) ?? document.head.appendChild(Object.assign(\
          document.createElement('style'), {{ id }})); s.textContent = {}; }})();",
         serde_json::Value::from(css)

@@ -1,5 +1,5 @@
-# Pushing a version tag (e.g. `git tag v1.1.0 && git push origin v1.1.0`)
-# builds perry for Windows (zip and installer), Linux x86-64 and Linux ARM64,
+# Pushing a version tag (e.g. `git tag v1.2.0 && git push origin v1.2.0`)
+# builds TuneForge for Windows (zip and installer), Linux x86-64 and Linux ARM64,
 # and publishes them as a GitHub release with that version's CHANGELOG text.
 name: Release
 
@@ -54,18 +54,22 @@ jobs:
       - name: Package (Windows zip and installer)
         if: runner.os == 'Windows'
         run: |
-          name=perry-$VERSION-windows-x86_64
+          name=tuneforge-$VERSION-windows-x86_64
           mkdir -p "dist/$name"
-          cp target/release/perry.exe README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
+          cp target/release/tuneforge.exe README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE \
              THIRD_PARTY_NOTICES.md "dist/$name/"
           (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null && rm -r "$name")
           ./scripts/windows-installer.sh
+          # perry 1.1 (the name before 1.2) updates itself only from an installer
+          # with its own name; this copy brings those installs over to TuneForge.
+          cp "dist/tuneforge-$VERSION-setup-windows-x86_64.exe" \
+             "dist/perry-$VERSION-setup-windows-x86_64.exe"
       - name: Package (Linux tarball)
         if: runner.os == 'Linux'
         run: |
-          name=perry-$VERSION-${{ matrix.name }}
+          name=tuneforge-$VERSION-${{ matrix.name }}
           mkdir -p "dist/$name"
-          cp target/release/perry README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md \
+          cp target/release/tuneforge README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md \
              "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           rm -r "dist/$name"
@@ -94,5 +98,5 @@ jobs:
           ./scripts/release-notes.sh "$version" > notes.md
           (cd dist && sha256sum * > SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "perry $version" \
+            --title "TuneForge $version" \
             --notes-file notes.md

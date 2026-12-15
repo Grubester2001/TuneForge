@@ -8,14 +8,14 @@
 //!
 //! Both only touch the current user's settings (no administrator rights):
 //! * Start at login: the `auto-launch` crate (Windows `HKCU\...\Run` value,
-//!   Linux `~/.config/autostart/perry.desktop`).
+//!   Linux `~/.config/autostart/tuneforge.desktop`).
 //! * `youtubemusic://`: `HKCU\Software\Classes\youtubemusic` on Windows; on
 //!   Linux a launcher entry plus `mimeapps.list` (see `xdg`).
 
 use std::path::Path;
 
 /// Name used for the login item.
-const APP_NAME: &str = "perry";
+const APP_NAME: &str = "TuneForge";
 
 /// Why a setting could not be applied.
 #[derive(Debug, thiserror::Error)]
@@ -78,7 +78,7 @@ pub fn set_start_at_login(enabled: bool, exe: &Path) -> Result<Change, SystemErr
     }
 }
 
-/// The command Windows runs for a link: `"C:\path\perry.exe" "%1"`
+/// The command Windows runs for a link: `"C:\path\tuneforge.exe" "%1"`
 /// (`%1` is replaced by the link).
 pub fn handler_command(exe: &Path) -> String {
     format!("\"{}\" \"%1\"", exe.display())
@@ -87,8 +87,8 @@ pub fn handler_command(exe: &Path) -> String {
 /// Make `exe` the handler for `youtubemusic://` links, or remove that.
 ///
 /// Turning it off only removes a registration that points at `exe` (on
-/// Linux: at perry's launcher entry), so another app's is left alone. On
-/// Linux this also installs perry's icon and launcher entry (see `xdg`).
+/// Linux: at TuneForge's launcher entry), so another app's is left alone. On
+/// Linux this also installs TuneForge's icon and launcher entry (see `xdg`).
 ///
 /// # Errors
 ///
@@ -157,7 +157,7 @@ mod registry {
         impl Scratch {
             fn new(name: &str) -> Self {
                 Self(format!(
-                    r"Software\perry-test-{name}-{}",
+                    r"Software\tuneforge-test-{name}-{}",
                     std::process::id()
                 ))
             }
@@ -178,7 +178,7 @@ mod registry {
         #[test]
         fn register_and_unregister() {
             let scratch = Scratch::new("protocol");
-            let exe = Path::new(r"C:\Apps\perry.exe");
+            let exe = Path::new(r"C:\Apps\tuneforge.exe");
 
             assert_eq!(
                 set_handler(&scratch.0, true, exe).expect("write"),
@@ -186,7 +186,7 @@ mod registry {
             );
             assert_eq!(
                 command(&scratch.0).as_deref(),
-                Some(r#""C:\Apps\perry.exe" "%1""#)
+                Some(r#""C:\Apps\tuneforge.exe" "%1""#)
             );
             let scheme = CURRENT_USER
                 .open(format!(r"{}\{SCHEME}", scratch.0))
@@ -210,7 +210,7 @@ mod registry {
             let original = Path::new(r"C:\Program Files\YouTube Music\YouTube Music.exe");
             set_handler(&scratch.0, true, original).expect("write");
 
-            let ours = Path::new(r"C:\Apps\perry.exe");
+            let ours = Path::new(r"C:\Apps\tuneforge.exe");
             assert_eq!(
                 set_handler(&scratch.0, false, ours).expect("ok"),
                 Change::Unchanged
@@ -222,7 +222,7 @@ mod registry {
                 set_handler(&scratch.0, true, ours).expect("write"),
                 Change::Enabled
             );
-            assert!(command(&scratch.0).is_some_and(|c| c.contains("perry.exe")));
+            assert!(command(&scratch.0).is_some_and(|c| c.contains("tuneforge.exe")));
         }
     }
 }
@@ -234,8 +234,8 @@ mod tests {
     #[test]
     fn handler_command_quotes_the_path_and_link() {
         assert_eq!(
-            handler_command(Path::new(r"C:\My Apps\perry.exe")),
-            r#""C:\My Apps\perry.exe" "%1""#
+            handler_command(Path::new(r"C:\My Apps\tuneforge.exe")),
+            r#""C:\My Apps\tuneforge.exe" "%1""#
         );
     }
 }

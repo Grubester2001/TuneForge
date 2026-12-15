@@ -1,11 +1,11 @@
-// A small notice at the bottom of the page, for messages from perry
+// A small notice at the bottom of the page, for messages from TuneForge
 // (download progress and results, see src/downloader.rs).
 //
-// NEW IN THIS PORT. main.rs calls `window.__perryToast(text, sticky)`:
+// NEW IN THIS PORT. main.rs calls `window.__tuneforgeToast(text, sticky)`:
 // `sticky` keeps the notice until the next call (progress), otherwise it
 // fades out after a few seconds (results).
 (() => {
-  if (window.__perryToast) return;
+  if (window.__tuneforgeToast) return;
 
   const HIDE_AFTER_MS = 6000;
   let box = null;
@@ -15,7 +15,7 @@
   const element = () => {
     if (box?.isConnected) return box;
     box = document.createElement('div');
-    box.id = 'perry-toast';
+    box.id = 'tuneforge-toast';
     box.setAttribute('role', 'status');
     Object.assign(box.style, {
       position: 'fixed',
@@ -36,7 +36,7 @@
     return box;
   };
 
-  window.__perryToast = (text, sticky) => {
+  window.__tuneforgeToast = (text, sticky) => {
     const notice = element();
     notice.textContent = String(text);
     notice.style.display = 'block';

@@ -23,7 +23,7 @@ fn retry_target<'a>(failed_url: &'a str, start_url: &'a str) -> &'a str {
 /// # Examples
 ///
 /// ```
-/// let html = perry::offline::page("https://music.youtube.com/watch?v=x", "https://music.youtube.com");
+/// let html = tuneforge::offline::page("https://music.youtube.com/watch?v=x", "https://music.youtube.com");
 /// assert!(html.contains(r#""https://music.youtube.com/watch?v=x""#));
 /// ```
 pub fn page(failed_url: &str, start_url: &str) -> String {

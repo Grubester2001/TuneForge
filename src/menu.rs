@@ -4,21 +4,21 @@
 //! plugin, plus the most-used sub-options), **Options**, **View**,
 //! **Navigation** and **About**. Clicks arrive as `UserEvent::Menu` (shared
 //! with the tray menu) and are turned into [`MenuAction`]s here; what they
-//! change is decided by `perry::settings`, and main.rs does the rest.
+//! change is decided by `tuneforge::settings`, and main.rs does the rest.
 //!
 //! Every check mark is refreshed from the config after each click
 //! ([`AppMenu::refresh`]), so groups that act like radio buttons (tray
 //! mode, colour theme) always show the real state.
 
-use perry::config::{Config, DownloaderConfig};
-use perry::downloader::Quality;
-use perry::settings::{self, MenuAction, PLUGINS, TrayMode};
-use perry::themes::ColorTheme;
 use tao::window::Window;
 use tray_icon::menu::{
     AboutMetadata, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem,
     PredefinedMenuItem, Submenu,
 };
+use tuneforge::config::{Config, DownloaderConfig};
+use tuneforge::downloader::Quality;
+use tuneforge::settings::{self, MenuAction, PLUGINS, TrayMode};
+use tuneforge::themes::ColorTheme;
 
 /// The menu bar and which item means what.
 pub struct AppMenu {
@@ -180,9 +180,9 @@ impl AppMenu {
 
         // ---- About -------------------------------------------------------------
         let about_item = PredefinedMenuItem::about(
-            Some("About perry"),
+            Some("About TuneForge"),
             Some(AboutMetadata {
-                name: Some("perry".into()),
+                name: Some("TuneForge".into()),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
                 comments: Some("A Rust port of pear-desktop (YouTube Music desktop app).".into()),
                 ..AboutMetadata::default()

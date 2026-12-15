@@ -114,7 +114,7 @@ impl Rect {
 /// # Examples
 ///
 /// ```
-/// use perry::window::{Rect, is_offscreen};
+/// use tuneforge::window::{Rect, is_offscreen};
 /// let screen = Rect { x: 0.0, y: 0.0, width: 1920.0, height: 1080.0 };
 /// assert!(!is_offscreen(100.0, 100.0, 800.0, 600.0, screen));
 /// assert!(is_offscreen(5000.0, 100.0, 800.0, 600.0, screen));

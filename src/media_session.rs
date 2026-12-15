@@ -105,8 +105,8 @@ impl MediaSession {
         on_event: impl Fn(MediaControlEvent) + Send + 'static,
     ) -> Result<Self, souvlaki::Error> {
         let mut controls = MediaControls::new(PlatformConfig {
-            display_name: "perry",
-            dbus_name: "perry",
+            display_name: "TuneForge",
+            dbus_name: "tuneforge",
             hwnd,
         })?;
         controls.attach(on_event)?;

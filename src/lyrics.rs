@@ -129,7 +129,7 @@ fn to_ms(minutes: &str, seconds: &str, fraction: &str) -> i64 {
 /// # Examples
 ///
 /// ```
-/// let lines = perry::lyrics::parse_lrc("[00:00.10]Hello\n[00:01.00]World");
+/// let lines = tuneforge::lyrics::parse_lrc("[00:00.10]Hello\n[00:01.00]World");
 /// assert_eq!(lines[0].text, "Hello");
 /// assert_eq!(lines[0].duration_ms, Some(900));
 /// assert_eq!(lines[1].duration_ms, None);

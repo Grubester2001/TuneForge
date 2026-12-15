@@ -1,4 +1,4 @@
-//! The settings window: `perry --settings`.
+//! The settings window: `tuneforge --settings`.
 //!
 //! NEW IN THIS PORT: the original has no settings window, only its menu.
 //! This one shows the same settings as the menu bar (it uses the same
@@ -298,7 +298,7 @@ pub struct SettingsApp<H: SettingsHost> {
     status: Option<String>,
     /// The theme the window's colours were last set for.
     shown_theme: Option<ColorTheme>,
-    /// Set from another thread when a second `perry --settings` starts:
+    /// Set from another thread when a second `tuneforge --settings` starts:
     /// bring this window to the front.
     focus_requested: Arc<AtomicBool>,
 }
@@ -480,11 +480,11 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
         if self.restart_needed {
             ui.horizontal(|ui| {
-                ui.label("Some changes take effect after perry restarts.");
-                if ui.button("Restart perry now").clicked() {
+                ui.label("Some changes take effect after TuneForge restarts.");
+                if ui.button("Restart TuneForge now").clicked() {
                     self.restart_needed = false;
                     self.status = self.host.restart_app().err().map(|_| {
-                        "perry is not running; the changes apply when it starts.".to_owned()
+                        "TuneForge is not running; the changes apply when it starts.".to_owned()
                     });
                 }
             });
@@ -620,7 +620,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         for (strategy, label) in [
             (
                 AuthStrategy::AuthAtFirst,
-                "must be approved once (perry asks)",
+                "must be approved once (TuneForge asks)",
             ),
             (
                 AuthStrategy::Disabled,
@@ -745,8 +745,8 @@ impl<H: SettingsHost> SettingsApp<H> {
                 });
             } else {
                 ui.weak(
-                    "Not signed in. When perry starts, it opens last.fm in your browser to \
-                     approve it. Needs LASTFM_API_KEY and LASTFM_SECRET in perry's .env file.",
+                    "Not signed in. When TuneForge starts, it opens last.fm in your browser to \
+                     approve it. Needs LASTFM_API_KEY and LASTFM_SECRET in TuneForge's .env file.",
                 );
             }
         });
@@ -804,7 +804,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         ui.separator();
         let edited = text_setting(
             ui,
-            "yt-dlp program (empty: perry fetches and updates its own copy)",
+            "yt-dlp program (empty: TuneForge fetches and updates its own copy)",
             &mut self.yt_dlp_path,
         );
         if let Some(program) = edited {
@@ -819,7 +819,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
 
         ui.label(
-            "Leave the program empty unless you want a yt-dlp of your own: perry gets the \
+            "Leave the program empty unless you want a yt-dlp of your own: TuneForge gets the \
              official one on the first download and checks for a newer one once a day.",
         );
 
@@ -846,7 +846,7 @@ impl<H: SettingsHost> SettingsApp<H> {
         }
         ui.label(
             "\"Best video and audio\" is saved as .mp4, or .mkv when the codecs do not fit in \
-             an MP4. The conversions use ffmpeg, which perry also fetches on the first \
+             an MP4. The conversions use ffmpeg, which TuneForge also fetches on the first \
              download (about 90 MB) and keeps up to date.",
         );
     }
@@ -987,7 +987,7 @@ pub fn run(args: &[String]) -> eframe::Result {
         Lock::Secondary => return Ok(()),
     };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("perry settings")
+        .with_title("TuneForge settings")
         .with_inner_size([620.0, 440.0])
         .with_min_inner_size([420.0, 300.0]);
     match eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
@@ -999,7 +999,7 @@ pub fn run(args: &[String]) -> eframe::Result {
         ..eframe::NativeOptions::default()
     };
     eframe::run_native(
-        "perry settings",
+        "TuneForge settings",
         options,
         Box::new(move |creation| {
             let app = SettingsApp::new(FileHost);
@@ -1114,7 +1114,7 @@ mod tests {
         assert_eq!(host.writes.get(), 1);
         assert!(host.saved().options.always_on_top);
         // Always on top applies at once: no restart offer.
-        assert!(h.query_by_label("Restart perry now").is_none());
+        assert!(h.query_by_label("Restart TuneForge now").is_none());
     }
 
     #[test]
@@ -1130,11 +1130,11 @@ mod tests {
             .find(|p| p.id == "sponsorblock")
             .expect("listed");
         assert!(settings::plugin_flag(&h.state().host.saved(), sponsorblock));
-        h.get_by_label("Restart perry now").click();
+        h.get_by_label("Restart TuneForge now").click();
         h.run();
 
         assert_eq!(h.state().host.restarts.get(), 1);
-        assert!(h.query_by_label("Restart perry now").is_none());
+        assert!(h.query_by_label("Restart TuneForge now").is_none());
     }
 
     #[test]
@@ -1149,11 +1149,11 @@ mod tests {
         h.get_by_label("Disable hardware acceleration").click();
         h.run();
 
-        h.get_by_label("Restart perry now").click();
+        h.get_by_label("Restart TuneForge now").click();
         h.run();
 
         assert!(
-            h.query_by_label("perry is not running; the changes apply when it starts.")
+            h.query_by_label("TuneForge is not running; the changes apply when it starts.")
                 .is_some()
         );
     }
@@ -1201,7 +1201,7 @@ mod tests {
             h.state().host.saved().options.proxy,
             "socks5://127.0.0.1:1080"
         );
-        assert!(h.query_by_label("Restart perry now").is_some());
+        assert!(h.query_by_label("Restart TuneForge now").is_some());
     }
 
     #[test]
@@ -1265,7 +1265,7 @@ mod tests {
         h.run();
         assert!(saved_downloader(&h).use_sign_in);
         // All are read when a download starts: no restart needed.
-        assert!(h.query_by_label("Restart perry now").is_none());
+        assert!(h.query_by_label("Restart TuneForge now").is_none());
         assert_eq!(h.state().host.writes.get(), 5);
     }
 
@@ -1333,7 +1333,7 @@ mod tests {
 
         type_into(&mut h, "Port", "8080");
         assert_eq!(saved(&h).port, 8080);
-        assert!(h.query_by_label("Restart perry now").is_some());
+        assert!(h.query_by_label("Restart TuneForge now").is_some());
 
         type_into(&mut h, "Port", "99999");
         assert_eq!(saved(&h).port, 8080, "an impossible port is not saved");
@@ -1400,7 +1400,7 @@ mod tests {
         h.run();
         assert_eq!(saved(&h).scrobblers.lastfm.session_key, None);
         // The app ignores session changes, so the window offers the restart.
-        assert!(h.query_by_label("Restart perry now").is_some());
+        assert!(h.query_by_label("Restart TuneForge now").is_some());
         assert!(h.query_by_label_contains("Not signed in").is_some());
 
         h.get_by_label("ListenBrainz").click();
