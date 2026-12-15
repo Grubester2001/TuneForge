@@ -60,10 +60,6 @@ jobs:
              THIRD_PARTY_NOTICES.md "dist/$name/"
           (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null && rm -r "$name")
           ./scripts/windows-installer.sh
-          # perry 1.1 (the name before 1.2) updates itself only from an installer
-          # with its own name; this copy brings those installs over to TuneForge.
-          cp "dist/tuneforge-$VERSION-setup-windows-x86_64.exe" \
-             "dist/perry-$VERSION-setup-windows-x86_64.exe"
       - name: Package (Linux tarball)
         if: runner.os == 'Linux'
         run: |
