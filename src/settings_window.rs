@@ -4,9 +4,9 @@
 //! This one shows the same settings as the menu bar (it uses the same
 //! [`MenuAction`]s, labels and rules from [`crate::settings`]), plus the
 //! ones the menu cannot hold: the proxy, a fixed window title, the custom
-//! CSS files, the downloader, and the details of the API server,
-//! SponsorBlock, synced lyrics and the scrobbler (under their switches on the
-//! Plugins page). Everything else is edited in config.json ("Edit
+//! CSS files, the downloader, which station tabs are shown, and the details
+//! of the API server, SponsorBlock, synced lyrics and the scrobbler (under
+//! their switches on the Plugins page). Everything else is edited in config.json ("Edit
 //! config.json" under Advanced).
 //!
 //! HOW IT WORKS: the window is a separate process with its own toolkit
@@ -31,6 +31,7 @@ use crate::config::{
 use crate::instance::{self, Lock};
 use crate::pickers;
 use crate::settings::{self, MenuAction, PLUGINS, PluginSwitch, TrayMode};
+use crate::tabs::Tab;
 use crate::themes::ColorTheme;
 use eframe::egui::{self, Color32, ScrollArea, ViewportCommand};
 use serde::Serialize;
@@ -150,6 +151,8 @@ pub enum Section {
     General,
     /// Colour theme, window title, custom CSS.
     Appearance,
+    /// Which station tabs are in the menu bar.
+    Tabs,
     /// The tray icon.
     Tray,
     /// Plugin switches.
@@ -162,9 +165,10 @@ pub enum Section {
 
 impl Section {
     /// Every page, in list order.
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Section::General,
         Section::Appearance,
+        Section::Tabs,
         Section::Tray,
         Section::Plugins,
         Section::Downloads,
@@ -176,6 +180,7 @@ impl Section {
         match self {
             Section::General => "General",
             Section::Appearance => "Appearance",
+            Section::Tabs => "Tabs",
             Section::Tray => "Tray",
             Section::Plugins => "Plugins",
             Section::Downloads => "Downloads",
@@ -454,6 +459,7 @@ impl<H: SettingsHost> SettingsApp<H> {
                 match self.section {
                     Section::General => self.general(ui),
                     Section::Appearance => self.appearance(ui),
+                    Section::Tabs => self.tabs(ui),
                     Section::Tray => self.tray(ui),
                     Section::Plugins => self.plugins(ui),
                     Section::Downloads => self.downloads(ui),
@@ -542,6 +548,15 @@ impl<H: SettingsHost> SettingsApp<H> {
                 settings::add_css(cfg, &path);
             });
         }
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui) {
+        ui.label("Radio and music sites shown next to YouTube Music in the menu bar.");
+        for tab in Tab::STATIONS {
+            self.check(ui, MenuAction::ShowTab(tab));
+        }
+        ui.separator();
+        self.check(ui, MenuAction::PlayTogether);
     }
 
     fn tray(&mut self, ui: &mut egui::Ui) {
@@ -1156,6 +1171,33 @@ mod tests {
             h.query_by_label("TuneForge is not running; the changes apply when it starts.")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn station_tabs_can_be_hidden_after_a_restart() {
+        let mut h = harness(FakeHost::with("{}"));
+        h.get_by_label("Tabs").click();
+        h.run();
+
+        h.get_by_label("Show the Pandora tab").click();
+        h.run();
+
+        assert_eq!(h.state().host.saved().tabs.hidden, vec![Tab::Pandora]);
+        assert!(h.query_by_label("Restart TuneForge now").is_some());
+        assert!(h.query_by_label("Show the YouTube Music tab").is_none());
+    }
+
+    #[test]
+    fn playing_together_is_saved_without_a_restart() {
+        let mut h = harness(FakeHost::with("{}"));
+        h.get_by_label("Tabs").click();
+        h.run();
+
+        h.get_by_label(MenuAction::PlayTogether.label()).click();
+        h.run();
+
+        assert!(h.state().host.saved().tabs.play_together);
+        assert!(h.query_by_label("Restart TuneForge now").is_none());
     }
 
     #[test]

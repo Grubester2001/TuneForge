@@ -1,0 +1,501 @@
+//! The window's tabs: YouTube Music, and the radio and music sites
+//! Pandora, iHeartRadio and Seeburg 1000 (the "stations").
+//!
+//! NEW IN THIS PORT (from StreamForge, the sister app): YouTube Music keeps
+//! its own web view and every plugin. The stations share a second web view,
+//! created the first time one of their tabs opens; switching between two
+//! stations loads the other site in it. `stations.js` connects their pages
+//! to the app: it reads the site's player bar and presses its buttons.
+//!
+//! The tray, the media keys and the OS media controls follow the tab that
+//! played last; starting one tab pauses the other. Discord, the scrobbler,
+//! lyrics, SponsorBlock, downloads and the API stay with YouTube Music.
+//!
+//! Page → Rust messages ([`StationMessage`]) are JSON objects with a
+//! `"type"` field, like YouTube Music's (`crate::bridge`); Rust → page
+//! commands are calls to `window.__stationBridge.run(name, ...args)`
+//! ([`command_js`]).
+
+use crate::config::DEFAULT_URL;
+use crate::player::PlayerCommand;
+use crate::song_info::SongInfo;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The page script of the station tabs. `__SITE_ID__` is replaced with the
+/// station's id by [`bridge_script`].
+const BRIDGE: &str = include_str!("stations.js");
+
+/// A tab of the window. Saved in config.json by its id (`"pandora"`).
+///
+/// `Ord` lets it key a `BTreeMap` (like a sorted Python dict).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum Tab {
+    /// music.youtube.com, with all of the app's plugins.
+    #[default]
+    YoutubeMusic,
+    /// pandora.com.
+    Pandora,
+    /// iheart.com.
+    Iheartradio,
+    /// seeburg1000.com, a background-music internet radio station.
+    Seeburg,
+}
+
+impl Tab {
+    /// Every tab, in menu order.
+    pub const ALL: [Tab; 4] = [
+        Tab::YoutubeMusic,
+        Tab::Pandora,
+        Tab::Iheartradio,
+        Tab::Seeburg,
+    ];
+
+    /// The station tabs: those in the stations web view.
+    pub const STATIONS: [Tab; 3] = [Tab::Pandora, Tab::Iheartradio, Tab::Seeburg];
+
+    /// The id in config.json and in `stations.js`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Tab::YoutubeMusic => "youtube-music",
+            Tab::Pandora => "pandora",
+            Tab::Iheartradio => "iheartradio",
+            Tab::Seeburg => "seeburg",
+        }
+    }
+
+    /// The name shown in the menu bar and the window title.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tab::YoutubeMusic => "YouTube Music",
+            Tab::Pandora => "Pandora",
+            Tab::Iheartradio => "iHeartRadio",
+            Tab::Seeburg => "Seeburg 1000",
+        }
+    }
+
+    /// The page the tab opens when it has no page of its own to return to.
+    pub fn home(self) -> &'static str {
+        match self {
+            Tab::YoutubeMusic => DEFAULT_URL,
+            Tab::Pandora => "https://www.pandora.com/",
+            Tab::Iheartradio => "https://www.iheart.com/",
+            Tab::Seeburg => "https://seeburg1000.com/player/",
+        }
+    }
+
+    /// The site's registrable domain: its pages are on it or a subdomain.
+    pub fn domain(self) -> &'static str {
+        match self {
+            Tab::YoutubeMusic => "music.youtube.com",
+            Tab::Pandora => "pandora.com",
+            Tab::Iheartradio => "iheart.com",
+            Tab::Seeburg => "seeburg1000.com",
+        }
+    }
+
+    /// The tab with this config.json id.
+    pub fn from_id(id: &str) -> Option<Tab> {
+        Tab::ALL.into_iter().find(|tab| tab.id() == id)
+    }
+
+    /// Whether the tab is shown in the stations web view (not YouTube Music).
+    pub fn is_station(self) -> bool {
+        self != Tab::YoutubeMusic
+    }
+
+    /// The station whose site `host` belongs to (the domain or a subdomain).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tuneforge::tabs::Tab;
+    /// assert_eq!(Tab::station_for_host("www.pandora.com"), Some(Tab::Pandora));
+    /// assert_eq!(Tab::station_for_host("notpandora.com"), None);
+    /// ```
+    pub fn station_for_host(host: &str) -> Option<Tab> {
+        Tab::STATIONS.into_iter().find(|tab| {
+            let domain = tab.domain();
+            // "www.pandora.com" ends with ".pandora.com"; "notpandora.com" does not.
+            host == domain
+                || host
+                    .strip_suffix(domain)
+                    .is_some_and(|rest| rest.ends_with('.'))
+        })
+    }
+}
+
+/// The station page script with `tab`'s id filled in. Every copy returns
+/// early on other sites, so all of them are registered in the stations web
+/// view at once and switching station is only a navigation.
+pub fn bridge_script(tab: Tab) -> String {
+    BRIDGE.replace("__SITE_ID__", tab.id())
+}
+
+/// The `tabs` section of config.json.
+///
+/// Read leniently (through a private all-strings copy): an unknown tab id, say from
+/// a newer version, is skipped instead of making the whole file invalid.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawTabsConfig", rename_all = "camelCase")]
+pub struct TabsConfig {
+    /// The tab shown when the app last closed; opened again at start.
+    pub open: Tab,
+    /// The page each station last played, opened again with its tab.
+    pub last_urls: BTreeMap<Tab, String>,
+    /// Tabs left out of the menu bar. YouTube Music is always shown.
+    pub hidden: Vec<Tab>,
+    /// Let YouTube Music and a station play at once. Off (the default): starting
+    /// one pauses the other.
+    pub play_together: bool,
+}
+
+/// The `tabs` section as written, before unknown ids are dropped.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct RawTabsConfig {
+    open: String,
+    last_urls: BTreeMap<String, String>,
+    hidden: Vec<String>,
+    play_together: bool,
+}
+
+impl From<RawTabsConfig> for TabsConfig {
+    fn from(raw: RawTabsConfig) -> Self {
+        Self {
+            open: Tab::from_id(&raw.open).unwrap_or_default(),
+            last_urls: raw
+                .last_urls
+                .into_iter()
+                .filter_map(|(id, url)| Some((Tab::from_id(&id)?, url)))
+                .collect(),
+            hidden: raw
+                .hidden
+                .iter()
+                .filter_map(|id| Tab::from_id(id))
+                .collect(),
+            play_together: raw.play_together,
+        }
+    }
+}
+
+impl TabsConfig {
+    /// Whether `tab` is in the menu bar.
+    pub fn is_visible(&self, tab: Tab) -> bool {
+        !tab.is_station() || !self.hidden.contains(&tab)
+    }
+
+    /// The tab to show at start: the last one, unless it was hidden since.
+    pub fn start_tab(&self) -> Tab {
+        if self.is_visible(self.open) {
+            self.open
+        } else {
+            Tab::YoutubeMusic
+        }
+    }
+
+    /// The page `tab` opens: the last one it played, if that is still on
+    /// its site, else its home page.
+    pub fn start_url(&self, tab: Tab) -> &str {
+        self.last_urls
+            .get(&tab)
+            .filter(|url| host_of(url).and_then(Tab::station_for_host) == Some(tab))
+            .map_or(tab.home(), String::as_str)
+    }
+}
+
+/// The host of an `https://` or `http://` address.
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    // The host ends at the first "/", "?", "#" or ":" (port).
+    rest.split(['/', '?', '#', ':']).next()
+}
+
+/// One message from `stations.js`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "kebab-case")]
+pub enum StationMessage {
+    /// The page script is installed.
+    Ready,
+    /// A different track or station plays, or none (`media: null`).
+    MediaChanged {
+        /// What plays now.
+        media: Option<StationMedia>,
+    },
+    /// Playback started or paused.
+    PlayState {
+        /// `true` once paused.
+        paused: bool,
+    },
+}
+
+impl StationMessage {
+    /// Parse the raw string from wry's IPC handler.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json` error for invalid JSON or an unknown `type`.
+    pub fn parse(raw: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+}
+
+/// What a station plays, as `stations.js` reads it from the player bar.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StationMedia {
+    /// Tells tracks apart (artist and title).
+    pub id: String,
+    /// The track title, or the station's fixed one.
+    pub title: String,
+    /// The artist, or the station's name when no artist is shown.
+    pub channel: String,
+    /// The page that plays it again (the station, not one song).
+    pub url: String,
+    /// Length in seconds, when the site shows it.
+    pub duration_seconds: Option<f64>,
+    /// A live stream (radio): no length, no seeking.
+    pub is_live: bool,
+}
+
+impl StationMedia {
+    /// The track as a [`SongInfo`], for the tray and the OS media controls.
+    ///
+    /// # Arguments
+    ///
+    /// * `is_paused` - the play state last reported for this station
+    pub fn to_song(&self, is_paused: Option<bool>) -> SongInfo {
+        SongInfo {
+            title: self.title.clone(),
+            artist: self.channel.clone(),
+            url: self.url.clone(),
+            video_id: self.id.clone(),
+            song_duration: self.duration_seconds.unwrap_or(0.0),
+            is_paused,
+            ..SongInfo::default()
+        }
+    }
+}
+
+/// The page call that performs `cmd` on a station, or `None` for commands
+/// the stations have no control for (likes, queue, seeking, shuffle).
+///
+/// # Examples
+///
+/// ```
+/// use tuneforge::player::PlayerCommand;
+/// use tuneforge::tabs::command_js;
+/// assert_eq!(
+///     command_js(&PlayerCommand::Next).as_deref(),
+///     Some("window.__stationBridge?.run('next');")
+/// );
+/// assert_eq!(command_js(&PlayerCommand::Shuffle), None);
+/// ```
+pub fn command_js(cmd: &PlayerCommand) -> Option<String> {
+    let name = match cmd {
+        PlayerCommand::Play => "play",
+        PlayerCommand::Pause => "pause",
+        PlayerCommand::PlayPause => "togglePlay",
+        PlayerCommand::Next => "next",
+        PlayerCommand::Previous => "previous",
+        PlayerCommand::ToggleMute => "toggleMute",
+        PlayerCommand::SetVolume(volume) => {
+            return Some(format!(
+                "window.__stationBridge?.run('setVolume', {});",
+                volume.clamp(0.0, 100.0)
+            ));
+        }
+        PlayerCommand::SetLike(_)
+        | PlayerCommand::SeekTo(_)
+        | PlayerCommand::SeekBy(_)
+        | PlayerCommand::Shuffle
+        | PlayerCommand::SwitchRepeat(_)
+        | PlayerCommand::SetFullscreen(_)
+        | PlayerCommand::AddToQueue { .. }
+        | PlayerCommand::MoveInQueue { .. }
+        | PlayerCommand::RemoveFromQueue(_)
+        | PlayerCommand::SetQueueIndex(_)
+        | PlayerCommand::ClearQueue
+        | PlayerCommand::ChangeVolume(_) => return None,
+    };
+    Some(format!("window.__stationBridge?.run('{name}');"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_names_and_homes_are_set_for_every_tab() {
+        for tab in Tab::ALL {
+            assert!(!tab.id().is_empty());
+            assert!(!tab.name().is_empty());
+            assert!(tab.home().starts_with("https://"));
+            assert_eq!(
+                serde_json::to_value(tab).expect("serialise"),
+                serde_json::json!(tab.id())
+            );
+        }
+        assert!(!Tab::YoutubeMusic.is_station());
+        assert!(Tab::STATIONS.iter().all(|tab| tab.is_station()));
+    }
+
+    #[test]
+    fn hosts_map_to_their_station() {
+        assert_eq!(Tab::station_for_host("pandora.com"), Some(Tab::Pandora));
+        assert_eq!(
+            Tab::station_for_host("www.iheart.com"),
+            Some(Tab::Iheartradio)
+        );
+        assert_eq!(Tab::station_for_host("seeburg1000.com"), Some(Tab::Seeburg));
+        assert_eq!(Tab::station_for_host("evilpandora.com"), None);
+        assert_eq!(Tab::station_for_host("pandora.com.evil.net"), None);
+        assert_eq!(Tab::station_for_host("music.youtube.com"), None);
+    }
+
+    #[test]
+    fn bridge_script_names_its_station() {
+        let script = bridge_script(Tab::Seeburg);
+        assert!(script.contains("SITES['seeburg']"));
+        assert!(!script.contains("__SITE_ID__"));
+    }
+
+    #[test]
+    fn start_url_returns_to_the_last_page_on_the_same_site() {
+        let mut tabs = TabsConfig::default();
+        assert_eq!(tabs.start_url(Tab::Pandora), Tab::Pandora.home());
+        tabs.last_urls.insert(
+            Tab::Pandora,
+            "https://www.pandora.com/station/play/1".into(),
+        );
+        tabs.last_urls.insert(
+            Tab::Iheartradio,
+            "https://evil.example/www.iheart.com".into(),
+        );
+        assert_eq!(
+            tabs.start_url(Tab::Pandora),
+            "https://www.pandora.com/station/play/1"
+        );
+        assert_eq!(tabs.start_url(Tab::Iheartradio), Tab::Iheartradio.home());
+    }
+
+    #[test]
+    fn hidden_tabs_are_not_opened_at_start() {
+        let mut tabs = TabsConfig {
+            open: Tab::Seeburg,
+            ..TabsConfig::default()
+        };
+        assert_eq!(tabs.start_tab(), Tab::Seeburg);
+        tabs.hidden = vec![Tab::Seeburg, Tab::YoutubeMusic];
+        assert_eq!(tabs.start_tab(), Tab::YoutubeMusic);
+        assert!(tabs.is_visible(Tab::YoutubeMusic));
+    }
+
+    #[test]
+    fn config_section_round_trips_and_tolerates_missing_keys() {
+        let tabs: TabsConfig = serde_json::from_value(serde_json::json!({
+            "open": "iheartradio",
+            "lastUrls": { "pandora": "https://www.pandora.com/" },
+        }))
+        .expect("parse");
+        assert_eq!(tabs.open, Tab::Iheartradio);
+        assert!(tabs.hidden.is_empty());
+        let again: TabsConfig =
+            serde_json::from_value(serde_json::to_value(&tabs).expect("serialise"))
+                .expect("parse again");
+        assert_eq!(again, tabs);
+    }
+
+    #[test]
+    fn unknown_ids_are_skipped_not_fatal() {
+        let tabs: TabsConfig = serde_json::from_value(serde_json::json!({
+            "open": "spotify",
+            "lastUrls": { "spotify": "https://open.spotify.com/", "seeburg": "https://seeburg1000.com/player/" },
+            "hidden": ["spotify", "pandora"],
+        }))
+        .expect("parse");
+        assert_eq!(tabs.open, Tab::YoutubeMusic);
+        assert_eq!(tabs.last_urls.len(), 1);
+        assert_eq!(tabs.hidden, vec![Tab::Pandora]);
+        assert!(!tabs.play_together);
+        for tab in Tab::ALL {
+            assert_eq!(Tab::from_id(tab.id()), Some(tab));
+        }
+    }
+
+    #[test]
+    fn play_together_round_trips() {
+        let tabs = TabsConfig {
+            play_together: true,
+            ..TabsConfig::default()
+        };
+        let json = serde_json::to_value(&tabs).expect("serialize");
+        assert_eq!(json["playTogether"], true);
+        let back: TabsConfig = serde_json::from_value(json).expect("parse");
+        assert_eq!(back, tabs);
+    }
+
+    #[test]
+    fn messages_parse() {
+        assert_eq!(
+            StationMessage::parse(r#"{"type":"ready"}"#).expect("ready"),
+            StationMessage::Ready
+        );
+        assert_eq!(
+            StationMessage::parse(r#"{"type":"play-state","paused":false}"#).expect("state"),
+            StationMessage::PlayState { paused: false }
+        );
+        let changed = StationMessage::parse(
+            r#"{"type":"media-changed","media":{"id":"A\nT","title":"T","channel":"A",
+                "url":"https://www.iheart.com/live/1/","durationSeconds":null,"isLive":true}}"#,
+        )
+        .expect("media");
+        let StationMessage::MediaChanged { media: Some(media) } = changed else {
+            panic!("expected media, got {changed:?}");
+        };
+        assert!(media.is_live);
+        assert_eq!(media.title, "T");
+        assert_eq!(
+            StationMessage::parse(r#"{"type":"media-changed","media":null}"#).expect("none"),
+            StationMessage::MediaChanged { media: None }
+        );
+        assert!(StationMessage::parse(r#"{"type":"unknown"}"#).is_err());
+    }
+
+    #[test]
+    fn media_becomes_a_song() {
+        let media = StationMedia {
+            id: "Artist\nTitle".into(),
+            title: "Title".into(),
+            channel: "Artist".into(),
+            url: "https://www.pandora.com/station/play/1".into(),
+            duration_seconds: Some(200.0),
+            is_live: false,
+        };
+        let song = media.to_song(Some(false));
+        assert_eq!(song.title, "Title");
+        assert_eq!(song.artist, "Artist");
+        assert_eq!(song.video_id, "Artist\nTitle");
+        assert_eq!(song.song_duration, 200.0);
+        assert_eq!(song.is_paused, Some(false));
+    }
+
+    #[test]
+    fn commands_map_to_page_calls() {
+        assert_eq!(
+            command_js(&PlayerCommand::PlayPause).as_deref(),
+            Some("window.__stationBridge?.run('togglePlay');")
+        );
+        assert_eq!(
+            command_js(&PlayerCommand::SetVolume(150.0)).as_deref(),
+            Some("window.__stationBridge?.run('setVolume', 100);")
+        );
+        assert_eq!(command_js(&PlayerCommand::SeekBy(10.0)), None);
+        assert_eq!(command_js(&PlayerCommand::ClearQueue), None);
+    }
+}

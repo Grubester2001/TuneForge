@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Pandora, iHeartRadio and Seeburg 1000 tabs** in the menu bar, next to YouTube Music, with
+  the page script from StreamForge. TuneForge shows the station's track in the tray and the OS
+  media controls, and the media keys control it. Starting a station pauses YouTube Music and
+  starting YouTube Music stops the station, unless *Settings > Tabs > Let YouTube Music and a
+  station play at the same time* is on. The last tab and each station's last page are
+  reopened on the next start. *Settings > Tabs* hides tabs you don't use.
+- iHeartRadio's track is read from the page's media session when the player bar has no title
+  link (live stations without a page of their own).
+
 ### Changed
 
 - Releases no longer carry a copy of the Windows installer under perry's old name; it was removed

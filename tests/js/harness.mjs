@@ -65,8 +65,12 @@ function installClock(win) {
  * @param {string} [opts.url]      page URL (default: YouTube Music)
  * @param {object} [opts.globals]  extra window globals (e.g. script settings)
  * @param {(win: Window) => void} [opts.before]  runs just before the scripts
+ * @param {string} [opts.siteId]   fills in `__SITE_ID__`, as `tabs::bridge_script` does
  */
-export function load(scripts, { html = '', url = 'https://music.youtube.com/', globals = {}, before } = {}) {
+export function load(
+  scripts,
+  { html = '', url = 'https://music.youtube.com/', globals = {}, before, siteId } = {},
+) {
   const logs = [];
   const virtualConsole = new VirtualConsole();
   for (const level of ['log', 'warn', 'error']) {
@@ -92,7 +96,10 @@ export function load(scripts, { html = '', url = 'https://music.youtube.com/', g
   Object.assign(win, globals);
   before?.(win);
 
-  for (const name of scripts) win.eval(readFileSync(new URL(name, SRC), 'utf8'));
+  for (const name of scripts) {
+    const source = readFileSync(new URL(name, SRC), 'utf8');
+    win.eval(siteId ? source.replaceAll('__SITE_ID__', siteId) : source);
+  }
   return { win, doc: win.document, clock, messages, logs, scrolled };
 }
 

@@ -50,6 +50,7 @@ use tuneforge::session::{self, BridgeOutcome, LyricsCache};
 use tuneforge::settings::{self, Effect, MenuAction};
 use tuneforge::song_info::SongInfo;
 use tuneforge::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
+use tuneforge::tabs::{self, StationMessage, Tab};
 use tuneforge::themes;
 use tuneforge::tray::{Tray, TrayAction};
 use tuneforge::updates::{self, GitHubReleases};
@@ -69,6 +70,8 @@ pub enum UserEvent {
     Player(PlayerCommand),
     /// Raw JSON message from bridge.js (via `window.ipc.postMessage`).
     Bridge(String),
+    /// Raw JSON message from stations.js, the station tabs' page script.
+    StationBridge(String),
     /// Tray icon clicked.
     TrayIcon(TrayIconEvent),
     /// Tray menu item chosen.
@@ -313,7 +316,11 @@ fn run() -> anyhow::Result<()> {
         segments: None,
         window,
         webview,
-        _web_context: web_context,
+        stations: None,
+        web_context,
+        tab: Tab::YoutubeMusic,
+        stations_have_controls: false,
+        page_title: String::new(),
         cfg,
         tray,
         app_menu,
@@ -331,6 +338,11 @@ fn run() -> anyhow::Result<()> {
         blocklist,
         proxy,
     };
+    // The tab shown when the app last closed (YouTube Music is already there).
+    let start_tab = app.cfg.tabs.start_tab();
+    if start_tab.is_station() {
+        app.open_tab(start_tab);
+    }
     // `move` hands `app` to the closure, which the loop calls once per event.
     event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
 }
@@ -671,12 +683,34 @@ fn forward_os_events(proxy: &EventLoopProxy<UserEvent>, listener: std::net::TcpL
     }
 }
 
+/// The station tabs' web view (see `tuneforge::tabs`) and what it plays.
+struct Stations {
+    webview: WebView,
+    /// The station loaded in it.
+    tab: Tab,
+    /// What it plays, as the page last reported.
+    song: Option<SongInfo>,
+    /// Its zoom (1.0 = 100 %), for View > Zoom; not saved.
+    zoom: f64,
+}
+
 /// Everything the event loop works with.
 struct App {
     window: Window,
+    /// YouTube Music.
     webview: WebView,
-    /// WebView2's profile; must outlive `webview`.
-    _web_context: WebContext,
+    /// The station tabs, once one has been opened.
+    stations: Option<Stations>,
+    /// WebView2's profile; must outlive the web views (fields are dropped
+    /// in the order they are declared).
+    web_context: WebContext,
+    /// The tab shown in the window.
+    tab: Tab,
+    /// The tray, the media keys and the OS media controls follow the station
+    /// tabs (set when a station starts playing, cleared when YouTube Music does).
+    stations_have_controls: bool,
+    /// YouTube Music's page title, shown again when its tab is.
+    page_title: String,
     cfg: Config,
     tray: Option<Tray>,
     /// The window's menu bar.
@@ -760,10 +794,15 @@ impl App {
                 }
             }
             WindowEvent::Moved(_) => self.saver.on_moved(&self.window),
-            // The guard always runs `on_resized` (it records the new size);
-            // it is `true` when that size should be saved right away.
-            WindowEvent::Resized(_) if self.saver.on_resized(&self.window, &mut self.cfg) => {
-                self.save_now();
+            WindowEvent::Resized(_) => {
+                if let Some(stations) = &self.stations {
+                    webview::fill_window(&stations.webview, &self.window);
+                }
+                // `on_resized` records the new size; it is `true` when that
+                // size should be saved right away.
+                if self.saver.on_resized(&self.window, &mut self.cfg) {
+                    self.save_now();
+                }
             }
             _ => {}
         }
@@ -771,8 +810,10 @@ impl App {
 
     fn on_user_event(&mut self, event: UserEvent, control_flow: &mut ControlFlow) {
         match event {
-            UserEvent::Player(cmd) => self.run_command(&cmd),
+            // The API serves YouTube Music, whichever tab plays.
+            UserEvent::Player(cmd) => self.run_youtube_command(&cmd),
             UserEvent::Bridge(raw) => self.on_bridge(&raw),
+            UserEvent::StationBridge(raw) => self.on_station_message(&raw),
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
             UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
@@ -850,7 +891,7 @@ impl App {
                 self.relaunch(control_flow);
             }
             UserEvent::SecondInstance(args) => match protocol::command_from_args(&args) {
-                Some(cmd) => self.run_command(&cmd),
+                Some(cmd) => self.run_youtube_command(&cmd),
                 None => self.show_window(),
             },
 
@@ -863,9 +904,8 @@ impl App {
             // Original: the window follows the page title unless
             // `options.customWindowTitle` is set.
             UserEvent::TitleChanged(title) => {
-                if self.cfg.options.custom_window_title.is_none() {
-                    self.window.set_title(&title);
-                }
+                self.page_title = title;
+                self.show_title();
             }
         }
     }
@@ -1167,7 +1207,7 @@ impl App {
             bytes: bytes.into(),
             mime_type,
         });
-        if let Some(tray) = &self.tray {
+        if let Some(tray) = self.tray.as_ref().filter(|_| !self.stations_have_controls) {
             tray.set_cover(Some(menu_icon));
         }
     }
@@ -1340,8 +1380,9 @@ impl App {
                     eprintln!("[menu] cannot open config.json: {e}");
                 }
             }
+            MenuAction::OpenTab(tab) => self.open_tab(tab),
             MenuAction::Reload => {
-                if let Err(e) = self.webview.reload() {
+                if let Err(e) = self.shown_webview().reload() {
                     eprintln!("[webview] reload failed: {e}");
                 }
             }
@@ -1353,10 +1394,10 @@ impl App {
                 self.window
                     .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
             }
-            MenuAction::GoBack => self.eval("history.back();"),
-            MenuAction::GoForward => self.eval("history.forward();"),
+            MenuAction::GoBack => self.eval_shown("history.back();"),
+            MenuAction::GoForward => self.eval_shown("history.forward();"),
             MenuAction::CopyUrl => {
-                let url = self.webview.url().unwrap_or_default();
+                let url = self.shown_webview().url().unwrap_or_default();
                 let copied = arboard::Clipboard::new().and_then(|mut c| c.set_text(url));
                 if let Err(e) = copied {
                     eprintln!("[menu] cannot copy the URL: {e}");
@@ -1375,13 +1416,34 @@ impl App {
         }
     }
 
+    /// Run `js` in the page of the tab that is shown.
+    fn eval_shown(&self, js: &str) {
+        if let Err(e) = self.shown_webview().evaluate_script(js) {
+            eprintln!("[webview] evaluate_script failed: {e}");
+        }
+    }
+
+    /// The web view of the tab that is shown.
+    fn shown_webview(&self) -> &WebView {
+        match &self.stations {
+            Some(stations) if self.tab.is_station() => &stations.webview,
+            _ => &self.webview,
+        }
+    }
+
     /// Multiply the zoom by `factor`, or reset it to 100 % (`None`), within
     /// the range WebView2 accepts. Same steps as Ctrl+= / Ctrl+-.
     fn zoom_by(&mut self, factor: Option<f64>) {
+        let clamp = |zoom: f64| zoom.clamp(*config::ZOOM_RANGE.start(), *config::ZOOM_RANGE.end());
+        if let Some(stations) = self.stations.as_mut().filter(|_| self.tab.is_station()) {
+            stations.zoom = factor.map_or(1.0, |f| clamp(stations.zoom * f));
+            if let Err(e) = stations.webview.zoom(stations.zoom) {
+                eprintln!("[webview] cannot zoom: {e}");
+            }
+            return;
+        }
         webview::capture_zoom(&self.webview, &mut self.cfg);
-        let zoom = factor.map_or(1.0, |f| {
-            (self.cfg.zoom() * f).clamp(*config::ZOOM_RANGE.start(), *config::ZOOM_RANGE.end())
-        });
+        let zoom = factor.map_or(1.0, |f| clamp(self.cfg.zoom() * f));
         self.cfg.options.zoom_factor = zoom;
         if let Err(e) = self.webview.zoom(zoom) {
             eprintln!("[webview] cannot zoom: {e}");
@@ -1464,6 +1526,7 @@ impl App {
     fn on_bridge(&mut self, raw: &str) {
         let outcome =
             session::on_bridge_message(raw, &mut self.cfg, &self.now_playing, &mut self.saver);
+        self.follow_youtube_playback();
         match outcome {
             BridgeOutcome::Nothing => {}
             BridgeOutcome::Progress => {
@@ -1548,10 +1611,26 @@ impl App {
     }
 
     /// Show the current song and play state in the OS media controls.
+    /// Show the song of the tab that has the controls.
     fn update_media_session(&mut self) {
-        let now = self.now_playing.read();
-        if let (Some(session), Some(song)) = (self.media_session.as_mut(), now.song.as_ref()) {
-            session.update(song);
+        let Some(session) = self.media_session.as_mut() else {
+            return;
+        };
+        match self
+            .stations
+            .as_ref()
+            .filter(|_| self.stations_have_controls)
+        {
+            Some(stations) => {
+                if let Some(song) = &stations.song {
+                    session.update(song);
+                }
+            }
+            None => {
+                if let Some(song) = &self.now_playing.read().song {
+                    session.update(song);
+                }
+            }
         }
     }
 
@@ -1569,9 +1648,16 @@ impl App {
         }
     }
 
+    /// Show the song of the tab that has the controls in the tray.
     fn update_tray(&self) {
-        if let Some(tray) = &self.tray {
-            tray.update(self.now_playing.read().song.as_ref());
+        let Some(tray) = &self.tray else { return };
+        match self
+            .stations
+            .as_ref()
+            .filter(|_| self.stations_have_controls)
+        {
+            Some(stations) => tray.update(stations.song.as_ref()),
+            None => tray.update(self.now_playing.read().song.as_ref()),
         }
     }
 
@@ -1635,14 +1721,217 @@ impl App {
         }
     }
 
-    /// Perform a player command. Fullscreen also needs the native window to change.
+    /// Perform a command of the tray, the media keys or the OS media
+    /// controls, on the tab that has the controls.
     fn run_command(&self, cmd: &PlayerCommand) {
+        match self
+            .stations
+            .as_ref()
+            .filter(|_| self.stations_have_controls)
+        {
+            Some(stations) => {
+                if let Some(js) = tabs::command_js(cmd)
+                    && let Err(e) = stations.webview.evaluate_script(&js)
+                {
+                    eprintln!("[webview] evaluate_script failed: {e}");
+                }
+            }
+            None => self.run_youtube_command(cmd),
+        }
+    }
+
+    /// Perform a player command on YouTube Music. Fullscreen also needs the
+    /// native window to change.
+    fn run_youtube_command(&self, cmd: &PlayerCommand) {
         if let PlayerCommand::SetFullscreen(on) = cmd {
             self.window
                 .set_fullscreen(on.then_some(Fullscreen::Borderless(None)));
         }
         if let Err(e) = self.webview.evaluate_script(&cmd.to_js()) {
             eprintln!("[webview] evaluate_script failed: {e}");
+        }
+    }
+
+    /// Show `tab` in the window. A station tab creates the stations web view
+    /// the first time, and loads its site when another station was in it.
+    fn open_tab(&mut self, tab: Tab) {
+        if tab.is_station() {
+            if let Err(e) = self.show_station(tab) {
+                eprintln!("[tabs] cannot open {}: {e}", tab.name());
+                return;
+            }
+        } else {
+            if let Some(stations) = &self.stations
+                && let Err(e) = stations.webview.set_visible(false)
+            {
+                eprintln!("[tabs] cannot hide the stations: {e}");
+            }
+            if let Err(e) = self.webview.set_visible(true) {
+                eprintln!("[tabs] cannot show YouTube Music: {e}");
+            }
+            let _ = self.webview.focus();
+        }
+        self.tab = tab;
+        self.show_title();
+        if self.cfg.tabs.open != tab {
+            self.cfg.tabs.open = tab;
+            self.saver.request_save();
+        }
+    }
+
+    /// Show the stations web view with `tab`'s site in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns wry's error if the web view cannot be created or shown.
+    fn show_station(&mut self, tab: Tab) -> wry::Result<()> {
+        let url = self.cfg.tabs.start_url(tab);
+        let stations = match self.stations.take() {
+            Some(mut stations) => {
+                if stations.tab != tab {
+                    stations.webview.load_url(url)?;
+                    stations.tab = tab;
+                    stations.song = None;
+                    // The station that had the controls is gone: they go back
+                    // to YouTube Music until the new one plays.
+                    self.stations_have_controls = false;
+                }
+                stations
+            }
+            None => Stations {
+                webview: webview::create_stations(
+                    &self.window,
+                    &self.cfg,
+                    &self.proxy,
+                    &mut self.web_context,
+                    url,
+                )?,
+                tab,
+                song: None,
+                zoom: 1.0,
+            },
+        };
+        let shown = stations.webview.set_visible(true);
+        let _ = stations.webview.focus();
+        self.stations = Some(stations);
+        shown?;
+        self.webview.set_visible(false)?;
+        self.update_tray();
+        self.update_media_session();
+        Ok(())
+    }
+
+    /// The window title: YouTube Music's page title, or the station's name,
+    /// unless `options.customWindowTitle` sets one.
+    fn show_title(&self) {
+        if self.cfg.options.custom_window_title.is_some() {
+            return;
+        }
+        if self.tab.is_station() {
+            self.window
+                .set_title(&format!("{} - TuneForge", self.tab.name()));
+        } else {
+            self.window.set_title(&self.page_title);
+        }
+    }
+
+    /// A message from the station tabs' page (stations.js).
+    fn on_station_message(&mut self, raw: &str) {
+        let message = match StationMessage::parse(raw) {
+            Ok(message) => message,
+            Err(e) => {
+                eprintln!("[stations] bad message ({e}): {raw:.200}");
+                return;
+            }
+        };
+        let Some(stations) = self.stations.as_mut() else {
+            return;
+        };
+        match message {
+            StationMessage::Ready => {
+                eprintln!("[stations] {}: page script ready", stations.tab.name())
+            }
+            StationMessage::MediaChanged { media } => {
+                let paused = stations.song.as_ref().and_then(|s| s.is_paused);
+                stations.song = media.as_ref().map(|m| m.to_song(paused));
+                if let Some(media) = media {
+                    eprintln!(
+                        "[stations] {}: {} - {}",
+                        stations.tab.name(),
+                        media.channel,
+                        media.title
+                    );
+                    // Open this page again with the tab next time.
+                    if self.cfg.tabs.last_urls.get(&stations.tab) != Some(&media.url) {
+                        self.cfg.tabs.last_urls.insert(stations.tab, media.url);
+                        self.saver.request_save();
+                    }
+                }
+            }
+            StationMessage::PlayState { paused } => {
+                if let Some(song) = stations.song.as_mut() {
+                    song.is_paused = Some(paused);
+                }
+                if !paused && !self.stations_have_controls {
+                    self.take_controls_for_stations();
+                }
+            }
+        }
+        if self.stations_have_controls {
+            self.update_tray();
+            self.update_media_session();
+        }
+    }
+
+    /// A station started playing: pause YouTube Music (unless
+    /// `tabs.playTogether` is on), and let the tray, the media keys and the OS
+    /// media controls follow the station.
+    fn take_controls_for_stations(&mut self) {
+        self.stations_have_controls = true;
+        let youtube_playing = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .is_some_and(|song| song.is_paused == Some(false));
+        if youtube_playing && !self.cfg.tabs.play_together {
+            self.run_youtube_command(&PlayerCommand::Pause);
+        }
+        if let Some(tray) = &self.tray {
+            tray.set_cover(None);
+        }
+    }
+
+    /// YouTube Music started playing while a station had the controls: give
+    /// the controls back to YouTube Music, and pause the station unless
+    /// `tabs.playTogether` is on.
+    fn follow_youtube_playback(&mut self) {
+        if !self.stations_have_controls {
+            return;
+        }
+        let youtube_playing = self
+            .now_playing
+            .read()
+            .song
+            .as_ref()
+            .is_some_and(|song| song.is_paused == Some(false));
+        if !youtube_playing {
+            return;
+        }
+        self.stations_have_controls = false;
+        if !self.cfg.tabs.play_together
+            && let Some(stations) = &self.stations
+            && let Some(js) = tabs::command_js(&PlayerCommand::Pause)
+            && let Err(e) = stations.webview.evaluate_script(&js)
+        {
+            eprintln!("[webview] evaluate_script failed: {e}");
+        }
+        self.update_tray();
+        self.update_media_session();
+        // The cover was taken down for the station; the cache has it.
+        let song = self.now_playing.read().song.clone();
+        if let Some(song) = song {
+            self.start_cover_fetch(&song);
         }
     }
 
