@@ -3,7 +3,8 @@
 //! First the tabs (**YouTube Music**, **Pandora**, **iHeartRadio**,
 //! **Seeburg 1000**; see `tuneforge::tabs`), then the same top-level menus as
 //! the original: **Plugins** (a switch per plugin, plus the most-used
-//! sub-options), **Options**, **View**, **Navigation** and **About**. Clicks arrive as `UserEvent::Menu` (shared
+//! sub-options), **Options**, **View**, **Navigation**, **Download** (greyed
+//! out on station tabs) and **About**. Clicks arrive as `UserEvent::Menu` (shared
 //! with the tray menu) and are turned into [`MenuAction`]s here; what they
 //! change is decided by `tuneforge::settings`, and main.rs does the rest.
 //!
@@ -33,6 +34,8 @@ pub struct AppMenu {
     css_menu: Submenu,
     /// Ids of the current "remove this CSS file" items.
     css_actions: Vec<(MenuId, MenuAction)>,
+    /// The Download menu, when the downloader plugin is on.
+    download: Option<Submenu>,
 }
 
 /// Collects items while building, so ids map back to actions.
@@ -252,6 +255,7 @@ impl AppMenu {
             checks: b.checks,
             css_menu,
             css_actions: Vec::new(),
+            download,
         };
         menu.set_css_files(&cfg.options.themes);
         menu
@@ -317,6 +321,19 @@ impl AppMenu {
             .chain(&self.css_actions)
             .find(|(id, _)| *id == event.id)
             .map(|(_, action)| *action)
+    }
+
+    /// Grey out the Download menu while a station tab is shown: its items
+    /// act on YouTube Music's song, which is not the one on screen then.
+    /// Settings stay enabled on every tab, since they apply to YouTube Music.
+    ///
+    /// # Arguments
+    ///
+    /// * `tab` - The tab now shown.
+    pub fn set_tab(&self, tab: Tab) {
+        if let Some(download) = &self.download {
+            download.set_enabled(!tab.is_station());
+        }
     }
 
     /// Re-read every tick from the config.

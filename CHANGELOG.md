@@ -4,6 +4,10 @@
 
 ### Added
 
+- Station tabs keep to the stations' own sites: other links and pop-ups open in the default
+  browser, and a pop-up to a station page loads in the tab. The Download menu is greyed out
+  while a station is shown, since it downloads YouTube Music's song.
+
 - **Pandora, iHeartRadio and Seeburg 1000 tabs** in the menu bar, next to YouTube Music, with
   the page script from StreamForge. TuneForge shows the station's track in the tray and the OS
   media controls, and the media keys control it. Starting a station pauses YouTube Music and

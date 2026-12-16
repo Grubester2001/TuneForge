@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 275 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 277 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -339,7 +339,11 @@ YouTube Music and a station play at the same time* (`tabs.playTogether`) turns
 that off. The tray, the media keys and the OS
 media controls follow whichever played last. The API, `youtubemusic://` links,
 Discord, the scrobbler, lyrics, SponsorBlock and downloads stay YouTube Music
-only.
+only, and the Download menu is greyed out while a station is shown.
+
+Each station stays on its own sites: a link to anywhere else, or a pop-up
+window, opens in the default browser, and a pop-up to a station page loads in
+the tab instead.
 
 *Settings > Tabs* (or the `tabs.hidden` list in config.json) hides a tab; with
 all three hidden the menu bar is as before. Hiding one needs a restart.
