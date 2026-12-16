@@ -266,6 +266,31 @@ pub fn station_route(url: &str) -> StationRoute {
     }
 }
 
+/// The cover cache's key for a station picture at `artwork_url`:
+/// `station-` and a hash of the address. YouTube Music's covers are kept
+/// under their 11-character video ids, so the two never meet.
+///
+/// The hash is FNV-1a, written out because Rust's own hasher may change
+/// between versions, which would orphan the cached files.
+///
+/// # Examples
+///
+/// ```
+/// let key = tuneforge::tabs::cover_key("https://i.iheart.com/v3/catalog/track/1");
+/// assert!(key.starts_with("station-") && key.len() == 24);
+/// assert_eq!(key, tuneforge::tabs::cover_key("https://i.iheart.com/v3/catalog/track/1"));
+/// ```
+pub fn cover_key(artwork_url: &str) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let hash = artwork_url.bytes().fold(OFFSET_BASIS, |hash, byte| {
+        // `wrapping_mul` lets the product overflow and wrap, as the
+        // algorithm expects (a plain `*` panics on overflow in debug builds).
+        (hash ^ u64::from(byte)).wrapping_mul(PRIME)
+    });
+    format!("station-{hash:016x}")
+}
+
 /// One message from `stations.js`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -311,6 +336,11 @@ pub struct StationMedia {
     pub duration_seconds: Option<f64>,
     /// A live stream (radio): no length, no seeking.
     pub is_live: bool,
+    /// The cover picture's address, from the page's media session.
+    pub artwork: Option<String>,
+    /// A song with a named artist, not a station's own name or fixed title:
+    /// only these are scrobbled.
+    pub is_track: bool,
 }
 
 impl StationMedia {
@@ -326,6 +356,7 @@ impl StationMedia {
             url: self.url.clone(),
             video_id: self.id.clone(),
             song_duration: self.duration_seconds.unwrap_or(0.0),
+            image_src: self.artwork.clone(),
             is_paused,
             ..SongInfo::default()
         }
@@ -554,8 +585,14 @@ mod tests {
             url: "https://www.pandora.com/station/play/1".into(),
             duration_seconds: Some(200.0),
             is_live: false,
+            artwork: Some("https://i.iheart.com/cover.jpg".into()),
+            is_track: true,
         };
         let song = media.to_song(Some(false));
+        assert_eq!(
+            song.image_src.as_deref(),
+            Some("https://i.iheart.com/cover.jpg")
+        );
         assert_eq!(song.title, "Title");
         assert_eq!(song.artist, "Artist");
         assert_eq!(song.video_id, "Artist\nTitle");

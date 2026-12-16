@@ -4,6 +4,11 @@
 
 ### Added
 
+- Discord, the scrobbler and the tray cover follow the station tabs too, whichever tab played
+  last. A station's cover is the picture its page gives the media session. Only songs with a
+  named artist are scrobbled (never a station's own name), after 30 seconds, since radio pages
+  do not give a song's length. Discord's button names the station (*Listen on iHeartRadio*).
+
 - Station tabs keep to the stations' own sites: other links and pop-ups open in the default
   browser, and a pop-up to a station page loads in the tab. The Download menu is greyed out
   while a station is shown, since it downloads YouTube Music's song.

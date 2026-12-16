@@ -45,6 +45,9 @@ const LASTFM_TOKEN_NOT_AUTHORIZED: i64 = 14;
 const LASTFM_INVALID_SESSION: i64 = 9;
 /// Scrobble after at most this much listening (`4 * 60` in the original).
 const MAX_SCROBBLE_AFTER: f64 = 240.0;
+/// A song of unknown length (a radio station's) is scrobbled after this much
+/// listening: Last.fm's shortest scrobbleable track.
+const UNKNOWN_LENGTH_SCROBBLE_AFTER: f64 = 30.0;
 
 // -----------------------------------------------------------------------------
 // Credentials (.env)
@@ -122,6 +125,10 @@ pub fn listenbrainz_token_from_env() -> Option<SecretString> {
 /// How long until `song` should be scrobbled, or `None` if it should not
 /// be (paused, filtered out, or already past the point).
 ///
+/// The point is half the song or 4 minutes, whichever comes first; a song
+/// of unknown length (`song_duration` 0, as on the radio tabs) is
+/// scrobbled after 30 seconds.
+///
 /// # Examples
 ///
 /// ```
@@ -136,7 +143,11 @@ pub fn scrobble_delay(song: &SongInfo, cfg: &ScrobblerConfig) -> Option<Duration
     if song.is_paused == Some(true) || !wanted(song, cfg) {
         return None;
     }
-    let scrobble_at = (song.song_duration / 2.0).ceil().min(MAX_SCROBBLE_AFTER);
+    let scrobble_at = if song.song_duration > 0.0 {
+        (song.song_duration / 2.0).ceil().min(MAX_SCROBBLE_AFTER)
+    } else {
+        UNKNOWN_LENGTH_SCROBBLE_AFTER
+    };
     let elapsed = song.elapsed_seconds.max(0.0);
     (scrobble_at > elapsed).then(|| Duration::from_secs_f64(scrobble_at - elapsed))
 }
@@ -744,6 +755,17 @@ mod tests {
         assert_eq!(scrobble_delay(&s, &cfg), None);
         s.elapsed_seconds = 0.0;
         s.is_paused = Some(true);
+        assert_eq!(scrobble_delay(&s, &cfg), None);
+    }
+
+    #[test]
+    fn songs_of_unknown_length_scrobble_after_30_seconds() {
+        let cfg = ScrobblerConfig::default();
+        let mut s = song();
+        s.song_duration = 0.0;
+        s.elapsed_seconds = 0.0;
+        assert_eq!(scrobble_delay(&s, &cfg), Some(Duration::from_secs(30)));
+        s.elapsed_seconds = 31.0;
         assert_eq!(scrobble_delay(&s, &cfg), None);
     }
 

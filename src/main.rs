@@ -692,6 +692,9 @@ struct Stations {
     tab: Tab,
     /// What it plays, as the page last reported.
     song: Option<SongInfo>,
+    /// Whether `song` is a song with an artist (not the station's own
+    /// name), so it may be scrobbled.
+    is_track: bool,
     /// Its zoom (1.0 = 100 %), for View > Zoom; not saved.
     zoom: f64,
 }
@@ -1179,13 +1182,43 @@ impl App {
     }
 
     fn start_cover_fetch(&self, song: &SongInfo) {
+        if self.stations_have_controls {
+            // Only the API wants it now; the tray shows the station's.
+            if let Some(url) = &song.image_src {
+                self.fetch_cover(song.video_id.clone(), url.clone());
+            }
+            return;
+        }
         if let Some(tray) = &self.tray {
             tray.set_cover(None);
         }
-        let (Some(cache), Some(url)) = (&self.covers, &song.image_src) else {
+        if let Some(url) = &song.image_src {
+            self.fetch_cover(song.video_id.clone(), url.clone());
+        }
+    }
+
+    /// Show the station's cover in the tray: take the old one down and fetch
+    /// the station's picture, when the page names one.
+    fn start_station_cover_fetch(&self) {
+        if let Some(tray) = &self.tray {
+            tray.set_cover(None);
+        }
+        let url = self
+            .stations
+            .as_ref()
+            .and_then(|s| s.song.as_ref()?.image_src.clone());
+        if let Some(url) = url {
+            self.fetch_cover(tabs::cover_key(&url), url);
+        }
+    }
+
+    /// Fetch the cover at `url` (or read it from the cache under `key`) on a
+    /// background thread; it comes back as [`UserEvent::CoverReady`].
+    fn fetch_cover(&self, key: String, url: String) {
+        let Some(cache) = &self.covers else {
             return;
         };
-        let (cache, url, video_id) = (cache.clone(), url.clone(), song.video_id.clone());
+        let (cache, video_id) = (cache.clone(), key);
         let proxy = self.proxy.clone();
         let spawned = std::thread::Builder::new()
             .name("cover".into())
@@ -1207,16 +1240,28 @@ impl App {
                 return;
             }
         };
-        if !self.now_playing.is_current(video_id) {
+        let for_youtube = self.now_playing.is_current(video_id);
+        let for_station = self.stations_have_controls
+            && self
+                .stations
+                .as_ref()
+                .and_then(|s| s.song.as_ref()?.image_src.as_deref())
+                .is_some_and(|url| tabs::cover_key(url) == video_id);
+        if !for_youtube && !for_station {
             return;
         }
         let (bytes, mime_type, menu_icon) = cover.into_parts();
-        self.now_playing.write().cover = Some(CoverImage {
-            video_id: video_id.to_owned(),
-            bytes: bytes.into(),
-            mime_type,
-        });
-        if let Some(tray) = self.tray.as_ref().filter(|_| !self.stations_have_controls) {
+        if for_youtube {
+            // The API reports YouTube Music's song only.
+            self.now_playing.write().cover = Some(CoverImage {
+                video_id: video_id.to_owned(),
+                bytes: bytes.into(),
+                mime_type,
+            });
+        }
+        if let Some(tray) = &self.tray
+            && (for_station || !self.stations_have_controls)
+        {
             tray.set_cover(Some(menu_icon));
         }
     }
@@ -1539,20 +1584,20 @@ impl App {
         match outcome {
             BridgeOutcome::Nothing => {}
             BridgeOutcome::Progress => {
-                self.update_presence();
+                self.update_presence(false);
                 self.update_media_session();
             }
             BridgeOutcome::TrayChanged => {
                 self.update_tray();
                 self.update_media_session();
-                self.update_presence();
-                self.update_scrobbler();
+                self.update_presence(false);
+                self.update_scrobbler(false);
             }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
                 self.update_media_session();
-                self.update_presence();
-                self.update_scrobbler();
+                self.update_presence(false);
+                self.update_scrobbler(false);
                 if self.lyrics_cfg.enabled {
                     self.start_lyrics_search(&song);
                 }
@@ -1643,17 +1688,52 @@ impl App {
         }
     }
 
-    /// Tell the scrobbler about a song change or play/pause.
-    fn update_scrobbler(&self) {
-        if let (Some(scrobbler), Some(song)) = (&self.scrobbler, &self.now_playing.read().song) {
-            scrobbler.update(song);
+    /// Tell the scrobbler about a song change or play/pause of YouTube
+    /// Music (`from_stations` false) or the stations (true). Only the tab
+    /// with the controls is passed on, and of a station only songs with an
+    /// artist, never its own name.
+    fn update_scrobbler(&self, from_stations: bool) {
+        let Some(scrobbler) = &self.scrobbler else {
+            return;
+        };
+        if from_stations != self.stations_have_controls {
+            return;
+        }
+        match self.stations.as_ref().filter(|_| from_stations) {
+            Some(stations) => {
+                if let Some(song) = stations.song.as_ref().filter(|_| stations.is_track) {
+                    scrobbler.update(song);
+                }
+            }
+            None => {
+                if let Some(song) = &self.now_playing.read().song {
+                    scrobbler.update(song);
+                }
+            }
         }
     }
 
-    /// Tell Discord what is playing (it decides itself how often to update).
-    fn update_presence(&self) {
-        if let (Some(discord), Some(song)) = (&self.discord, &self.now_playing.read().song) {
-            discord.update(song);
+    /// Tell Discord what YouTube Music (`from_stations` false) or the
+    /// stations (true) play, if that tab has the controls. Discord decides
+    /// itself how often to update.
+    fn update_presence(&self, from_stations: bool) {
+        let Some(discord) = &self.discord else {
+            return;
+        };
+        if from_stations != self.stations_have_controls {
+            return;
+        }
+        match self.stations.as_ref().filter(|_| from_stations) {
+            Some(stations) => {
+                if let Some(song) = &stations.song {
+                    discord.update(song);
+                }
+            }
+            None => {
+                if let Some(song) = &self.now_playing.read().song {
+                    discord.update(song);
+                }
+            }
         }
     }
 
@@ -1802,9 +1882,7 @@ impl App {
                     stations.webview.load_url(url)?;
                     stations.tab = tab;
                     stations.song = None;
-                    // The station that had the controls is gone: they go back
-                    // to YouTube Music until the new one plays.
-                    self.stations_have_controls = false;
+                    stations.is_track = false;
                 }
                 stations
             }
@@ -1818,6 +1896,7 @@ impl App {
                 )?,
                 tab,
                 song: None,
+                is_track: false,
                 zoom: 1.0,
             },
         };
@@ -1826,8 +1905,11 @@ impl App {
         self.stations = Some(stations);
         shown?;
         self.webview.set_visible(false)?;
-        self.update_tray();
-        self.update_media_session();
+        // The station that had the controls is gone (its page was replaced):
+        // they go back to YouTube Music until the new one plays.
+        if self.stations_have_controls && self.stations.as_ref().is_some_and(|s| s.song.is_none()) {
+            self.give_controls_to_youtube();
+        }
         Ok(())
     }
 
@@ -1857,13 +1939,18 @@ impl App {
         let Some(stations) = self.stations.as_mut() else {
             return;
         };
+        let mut cover_changed = false;
         match message {
             StationMessage::Ready => {
                 eprintln!("[stations] {}: page script ready", stations.tab.name())
             }
             StationMessage::MediaChanged { media } => {
                 let paused = stations.song.as_ref().and_then(|s| s.is_paused);
+                let old_cover = stations.song.as_ref().and_then(|s| s.image_src.clone());
                 stations.song = media.as_ref().map(|m| m.to_song(paused));
+                stations.is_track = media.as_ref().is_some_and(|m| m.is_track);
+                cover_changed =
+                    stations.song.as_ref().and_then(|s| s.image_src.clone()) != old_cover;
                 if let Some(media) = media {
                     eprintln!(
                         "[stations] {}: {} - {}",
@@ -1888,8 +1975,13 @@ impl App {
             }
         }
         if self.stations_have_controls {
+            if cover_changed {
+                self.start_station_cover_fetch();
+            }
             self.update_tray();
             self.update_media_session();
+            self.update_presence(true);
+            self.update_scrobbler(true);
         }
     }
 
@@ -1907,9 +1999,7 @@ impl App {
         if youtube_playing && !self.cfg.tabs.play_together {
             self.run_youtube_command(&PlayerCommand::Pause);
         }
-        if let Some(tray) = &self.tray {
-            tray.set_cover(None);
-        }
+        self.start_station_cover_fetch();
     }
 
     /// YouTube Music started playing while a station had the controls: give
@@ -1928,7 +2018,6 @@ impl App {
         if !youtube_playing {
             return;
         }
-        self.stations_have_controls = false;
         if !self.cfg.tabs.play_together
             && let Some(stations) = &self.stations
             && let Some(js) = tabs::command_js(&PlayerCommand::Pause)
@@ -1936,8 +2025,17 @@ impl App {
         {
             eprintln!("[webview] evaluate_script failed: {e}");
         }
+        self.give_controls_to_youtube();
+    }
+
+    /// Let the tray, the media keys, the OS media controls, Discord and the
+    /// scrobbler follow YouTube Music again.
+    fn give_controls_to_youtube(&mut self) {
+        self.stations_have_controls = false;
         self.update_tray();
         self.update_media_session();
+        self.update_presence(false);
+        self.update_scrobbler(false);
         // The cover was taken down for the station; the cache has it.
         let song = self.now_playing.read().song.clone();
         if let Some(song) = song {

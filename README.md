@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 277 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 279 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 91 tests for the injected scripts (src/*.js)
+npm test             # 93 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -336,10 +336,17 @@ and the last page of each station on the next start (`tabs.open`,
 By default only one thing plays at a time: starting a station pauses YouTube
 Music, and starting YouTube Music stops the station. *Settings > Tabs > Let
 YouTube Music and a station play at the same time* (`tabs.playTogether`) turns
-that off. The tray, the media keys and the OS
-media controls follow whichever played last. The API, `youtubemusic://` links,
-Discord, the scrobbler, lyrics, SponsorBlock and downloads stay YouTube Music
-only, and the Download menu is greyed out while a station is shown.
+that off. The tray (with the cover), the media keys, the OS media controls,
+Discord and the scrobbler follow whichever played last. The station's cover is
+the picture the page gives the browser's media session (Pandora and
+iHeartRadio; Seeburg 1000 has none). Only songs with a named artist are
+scrobbled, never a station's own name or Seeburg's fixed title, and as their
+length is unknown they count after 30 seconds. On Discord the button reads
+*Listen on Pandora* (or the station's name) instead of *Play on YouTube Music*.
+
+The API, `youtubemusic://` links, lyrics, SponsorBlock and downloads stay
+YouTube Music only, and the Download menu is greyed out while a station is
+shown.
 
 Each station stays on its own sites: a link to anywhere else, or a pop-up
 window, opens in the default browser, and a pop-up to a station page loads in
@@ -570,7 +577,8 @@ sent at once. Progress is sent at most every 15 s, as in the original.
 ### Scrobbling to Last.fm / ListenBrainz (`plugins.scrobbler`)
 
 Adds what you listen to to your Last.fm and/or ListenBrainz history. As in
-the original, a song counts once half of it has played (at most 4 minutes),
+the original, a song counts once half of it has played (at most 4 minutes;
+a radio tab's song, whose length is unknown, after 30 seconds),
 and the current song shows as "now playing". Off by default.
 
 ```json

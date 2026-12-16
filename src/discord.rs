@@ -22,7 +22,9 @@
 
 use crate::config::DiscordConfig;
 use crate::song_info::SongInfo;
+use crate::tabs::Tab;
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -181,7 +183,7 @@ pub fn activity(song: &SongInfo, cfg: &DiscordConfig, now_ms: u64) -> Value {
 
     let mut buttons = Vec::new();
     if cfg.play_on_youtube_music && !song.url.is_empty() {
-        buttons.push(json!({ "label": "Play on YouTube Music", "url": song.url }));
+        buttons.push(json!({ "label": play_label(&song.url), "url": song.url }));
     }
     if !cfg.hide_github_button {
         buttons.push(json!({ "label": "View App On GitHub", "url": env!("CARGO_PKG_REPOSITORY") }));
@@ -195,6 +197,17 @@ pub fn activity(song: &SongInfo, cfg: &DiscordConfig, now_ms: u64) -> Value {
 // -----------------------------------------------------------------------------
 // When to send (port of `updateActivity`'s throttling and the pause timeout)
 // -----------------------------------------------------------------------------
+
+/// The play button's text for `url`: the station's name for a station tab's
+/// page, else YouTube Music.
+fn play_label(url: &str) -> Cow<'static, str> {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().and_then(Tab::station_for_host))
+        .map_or(Cow::Borrowed("Play on YouTube Music"), |tab| {
+            Cow::Owned(format!("Listen on {}", tab.name()))
+        })
+}
 
 /// What the tracker wants sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -596,6 +609,14 @@ mod tests {
             .filter_map(|b| b["label"].as_str())
             .collect();
         assert_eq!(labels, ["Play on YouTube Music", "View App On GitHub"]);
+        assert_eq!(
+            play_label("https://www.iheart.com/live/kjrn/"),
+            "Listen on iHeartRadio"
+        );
+        assert_eq!(
+            play_label("https://www.pandora.com@evil.example/"),
+            "Play on YouTube Music"
+        );
     }
 
     #[test]

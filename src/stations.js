@@ -172,29 +172,48 @@
     setInterval(fetchStreamSong, CENTOVA_EVERY_MS);
   }
 
-  /** `[title, channel]`: from the player bar, or the stream / fixed title. */
   /** What the page told the browser's media session (the OS media flyout). */
-  const sessionTrack = () => {
-    const meta = navigator.mediaSession?.metadata;
-    return meta?.title ? [meta.title, meta.artist || meta.album || ''] : null;
+  const sessionMeta = () => navigator.mediaSession?.metadata ?? null;
+
+  /** The media session's largest picture (the last one listed), if any. */
+  const sessionArtwork = () => {
+    const art = sessionMeta()?.artwork;
+    return art?.length ? art[art.length - 1].src || null : null;
   };
 
-  const titleAndChannel = () => {
+  /**
+   * `[title, channel, isTrack]`: from the player bar, the media session, or
+   * the stream / fixed title. `isTrack` is true only when a song and its
+   * artist are named, so a station's name is never taken for a song.
+   * Between songs iHeartRadio puts the station's name in the title (and its
+   * description where the artist goes), so on a site with a station link a
+   * title equal to the station's name, there or in the media session's
+   * album, is not a song either.
+   */
+  const describe = () => {
     if (SITE.title) {
       const title = text(SITE.title);
-      if (title) return [title, text(SITE.artist) || text(SITE.station)];
+      if (title) {
+        const artist = text(SITE.artist);
+        const station = text(SITE.station);
+        const isStationName =
+          !!SITE.station && (title === station || title === sessionMeta()?.album);
+        return [title, artist || station, !!artist && !isStationName];
+      }
       // The player bar's markers are missing (iHeartRadio shows a plain title
-      // when it has no page to link to): use the media session instead.
-      return sessionTrack() ?? ['', ''];
+      // when it has no page to link to): use the media session instead. It
+      // can name the station as well as a song, so it is not a track.
+      const meta = sessionMeta();
+      return meta?.title ? [meta.title, meta.artist || meta.album || '', false] : ['', '', false];
     }
     // A fixed-title station counts as playing media once its player exists.
-    if (!SITE.fixedTitle || !media()) return ['', ''];
-    if (streamSong) return [streamSong.title, streamSong.artist];
-    return [SITE.fixedTitle, ''];
+    if (!SITE.fixedTitle || !media()) return ['', '', false];
+    if (streamSong) return [streamSong.title, streamSong.artist, !!streamSong.artist];
+    return [SITE.fixedTitle, '', false];
   };
 
   const currentMedia = () => {
-    const [title, channel] = titleAndChannel();
+    const [title, channel, isTrack] = describe();
     if (!title) return null;
     // The station's address when the site shows one, so resuming reopens
     // the station rather than a page about one song.
@@ -205,6 +224,8 @@
       channel,
       url: link || location.href,
       durationSeconds: null,
+      artwork: sessionArtwork(),
+      isTrack,
       isLive:
         SITE.live === true || (!!SITE.live && new RegExp(SITE.live).test(location.pathname)),
     };
@@ -214,7 +235,8 @@
   let lastPaused = null;
   const check = () => {
     const media = currentMedia();
-    const key = media ? media.id : '';
+    // The picture often arrives after the title, so it is part of the key.
+    const key = media ? `${media.id}\n${media.artwork}` : '';
     if (key !== lastMediaKey) {
       lastMediaKey = key;
       send('media-changed', { media });

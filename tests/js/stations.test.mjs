@@ -31,6 +31,8 @@ test('reports the track and play state from the player bar', () => {
     channel: 'Artist A',
     url: 'https://www.pandora.com/station/play/1',
     durationSeconds: null,
+    artwork: null,
+    isTrack: true,
     isLive: false,
   });
   // Only the play button shows: paused.
@@ -97,6 +99,54 @@ test('iHeartRadio: the station stands in for the artist, its link for the page',
   assert.equal(media.channel, 'Z100');
   assert.equal(media.url, 'https://www.iheart.com/live/z100-1469/');
   assert.equal(media.isLive, true);
+  assert.equal(media.isTrack, false, "a station's own name is not a song");
+});
+
+test("iHeartRadio: the station's own name between songs is not a song", () => {
+  const bar = (title, artist) => `
+    <div data-test="player-container">
+      <a data-test="title-link">${title}</a>
+      <a data-test="description-link">${artist}</a>
+      <a data-test="subtitle-link" href="https://www.iheart.com/live/x/">iHeart Christmas Classics</a>
+    </div>
+    <button data-test="player-play-button"></button>
+    <audio></audio>`;
+  const { messages, clock, doc } = load(['stations.js'], {
+    html: bar('Sleigh Ride', 'Andy Williams'),
+    url: 'https://www.iheart.com/live/x/',
+    siteId: 'iheartradio',
+  });
+  clock.advance(1000);
+  doc.body.innerHTML = bar('iHeart Christmas Classics', 'Christmas Classics, Commercial-Free');
+  clock.advance(1000);
+  const flags = messages
+    .filter((m) => m.type === 'media-changed')
+    .map((m) => [m.media.title, m.media.isTrack]);
+  assert.deepEqual(flags, [
+    ['Sleigh Ride', true],
+    ['iHeart Christmas Classics', false],
+  ]);
+});
+
+test('the cover comes from the media session, and a late one is sent too', () => {
+  const session = { metadata: null };
+  const { messages, clock } = load(['stations.js'], {
+    html: PANDORA_BAR,
+    url: 'https://www.pandora.com/station/play/1',
+    siteId: 'pandora',
+    before: (win) => Object.defineProperty(win.navigator, 'mediaSession', { value: session }),
+  });
+  clock.advance(1000);
+  session.metadata = {
+    title: 'Song A',
+    artwork: [
+      { src: 'https://img.example/small.jpg', sizes: '96x96' },
+      { src: 'https://img.example/big.jpg', sizes: '512x512' },
+    ],
+  };
+  clock.advance(1000);
+  const covers = messages.filter((m) => m.type === 'media-changed').map((m) => m.media.artwork);
+  assert.deepEqual(covers, [null, 'https://img.example/big.jpg']);
 });
 
 test('without the player-bar markers, the media session names the track', () => {
@@ -118,6 +168,7 @@ test('without the player-bar markers, the media session names the track', () => 
   const media = messages.find((m) => m.type === 'media-changed').media;
   assert.equal(media.title, '88.3 The Journey');
   assert.equal(media.channel, 'KJRN');
+  assert.equal(media.isTrack, false, 'the media session may name the station');
 });
 
 test('Seeburg 1000: the stream server names the song, else the fixed title shows', async () => {
@@ -131,12 +182,15 @@ test('Seeburg 1000: the stream server names the song, else the fixed title shows
   });
   await flush();
   clock.advance(1000);
-  const songs = () => messages.filter((m) => m.type === 'media-changed').map((m) => m.media.title);
+  const changes = () => messages.filter((m) => m.type === 'media-changed');
+  const songs = () => changes().map((m) => m.media.title);
   assert.deepEqual(songs(), ['Moon River']);
+  assert.equal(changes()[0].media.isTrack, true);
 
   reply = {};
   clock.advance(30_000);
   await flush();
   clock.advance(1000);
   assert.deepEqual(songs(), ['Moon River', 'Background music, 24/7']);
+  assert.equal(changes()[1].media.isTrack, false);
 });
