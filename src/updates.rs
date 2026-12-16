@@ -427,21 +427,21 @@ mod tests {
     #[test]
     fn repository_urls() {
         let api = |url: &str| GitHubReleases::from_repository(url).map(|g| g.api_url);
-        let expected = "https://api.github.com/repos/BrandonG2001/TuneForge/releases/latest";
+        let expected = "https://api.github.com/repos/Grubester2001/TuneForge/releases/latest";
         assert_eq!(
-            api("https://github.com/BrandonG2001/TuneForge")
+            api("https://github.com/Grubester2001/TuneForge")
                 .ok()
                 .as_deref(),
             Some(expected)
         );
         assert_eq!(
-            api("https://github.com/BrandonG2001/TuneForge/")
+            api("https://github.com/Grubester2001/TuneForge/")
                 .ok()
                 .as_deref(),
             Some(expected)
         );
         assert_eq!(
-            api("https://github.com/BrandonG2001/TuneForge.git")
+            api("https://github.com/Grubester2001/TuneForge.git")
                 .ok()
                 .as_deref(),
             Some(expected)

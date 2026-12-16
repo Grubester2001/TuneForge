@@ -6,7 +6,7 @@ description = "TuneForge: a native Rust desktop app for YouTube Music, ported fr
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 # Where update checks look for new releases (see src/updates.rs).
-repository = "https://github.com/BrandonG2001/TuneForge"
+repository = "https://github.com/Grubester2001/TuneForge"
 
 [dependencies]
 # Window + event loop (replaces Electron's BrowserWindow / app lifecycle).

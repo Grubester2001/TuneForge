@@ -6,6 +6,8 @@
 
 - Releases no longer carry a copy of the Windows installer under perry's old name; it was removed
   from the 1.2.0 release too.
+- The repository moved to `Grubester2001/TuneForge` with the GitHub account's new name: the update
+  check, `Cargo.toml` and the installer's links use it.
 
 ## [1.2.0] - 2026-12-14
 
