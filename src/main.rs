@@ -72,6 +72,8 @@ pub enum UserEvent {
     Bridge(String),
     /// Raw JSON message from stations.js, the station tabs' page script.
     StationBridge(String),
+    /// Load this page in the stations view (a station's pop-up window).
+    StationLoadUrl(String),
     /// Tray icon clicked.
     TrayIcon(TrayIconEvent),
     /// Tray menu item chosen.
@@ -814,6 +816,13 @@ impl App {
             UserEvent::Player(cmd) => self.run_youtube_command(&cmd),
             UserEvent::Bridge(raw) => self.on_bridge(&raw),
             UserEvent::StationBridge(raw) => self.on_station_message(&raw),
+            UserEvent::StationLoadUrl(url) => {
+                if let Some(stations) = &self.stations
+                    && let Err(e) = stations.webview.load_url(&url)
+                {
+                    eprintln!("[webview] load_url failed: {e}");
+                }
+            }
             UserEvent::LyricsReady { video_id, result } => self.on_lyrics(video_id, result),
             UserEvent::PageRequest { request, reply } => self.ask_page(&request, reply),
             UserEvent::ApiClientAuthorized(id) => self.remember_api_client(id),
@@ -1772,6 +1781,7 @@ impl App {
             let _ = self.webview.focus();
         }
         self.tab = tab;
+        self.app_menu.set_tab(tab);
         self.show_title();
         if self.cfg.tabs.open != tab {
             self.cfg.tabs.open = tab;

@@ -12,8 +12,8 @@ use tuneforge::config::{
     self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
     SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
-use tuneforge::tabs::{self, Tab};
-use wry::{WebContext, WebView, WebViewBuilder};
+use tuneforge::tabs::{self, StationRoute, Tab};
+use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
 /// Where the original sends you instead of the YouTube Premium upsell page
 /// (index.ts `will-redirect` handler). Copied verbatim from the bundle.
@@ -268,7 +268,9 @@ fn build(
 ///
 /// Every station's page script is registered: each returns early on the
 /// other sites, so switching station is only a navigation. Only pages of
-/// the three sites may send messages.
+/// the three sites may send messages, and only they show in the view:
+/// other links open in the default browser ([`tabs::station_route`]), and
+/// pop-up windows load in the view or the browser instead.
 ///
 /// WebView2 shares one browser among the views of a profile, so its
 /// browser switches must be YouTube Music's own ([`browser_args`]): other
@@ -290,6 +292,7 @@ pub fn create_stations(
     url: &str,
 ) -> wry::Result<WebView> {
     let ipc_proxy = proxy.clone();
+    let popup_proxy = proxy.clone();
     let mut builder = WebViewBuilder::new_with_web_context(web_context)
         .with_url(url)
         .with_background_color((0, 0, 0, 255))
@@ -302,6 +305,26 @@ pub fn create_stations(
             if req.uri().host().and_then(Tab::station_for_host).is_some() {
                 let _ = ipc_proxy.send_event(UserEvent::StationBridge(req.into_body()));
             }
+        })
+        // Top-level page loads; `false` cancels one.
+        .with_navigation_handler(|url| match tabs::station_route(&url) {
+            StationRoute::Stay => true,
+            StationRoute::Browser => {
+                open_in_browser(&url);
+                false
+            }
+            StationRoute::Ignore => false,
+        })
+        // `target="_blank"` links and `window.open`: never another window.
+        .with_new_window_req_handler(move |url, _features| {
+            match tabs::station_route(&url) {
+                StationRoute::Stay => {
+                    let _ = popup_proxy.send_event(UserEvent::StationLoadUrl(url));
+                }
+                StationRoute::Browser => open_in_browser(&url),
+                StationRoute::Ignore => {}
+            }
+            NewWindowResponse::Deny
         });
     for tab in Tab::STATIONS {
         builder = builder.with_initialization_script(tabs::bridge_script(tab));
@@ -326,6 +349,13 @@ pub fn create_stations(
             .default_vbox()
             .ok_or(wry::Error::UnsupportedWindowHandle)?;
         builder.build_gtk(container)
+    }
+}
+
+/// Hand `url` to the system's default browser (or mail app), logging a failure.
+fn open_in_browser(url: &str) {
+    if let Err(e) = open::that_detached(url) {
+        eprintln!("[stations] could not open {url} in the browser: {e}");
     }
 }
 

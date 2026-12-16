@@ -216,6 +216,56 @@ fn host_of(url: &str) -> Option<&str> {
     rest.split(['/', '?', '#', ':']).next()
 }
 
+/// Where a link opened on a station page goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StationRoute {
+    /// Load it in the stations view: a page of one of the stations, or a
+    /// blank or inline page the site makes itself.
+    Stay,
+    /// Open it in the default browser (or mail app): any other site.
+    Browser,
+    /// Drop it: an address the app should neither show nor hand to the
+    /// system (`file:`, `javascript:`, an unparsable link, ...).
+    Ignore,
+}
+
+/// Decide where a link opened on a station page goes ([`StationRoute`]).
+///
+/// The stations stay on their own sites, as in StreamForge: sign-ins happen
+/// on the stations' own domains, so nothing else needs to show in the app.
+///
+/// # Arguments
+///
+/// * `url` - The address being opened, as the web view reports it.
+///
+/// # Returns
+///
+/// The route to take.
+///
+/// # Examples
+///
+/// ```
+/// use tuneforge::tabs::{station_route, StationRoute};
+/// assert_eq!(station_route("https://www.iheart.com/live/"), StationRoute::Stay);
+/// assert_eq!(station_route("https://www.facebook.com/iheartradio"), StationRoute::Browser);
+/// assert_eq!(station_route("file:///C:/Windows/"), StationRoute::Ignore);
+/// ```
+pub fn station_route(url: &str) -> StationRoute {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return StationRoute::Ignore;
+    };
+    match parsed.scheme() {
+        "https" | "http" => match parsed.host_str().and_then(Tab::station_for_host) {
+            Some(_) => StationRoute::Stay,
+            None => StationRoute::Browser,
+        },
+        // Pages a site builds itself (players, sign-in frames).
+        "about" | "data" | "blob" => StationRoute::Stay,
+        "mailto" | "tel" => StationRoute::Browser,
+        _ => StationRoute::Ignore,
+    }
+}
+
 /// One message from `stations.js`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -363,6 +413,34 @@ mod tests {
         let script = bridge_script(Tab::Seeburg);
         assert!(script.contains("SITES['seeburg']"));
         assert!(!script.contains("__SITE_ID__"));
+    }
+
+    #[test]
+    fn station_links_stay_and_others_leave() {
+        for url in [
+            "https://www.pandora.com/station/play/1",
+            "https://pandora.com/",
+            "http://www.iheart.com/live/kjrn/",
+            "https://seeburg1000.com/player/",
+            "about:blank",
+            "blob:https://www.pandora.com/0b1d",
+            "data:text/html,<p>hi</p>",
+        ] {
+            assert_eq!(station_route(url), StationRoute::Stay, "{url}");
+        }
+        for url in [
+            "https://www.facebook.com/iheartradio",
+            "https://notpandora.com/",
+            // The host is evil.example; "www.pandora.com" is only a user name.
+            "https://www.pandora.com@evil.example/",
+            "https://music.youtube.com/",
+            "mailto:help@iheart.com",
+        ] {
+            assert_eq!(station_route(url), StationRoute::Browser, "{url}");
+        }
+        for url in ["file:///C:/Windows/", "javascript:alert(1)", "not a link"] {
+            assert_eq!(station_route(url), StationRoute::Ignore, "{url}");
+        }
     }
 
     #[test]
