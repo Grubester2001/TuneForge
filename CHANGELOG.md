@@ -2,25 +2,36 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
+Radio tabs: **Pandora**, **iHeartRadio** and **Seeburg 1000** next to YouTube Music.
+
 ### Added
 
-- Discord, the scrobbler and the tray cover follow the station tabs too, whichever tab played
-  last. A station's cover is the picture its page gives the media session. Only songs with a
-  named artist are scrobbled (never a station's own name), after 30 seconds, since radio pages
-  do not give a song's length. Discord's button names the station (*Listen on iHeartRadio*).
-
+- **Pandora, iHeartRadio and Seeburg 1000 tabs** in the menu bar, next to YouTube Music, with
+  the page script from StreamForge. The last tab and each station's last page are reopened on
+  the next start, and *Settings > Tabs* hides tabs you don't use.
+- One thing plays at a time: starting a station pauses YouTube Music, and starting YouTube Music
+  stops the station, unless *Settings > Tabs > Let YouTube Music and a station play at the same
+  time* is on.
+- The tray (with the cover), the media keys, the OS media controls, Discord and the scrobbler
+  follow whichever tab played last. A station's cover is the picture its page gives the media
+  session (Pandora, iHeartRadio). Only songs with a named artist are scrobbled, never a
+  station's own name, after 30 seconds since radio pages do not give a song's length. Discord's
+  button names the station (*Listen on iHeartRadio*).
 - Station tabs keep to the stations' own sites: other links and pop-ups open in the default
   browser, and a pop-up to a station page loads in the tab. The Download menu is greyed out
   while a station is shown, since it downloads YouTube Music's song.
-
-- **Pandora, iHeartRadio and Seeburg 1000 tabs** in the menu bar, next to YouTube Music, with
-  the page script from StreamForge. TuneForge shows the station's track in the tray and the OS
-  media controls, and the media keys control it. Starting a station pauses YouTube Music and
-  starting YouTube Music stops the station, unless *Settings > Tabs > Let YouTube Music and a
-  station play at the same time* is on. The last tab and each station's last page are
-  reopened on the next start. *Settings > Tabs* hides tabs you don't use.
 - iHeartRadio's track is read from the page's media session when the player bar has no title
   link (live stations without a page of their own).
+
+### Known issues
+
+- Seeburg 1000 can show "Your connection isn't private"
+  (`NET::ERR_CERTIFICATE_TRANSPARENCY_REQUIRED`) with an out-of-date WebView2 Runtime; updating
+  it fixes this.
+- The tabs are untested on Linux, where Pandora and iHeartRadio may need DRM that WebKitGTK
+  lacks.
 
 ### Changed
 
