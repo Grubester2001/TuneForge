@@ -17,6 +17,7 @@
 //! `%APPDATA%\tuneforge\config.json` instead. Unknown keys are still
 //! preserved (see the `extra` fields) so hand-edited values survive a save.
 
+use crate::tabs::TabsConfig;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -76,6 +77,9 @@ pub struct Config {
     /// General app settings.
     pub options: Options,
 
+    /// The window's tabs: the one open, each station's last page, hidden ones.
+    pub tabs: TabsConfig,
+
     /// Per-plugin settings, keyed by plugin id (e.g. `"api-server"`).
     /// Kept as raw JSON because each plugin has its own schema; use
     /// [`Config::plugin`] to read one as a typed struct.
@@ -94,6 +98,7 @@ impl Default for Config {
             window_position: WindowPosition::default(),
             url: DEFAULT_URL.to_owned(),
             options: Options::default(),
+            tabs: TabsConfig::default(),
             plugins: Map::new(),
             extra: Map::new(),
         }

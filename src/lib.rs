@@ -43,6 +43,7 @@
 //! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
 //! | (new) settings window                           | [`settings_window`]             |
 //! | `options.themes` (custom CSS)                   | [`themes`]                      |
+//! | (new) Pandora, iHeartRadio, Seeburg 1000 tabs   | [`tabs`] + `stations.js`        |
 //!
 //! ## Crate layout
 //!
@@ -78,6 +79,7 @@ pub mod settings_window;
 pub mod song_info;
 pub mod sponsorblock;
 pub mod system;
+pub mod tabs;
 pub mod themes;
 pub mod tools;
 pub mod tray;

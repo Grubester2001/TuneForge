@@ -1,8 +1,9 @@
 //! The window's menu bar (port of `src/menu.ts`).
 //!
-//! The same top-level menus as the original: **Plugins** (a switch per
-//! plugin, plus the most-used sub-options), **Options**, **View**,
-//! **Navigation** and **About**. Clicks arrive as `UserEvent::Menu` (shared
+//! First the tabs (**YouTube Music**, **Pandora**, **iHeartRadio**,
+//! **Seeburg 1000**; see `tuneforge::tabs`), then the same top-level menus as
+//! the original: **Plugins** (a switch per plugin, plus the most-used
+//! sub-options), **Options**, **View**, **Navigation** and **About**. Clicks arrive as `UserEvent::Menu` (shared
 //! with the tray menu) and are turned into [`MenuAction`]s here; what they
 //! change is decided by `tuneforge::settings`, and main.rs does the rest.
 //!
@@ -18,6 +19,7 @@ use tray_icon::menu::{
 use tuneforge::config::{Config, DownloaderConfig};
 use tuneforge::downloader::Quality;
 use tuneforge::settings::{self, MenuAction, PLUGINS, TrayMode};
+use tuneforge::tabs::Tab;
 use tuneforge::themes::ColorTheme;
 
 /// The menu bar and which item means what.
@@ -218,11 +220,26 @@ impl AppMenu {
                 )
             });
 
+        // ---- Tabs (first, as in StreamForge; none if every station is hidden) --
+        let tabs: Vec<MenuItem> = if Tab::STATIONS.iter().any(|t| cfg.tabs.is_visible(*t)) {
+            Tab::ALL
+                .into_iter()
+                .filter(|tab| cfg.tabs.is_visible(*tab))
+                .map(|tab| b.item(MenuAction::OpenTab(tab)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         let bar = Menu::new();
-        let tops = [&plugins, &options, &view, &navigation]
+        let menus = [&plugins, &options, &view, &navigation]
             .into_iter()
             .chain(download.as_ref())
             .chain([&about]);
+        let tops = tabs
+            .iter()
+            .map(|tab| tab as &dyn IsMenuItem)
+            .chain(menus.map(|menu| menu as &dyn IsMenuItem));
         for top in tops {
             if let Err(e) = bar.append(top) {
                 eprintln!("[menu] cannot add a menu: {e}");

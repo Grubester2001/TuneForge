@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 257 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 275 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 84 tests for the injected scripts (src/*.js)
+npm test             # 91 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -174,6 +174,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/bridge.rs](src/bridge.rs) | `peard:*` channels | the JS → Rust message types |
 | [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
+| [src/tabs.rs](src/tabs.rs) + [src/stations.js](src/stations.js) | (new) | the Pandora, iHeartRadio and Seeburg 1000 tabs: their pages, messages and commands |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
@@ -259,6 +260,7 @@ The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never t
 The window has a menu bar like the original's ([src/menu.rs](src/menu.rs),
 rules in [src/settings.rs](src/settings.rs)):
 
+* **YouTube Music, Pandora, iHeartRadio, Seeburg 1000:** the tabs (see *Station tabs* below).
 * **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
   *Equalizer: bass booster* and *Visualizer: waveform instead of bars*.
 * **Options:** *Settings...* (below), auto-update, resume last song, **Visual tweaks > Theme**, always on
@@ -289,7 +291,7 @@ CSS is applied after the scheme, so it can override it.
 ### Settings window
 
 *Options > Settings...* opens a window with every menu setting, grouped into
-General, Appearance, Tray, Plugins, Downloads and Advanced, plus what the menu
+General, Appearance, Tray, Tabs, Plugins, Downloads and Advanced, plus what the menu
 cannot hold: a fixed window title, the custom CSS files, the proxy, and the
 download folder and yt-dlp program. It is a separate process
 (`tuneforge --settings`, built with egui) that only edits config.json, so TuneForge
@@ -313,6 +315,34 @@ switch (greyed out while the plugin is off):
 
 The rest (Discord, the equalizer's filters, ...) is edited in config.json
 (*Advanced > Edit config.json*).
+
+### Station tabs (`tabs`)
+
+Next to YouTube Music, the menu bar opens three radio sites
+([src/tabs.rs](src/tabs.rs), page script [src/stations.js](src/stations.js), shared with
+StreamForge):
+
+| Tab | Page | What TuneForge reads |
+|---|---|---|
+| Pandora | `www.pandora.com` | track, artist, play state; play/pause, skip, replay, volume, mute |
+| iHeartRadio | `www.iheart.com` | station or track (from the player bar, else the page's media session), play state; play/stop, volume, mute |
+| Seeburg 1000 | `seeburg1000.com/player/` | the song from its stream info, else "Background music, 24/7"; play/pause, volume, mute |
+
+The stations share one web view laid over YouTube Music, which keeps playing
+in the background while you browse a station. TuneForge reopens the last tab
+and the last page of each station on the next start (`tabs.open`,
+`tabs.lastUrls`).
+
+By default only one thing plays at a time: starting a station pauses YouTube
+Music, and starting YouTube Music stops the station. *Settings > Tabs > Let
+YouTube Music and a station play at the same time* (`tabs.playTogether`) turns
+that off. The tray, the media keys and the OS
+media controls follow whichever played last. The API, `youtubemusic://` links,
+Discord, the scrobbler, lyrics, SponsorBlock and downloads stay YouTube Music
+only.
+
+*Settings > Tabs* (or the `tabs.hidden` list in config.json) hides a tab; with
+all three hidden the menu bar is as before. Hiding one needs a restart.
 
 ### Log files
 
@@ -784,6 +814,12 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 (English only).
 
 ### Known quirks
+
+- **Seeburg 1000 shows "Your connection isn't private"**
+  (`NET::ERR_CERTIFICATE_TRANSPARENCY_REQUIRED`) when the WebView2 runtime is
+  too old to know the certificate log the site's certificate is in. Updating
+  the WebView2 Runtime (or Edge) fixes it; TuneForge does not bypass
+  certificate checks.
 
 - **API volume:** `POST /volume` sets the slider, `GET /volume` returns the
   actual level. YouTube Music maps one to the other with a curve

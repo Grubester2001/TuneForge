@@ -11,6 +11,7 @@ use crate::config::{
     VisualizerConfig,
 };
 use crate::downloader::Quality;
+use crate::tabs::Tab;
 use crate::themes::ColorTheme;
 use serde_json::{Map, Value};
 
@@ -211,6 +212,12 @@ pub enum MenuAction {
     Restart,
     /// Navigation: quit.
     Quit,
+    /// Menu bar: show this tab.
+    OpenTab(Tab),
+    /// Settings window: whether this station's tab is in the menu bar.
+    ShowTab(Tab),
+    /// Settings window: let YouTube Music and a station play at once.
+    PlayTogether,
 }
 
 impl MenuAction {
@@ -258,6 +265,12 @@ impl MenuAction {
             MenuAction::CopyUrl => "Copy current URL",
             MenuAction::Restart => "Restart app",
             MenuAction::Quit => "Quit",
+            MenuAction::OpenTab(tab) => tab.name(),
+            MenuAction::ShowTab(Tab::YoutubeMusic) => "Show the YouTube Music tab",
+            MenuAction::ShowTab(Tab::Pandora) => "Show the Pandora tab",
+            MenuAction::ShowTab(Tab::Iheartradio) => "Show the iHeartRadio tab",
+            MenuAction::ShowTab(Tab::Seeburg) => "Show the Seeburg 1000 tab",
+            MenuAction::PlayTogether => "Let YouTube Music and a station play at the same time",
         }
     }
 }
@@ -340,6 +353,22 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
             Effect::Save
         }
         MenuAction::AlwaysOnTop => Effect::AlwaysOnTop(toggle(&mut o.always_on_top)),
+        // The menu bar is built at start, so a tab shows or goes after a restart.
+        MenuAction::ShowTab(tab) if tab.is_station() => {
+            let hidden = &mut cfg.tabs.hidden;
+            if let Some(at) = hidden.iter().position(|t| *t == tab) {
+                hidden.remove(at);
+            } else {
+                hidden.push(tab);
+            }
+            Effect::Restart
+        }
+        // YouTube Music's tab is always shown.
+        MenuAction::ShowTab(_) => return None,
+        MenuAction::PlayTogether => {
+            toggle(&mut cfg.tabs.play_together);
+            Effect::Save
+        }
         MenuAction::StartAtLogin => {
             toggle(&mut o.start_at_login);
             Effect::System
@@ -393,6 +422,7 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         | MenuAction::GoForward
         | MenuAction::CopyUrl
         | MenuAction::Restart
+        | MenuAction::OpenTab(_)
         | MenuAction::Quit => return None,
     })
 }
@@ -444,6 +474,8 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         MenuAction::DisableHardwareAcceleration => o.disable_hardware_acceleration,
         MenuAction::RestartOnConfigChanges => o.restart_on_config_changes,
         MenuAction::ColorTheme(theme) => o.color_theme == theme,
+        MenuAction::ShowTab(tab) => cfg.tabs.is_visible(tab),
+        MenuAction::PlayTogether => cfg.tabs.play_together,
         MenuAction::RemoveCss(_)
         | MenuAction::ImportCss
         | MenuAction::EditConfig
@@ -462,6 +494,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::GoForward
         | MenuAction::CopyUrl
         | MenuAction::Restart
+        | MenuAction::OpenTab(_)
         | MenuAction::Quit => return None,
     })
 }
@@ -586,6 +619,12 @@ pub fn compare(old: &Config, new: &Config) -> Reload {
             None if READ_WHEN_NEEDED.contains(&key.as_str()) => {}
             None => reload.restart = true,
         }
+    }
+
+    // Tabs: the menu bar is built at start. The open tab and the stations'
+    // last pages are the app's own state, like `url`.
+    if old.tabs.hidden != new.tabs.hidden {
+        reload.restart = true;
     }
 
     // Plugins: compare each one's settings *with defaults filled in*, so
@@ -773,6 +812,54 @@ mod tests {
     #[test]
     fn nothing_changed_means_nothing_to_do() {
         assert_eq!(edited(|_| {}), Reload::default());
+    }
+
+    #[test]
+    fn hiding_a_tab_needs_a_restart_but_the_open_tab_does_not() {
+        assert!(edited(|c| c.tabs.hidden.push(Tab::Seeburg)).restart);
+        assert_eq!(edited(|c| c.tabs.open = Tab::Pandora), Reload::default());
+    }
+
+    #[test]
+    fn show_tab_switches_stations_only() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            is_checked(MenuAction::ShowTab(Tab::Pandora), &cfg),
+            Some(true)
+        );
+        assert_eq!(
+            apply(MenuAction::ShowTab(Tab::Pandora), &mut cfg),
+            Some(Effect::Restart)
+        );
+        assert_eq!(cfg.tabs.hidden, vec![Tab::Pandora]);
+        assert_eq!(
+            is_checked(MenuAction::ShowTab(Tab::Pandora), &cfg),
+            Some(false)
+        );
+        assert_eq!(
+            apply(MenuAction::ShowTab(Tab::Pandora), &mut cfg),
+            Some(Effect::Restart)
+        );
+        assert!(cfg.tabs.hidden.is_empty());
+
+        assert_eq!(
+            apply(MenuAction::ShowTab(Tab::YoutubeMusic), &mut cfg),
+            None
+        );
+        assert_eq!(apply(MenuAction::OpenTab(Tab::Pandora), &mut cfg), None);
+        assert_eq!(MenuAction::OpenTab(Tab::Iheartradio).label(), "iHeartRadio");
+    }
+
+    #[test]
+    fn play_together_is_a_plain_switch() {
+        let mut cfg = Config::default();
+        assert_eq!(is_checked(MenuAction::PlayTogether, &cfg), Some(false));
+        assert_eq!(
+            apply(MenuAction::PlayTogether, &mut cfg),
+            Some(Effect::Save)
+        );
+        assert_eq!(is_checked(MenuAction::PlayTogether, &cfg), Some(true));
+        assert_eq!(edited(|c| c.tabs.play_together = true), Reload::default());
     }
 
     #[test]

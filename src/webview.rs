@@ -1,5 +1,5 @@
-//! The web view that shows music.youtube.com: creation, injected scripts,
-//! navigation rules and zoom.
+//! The web views: music.youtube.com (creation, injected scripts, navigation
+//! rules and zoom), and the station tabs' ([`create_stations`]).
 //!
 //! ORIGIN: the `BrowserWindow` / `webContents` setup in `src/index.ts`.
 
@@ -12,6 +12,7 @@ use tuneforge::config::{
     self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
     SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
+use tuneforge::tabs::{self, Tab};
 use wry::{WebContext, WebView, WebViewBuilder};
 
 /// Where the original sends you instead of the YouTube Premium upsell page
@@ -259,6 +260,101 @@ fn build(
             .ok_or(wry::Error::UnsupportedWindowHandle)?;
         builder.build_gtk(container)
     }
+}
+
+/// Create the web view of the station tabs (Pandora, iHeartRadio, Seeburg
+/// 1000; see `tuneforge::tabs`), showing `url`, in the same browser profile
+/// as YouTube Music.
+///
+/// Every station's page script is registered: each returns early on the
+/// other sites, so switching station is only a navigation. Only pages of
+/// the three sites may send messages.
+///
+/// WebView2 shares one browser among the views of a profile, so its
+/// browser switches must be YouTube Music's own ([`browser_args`]): other
+/// switches fail with `0x8007139F` ("not in the correct state").
+///
+/// On Windows it is a child view the app sizes itself ([`fill_window`]):
+/// YouTube Music's full-window view already handles the window's resizing.
+/// On Linux it goes into the window's GTK box, where a hidden view gives
+/// its space to the shown one.
+///
+/// # Errors
+///
+/// Returns wry's error if the web view cannot be created.
+pub fn create_stations(
+    window: &Window,
+    cfg: &Config,
+    proxy: &EventLoopProxy<UserEvent>,
+    web_context: &mut WebContext,
+    url: &str,
+) -> wry::Result<WebView> {
+    let ipc_proxy = proxy.clone();
+    let mut builder = WebViewBuilder::new_with_web_context(web_context)
+        .with_url(url)
+        .with_background_color((0, 0, 0, 255))
+        // Seeburg 1000 starts its stream without a click.
+        .with_autoplay(true)
+        .with_devtools(cfg!(debug_assertions))
+        // Ctrl+scroll and Ctrl+= / Ctrl+- / Ctrl+0, as on YouTube Music.
+        .with_hotkeys_zoom(true)
+        .with_ipc_handler(move |req| {
+            if req.uri().host().and_then(Tab::station_for_host).is_some() {
+                let _ = ipc_proxy.send_event(UserEvent::StationBridge(req.into_body()));
+            }
+        });
+    for tab in Tab::STATIONS {
+        builder = builder.with_initialization_script(tabs::bridge_script(tab));
+    }
+
+    #[cfg(windows)]
+    {
+        use wry::WebViewBuilderExtWindows;
+        if let Some(args) = browser_args(cfg) {
+            builder = builder.with_additional_browser_args(args);
+        }
+        builder
+            .with_bounds(window_bounds(window))
+            .build_as_child(window)
+    }
+    #[cfg(not(windows))]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let _ = cfg;
+        let container = window
+            .default_vbox()
+            .ok_or(wry::Error::UnsupportedWindowHandle)?;
+        builder.build_gtk(container)
+    }
+}
+
+/// The window's whole client area, in physical pixels.
+#[cfg(windows)]
+fn window_bounds(window: &Window) -> wry::Rect {
+    let size = window.inner_size();
+    wry::Rect {
+        position: wry::dpi::PhysicalPosition::new(0, 0).into(),
+        size: wry::dpi::PhysicalSize::new(size.width, size.height).into(),
+    }
+}
+
+/// Size a child view (the stations) to the window's client area, after the
+/// window was resized. A minimized window reports zero, which is skipped so
+/// the page keeps its layout. Linux: GTK sizes the view, nothing to do.
+pub fn fill_window(webview: &WebView, window: &Window) {
+    #[cfg(windows)]
+    {
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        if let Err(e) = webview.set_bounds(window_bounds(window)) {
+            eprintln!("[webview] cannot size the stations view: {e}");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (webview, window);
 }
 
 /// Extra Chromium switches for WebView2 (Windows only).
