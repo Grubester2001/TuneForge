@@ -22,7 +22,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
 use tao::window::{Fullscreen, ProgressBarState, ProgressState, Window};
 use tokio::sync::oneshot;
 use tray_icon::menu::MenuEvent;
@@ -45,6 +45,7 @@ use tuneforge::http::HttpFetch;
 use tuneforge::lyrics::{self, HttpLrcLib, LyricsError};
 use tuneforge::media_keys::{self, GlobalKeys};
 use tuneforge::media_session::{self, MediaAction, MediaSession};
+use tuneforge::mini_player::{self, MiniCommand, MiniPlayerConfig};
 use tuneforge::notifications::{self, Announcer, Notice};
 use tuneforge::player::PlayerCommand;
 use tuneforge::scrobbler::{self, Scrobbler};
@@ -81,6 +82,8 @@ pub enum UserEvent {
     TrayIcon(TrayIconEvent),
     /// Tray menu item chosen.
     Menu(MenuEvent),
+    /// The mini player's page asked for something (see `tuneforge::mini_player`).
+    MiniPlayer(MiniCommand),
     /// A global media key was pressed.
     HotKey(GlobalHotKeyEvent),
     /// Another copy of the app was launched with these arguments.
@@ -331,6 +334,8 @@ fn run() -> anyhow::Result<()> {
         window,
         webview,
         stations: None,
+        mini: None,
+        mini_toggle_requested: false,
         web_context,
         tab: Tab::YoutubeMusic,
         stations_have_controls: false,
@@ -360,7 +365,7 @@ fn run() -> anyhow::Result<()> {
         app.open_tab(start_tab);
     }
     // `move` hands `app` to the closure, which the loop calls once per event.
-    event_loop.run(move |event, _target, control_flow| app.on_event(event, control_flow))
+    event_loop.run(move |event, target, control_flow| app.on_event(event, target, control_flow))
 }
 
 /// In the ad blocker's "With blocklists" mode: hook request blocking into
@@ -733,6 +738,12 @@ struct Stations {
     zoom: f64,
 }
 
+/// The mini player's window and its web view (dropped first, as declared).
+struct MiniPlayer {
+    webview: WebView,
+    window: Window,
+}
+
 /// The song notifications' state.
 #[derive(Default)]
 struct Notices {
@@ -765,6 +776,11 @@ struct App {
     webview: WebView,
     /// The station tabs, once one has been opened.
     stations: Option<Stations>,
+    /// The mini player, while it is open.
+    mini: Option<MiniPlayer>,
+    /// *View > Mini player* was chosen: open or close it once the event loop
+    /// can create windows (see [`App::on_event`]).
+    mini_toggle_requested: bool,
     /// WebView2's profile; must outlive the web views (fields are dropped
     /// in the order they are declared).
     web_context: WebContext,
@@ -824,15 +840,33 @@ struct App {
 }
 
 impl App {
-    /// Handle one event, then schedule the next wake-up.
-    fn on_event(&mut self, event: Event<'_, UserEvent>, control_flow: &mut ControlFlow) {
+    /// Handle one event, then schedule the next wake-up. `target` creates
+    /// windows (the mini player).
+    fn on_event(
+        &mut self,
+        event: Event<'_, UserEvent>,
+        target: &EventLoopWindowTarget<UserEvent>,
+        control_flow: &mut ControlFlow,
+    ) {
         match event {
+            Event::WindowEvent {
+                event, window_id, ..
+            } if self
+                .mini
+                .as_ref()
+                .is_some_and(|m| m.window.id() == window_id) =>
+            {
+                self.on_mini_window_event(&event);
+            }
             Event::WindowEvent {
                 event, window_id, ..
             } if window_id == self.window.id() => self.on_window_event(&event, control_flow),
             Event::UserEvent(user_event) => self.on_user_event(user_event, control_flow),
             Event::LoopDestroyed => self.save_now(),
             _ => {}
+        }
+        if std::mem::take(&mut self.mini_toggle_requested) {
+            self.toggle_mini_player(target);
         }
 
         // Flush a pending (debounced) config save if its time has come, then
@@ -901,6 +935,11 @@ impl App {
                 Some(MediaAction::Raise) => self.show_window(),
                 Some(MediaAction::Quit) => self.quit(control_flow),
                 None => {}
+            },
+            UserEvent::MiniPlayer(command) => match command.player_command() {
+                Some(cmd) => self.run_command(&cmd),
+                None if command == MiniCommand::ShowApp => self.show_window(),
+                None => self.update_mini_player(),
             },
             UserEvent::Taskbar(TaskbarEvent::Created) => {
                 if let Some(taskbar) = self.taskbar.as_mut() {
@@ -1469,6 +1508,12 @@ impl App {
             Effect::Theme => {
                 self.app_menu.set_css_files(&self.cfg.options.themes);
                 self.apply_theme();
+                // Its page has the colours built in; "ready" refills it.
+                if let Some(mini) = &self.mini
+                    && let Err(e) = mini.webview.load_html(&mini_player::page(&self.cfg))
+                {
+                    eprintln!("[mini-player] cannot apply the theme: {e}");
+                }
             }
             Effect::System => apply_system_settings(&self.cfg),
             Effect::WindowTitle => {
@@ -1578,6 +1623,7 @@ impl App {
             MenuAction::ZoomIn => self.zoom_by(Some(1.1)),
             MenuAction::ZoomOut => self.zoom_by(Some(1.0 / 1.1)),
             MenuAction::ZoomReset => self.zoom_by(None),
+            MenuAction::MiniPlayer => self.mini_toggle_requested = true,
             MenuAction::ToggleFullscreen => {
                 let on = self.window.fullscreen().is_none();
                 self.window
@@ -1801,9 +1847,82 @@ impl App {
         });
     }
 
+    /// The song of the tab that has the controls.
+    fn controls_song(&self) -> Option<SongInfo> {
+        match self
+            .stations
+            .as_ref()
+            .filter(|_| self.stations_have_controls)
+        {
+            Some(stations) => stations.song.clone(),
+            None => self.now_playing.read().song.clone(),
+        }
+    }
+
+    /// Show the song of the tab that has the controls in the mini player.
+    fn update_mini_player(&self) {
+        if let Some(mini) = &self.mini {
+            let script = mini_player::update_script(self.controls_song().as_ref());
+            if let Err(e) = mini.webview.evaluate_script(&script) {
+                eprintln!("[mini-player] update failed: {e}");
+            }
+        }
+    }
+
+    /// Open the mini player, or close it if it is open.
+    fn toggle_mini_player(&mut self, target: &EventLoopWindowTarget<UserEvent>) {
+        if self.mini.take().is_some() {
+            return; // dropping it closed the window
+        }
+        let settings: MiniPlayerConfig = self.cfg.plugin(mini_player::PLUGIN_ID);
+        let window = match window::create_mini(target, &settings) {
+            Ok(window) => window,
+            Err(e) => {
+                eprintln!("[mini-player] cannot open the window: {e}");
+                return;
+            }
+        };
+        match webview::create_mini_player(&window, &self.cfg, &self.proxy, &mut self.web_context) {
+            Ok(webview) => {
+                window.set_visible(true);
+                self.mini = Some(MiniPlayer { webview, window });
+            }
+            Err(e) => eprintln!("[mini-player] cannot create its view: {e}"),
+        }
+    }
+
+    /// The mini player's window: closing closes it; moving and resizing are
+    /// remembered (`plugins.picture-in-picture`).
+    fn on_mini_window_event(&mut self, event: &WindowEvent<'_>) {
+        match event {
+            WindowEvent::CloseRequested => self.mini = None,
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                let Some(mini) = &self.mini else { return };
+                let scale = mini.window.scale_factor();
+                // A minimized window reports nothing useful.
+                if mini.window.is_minimized() {
+                    return;
+                }
+                let Ok(position) = mini.window.outer_position() else {
+                    return;
+                };
+                let position = position.to_logical::<f64>(scale);
+                let size = mini.window.inner_size().to_logical::<f64>(scale);
+                let mut settings: MiniPlayerConfig = self.cfg.plugin(mini_player::PLUGIN_ID);
+                if settings.remember([position.x, position.y], [size.width, size.height]) {
+                    self.cfg.set_plugin(mini_player::PLUGIN_ID, &settings);
+                    self.saver.request_save();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Show the song and play state of the tab that has the controls in the
-    /// OS media controls and on the taskbar's play/pause button.
+    /// OS media controls, on the taskbar's play/pause button and in the mini
+    /// player.
     fn update_media_session(&mut self) {
+        self.update_mini_player();
         if let Some(taskbar) = self.taskbar.as_mut() {
             let playing = match self
                 .stations

@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- The mini player's page (src/mini_player.rs fills in the colours and the
+     script). Icons are inline SVG paths, so nothing is loaded but the cover. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>TuneForge mini player</title>
+<style>
+:root{/*COLORS*/--accent:#f03}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--fg);
+  font:14px "Segoe UI",Roboto,Cantarell,"Noto Sans",sans-serif;user-select:none}
+body{display:flex;flex-direction:column}
+#art{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;
+  padding:12px 12px 0;cursor:pointer}
+#cover{max-width:100%;max-height:100%;object-fit:contain;border-radius:4px}
+#placeholder{width:60%;aspect-ratio:1;border-radius:4px;background:var(--surface)}
+#info{padding:10px 14px 0}
+#title,#artist{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#title{font-weight:600}
+#artist{color:var(--dim);font-size:13px;margin-top:2px}
+#bar{height:3px;margin:10px 14px 0;border-radius:2px;background:var(--surface)}
+#fill{height:100%;width:0;border-radius:2px;background:var(--accent)}
+#controls{display:flex;justify-content:center;gap:12px;padding:6px 0 10px}
+button{width:44px;height:44px;border:0;border-radius:50%;background:none;color:var(--fg);
+  cursor:pointer;display:grid;place-items:center}
+button:hover,button:focus-visible{background:var(--surface);outline:none}
+svg{width:26px;height:26px;fill:currentColor}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="art" title="Show TuneForge">
+  <img id="cover" alt="" hidden>
+  <div id="placeholder"></div>
+</div>
+<div id="info">
+  <div id="title">Nothing playing</div>
+  <div id="artist"></div>
+</div>
+<div id="bar" hidden><div id="fill"></div></div>
+<div id="controls">
+  <button id="previous" type="button" title="Previous" aria-label="Previous">
+    <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
+  </button>
+  <button id="playPause" type="button" title="Play" aria-label="Play">
+    <svg viewBox="0 0 24 24"><path id="playIcon" d="M8 5v14l11-7z"/></svg>
+  </button>
+  <button id="next" type="button" title="Next" aria-label="Next">
+    <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6z"/></svg>
+  </button>
+</div>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

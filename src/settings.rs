@@ -237,6 +237,8 @@ pub enum MenuAction {
     ZoomReset,
     /// View: full screen on/off.
     ToggleFullscreen,
+    /// View: open or close the mini player.
+    MiniPlayer,
     /// Navigation: back.
     GoBack,
     /// Navigation: forward.
@@ -297,6 +299,7 @@ impl MenuAction {
             MenuAction::ZoomOut => "Zoom out (Ctrl+-)",
             MenuAction::ZoomReset => "Reset zoom (Ctrl+0)",
             MenuAction::ToggleFullscreen => "Toggle full screen",
+            MenuAction::MiniPlayer => "Mini player",
             MenuAction::GoBack => "Go back",
             MenuAction::GoForward => "Go forward",
             MenuAction::CopyUrl => "Copy current URL",
@@ -467,6 +470,7 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
         | MenuAction::ZoomOut
         | MenuAction::ZoomReset
         | MenuAction::ToggleFullscreen
+        | MenuAction::MiniPlayer
         | MenuAction::GoBack
         | MenuAction::GoForward
         | MenuAction::CopyUrl
@@ -547,6 +551,7 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
         | MenuAction::ZoomOut
         | MenuAction::ZoomReset
         | MenuAction::ToggleFullscreen
+        | MenuAction::MiniPlayer
         | MenuAction::GoBack
         | MenuAction::GoForward
         | MenuAction::CopyUrl
@@ -592,21 +597,27 @@ const READ_WHEN_NEEDED: [&str; 6] = [
 /// own, not-yet-saved state, never a reason to restart.
 const WRITTEN_BY_APP_TOP: [&str; 4] = ["window-size", "window-position", "window-maximized", "url"];
 /// The same, inside plugins (JSON pointers).
-const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
+const WRITTEN_BY_APP_PLUGINS: [&str; 5] = [
     "/plugins/precise-volume/savedVolume",
+    "/plugins/picture-in-picture/pip-position",
+    "/plugins/picture-in-picture/pip-size",
     "/plugins/video-toggle/hideVideo",
     "/plugins/scrobbler/scrobblers/lastfm/sessionKey",
 ];
 /// Plugin settings read when they are used (a download reads its folder
 /// and program when it starts; a notification reads its options when it is
-/// shown), so a change needs no restart.
-const READ_WHEN_NEEDED_PLUGINS: [&str; 6] = [
+/// shown, and the mini player its own when it opens), so a change needs no
+/// restart.
+const READ_WHEN_NEEDED_PLUGINS: [&str; 9] = [
     "/plugins/downloader/downloadFolder",
     "/plugins/downloader/ytDlpPath",
     "/plugins/downloader/audioFormat",
     "/plugins/downloader/useSignIn",
     "/plugins/notifications/unpauseNotification",
     "/plugins/notifications/urgency",
+    "/plugins/picture-in-picture/alwaysOnTop",
+    "/plugins/picture-in-picture/savePosition",
+    "/plugins/picture-in-picture/saveSize",
 ];
 
 /// A plugin's settings with defaults filled in (through its typed config);
@@ -632,6 +643,7 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "crossfade" => typed::<CrossfadeConfig>(cfg, id),
         "skip-silences" => typed::<SkipSilencesConfig>(cfg, id),
         "playback-speed" => typed::<PlaybackSpeedConfig>(cfg, id),
+        crate::mini_player::PLUGIN_ID => typed::<crate::mini_player::MiniPlayerConfig>(cfg, id),
         "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
         "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
         "scrobbler" => typed::<ScrobblerConfig>(cfg, id),

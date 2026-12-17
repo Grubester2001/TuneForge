@@ -166,6 +166,7 @@ impl AppMenu {
         let zoom_out = b.item(MenuAction::ZoomOut);
         let zoom_reset = b.item(MenuAction::ZoomReset);
         let fullscreen = b.item(MenuAction::ToggleFullscreen);
+        let mini_player = b.item(MenuAction::MiniPlayer);
         let (sep6, sep7) = (separator(), separator());
         let view = submenu(
             "View",
@@ -177,6 +178,7 @@ impl AppMenu {
                 &zoom_reset,
                 &sep7,
                 &fullscreen,
+                &mini_player,
             ],
         );
 
