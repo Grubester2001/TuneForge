@@ -23,6 +23,13 @@
 - **Skip silences** (*Plugins > Skip silences*, off by default): silent parts of a song are
   jumped over in 0.25-second steps; *only at the start of a song* limits it to the lead-in.
 
+### Fixed
+
+- With a station tab open, or TuneForge started on one, YouTube Music could not start a song
+  (from the media keys, the tray, the taskbar or the API) until its tab was shown: it stayed
+  "buffering", because the hidden page did not load new songs. On Windows, YouTube Music now
+  stays shown under the station view, which covers it.
+
 ### Security
 
 - Secrets are no longer stored in config.json. The API server's signing key, the Last.fm
