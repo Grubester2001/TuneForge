@@ -9,8 +9,9 @@ use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use tuneforge::config::{
-    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PreciseVolumeConfig,
-    SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
+    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PlaybackSpeedConfig,
+    PreciseVolumeConfig, SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
+    VisualizerConfig,
 };
 use tuneforge::tabs::{self, StationRoute, Tab};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
@@ -181,6 +182,11 @@ fn build(
             &json!({ "type": visualizer.kind }),
             include_str!("visualizer.js"),
         ));
+    }
+
+    // Playback speed: the button in the player bar; no settings.
+    if cfg.plugin::<PlaybackSpeedConfig>("playback-speed").enabled {
+        builder = builder.with_initialization_script(include_str!("playback_speed.js"));
     }
 
     // SponsorBlock: the skipping half; Rust looks the segments up.

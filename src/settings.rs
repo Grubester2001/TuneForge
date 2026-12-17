@@ -8,7 +8,7 @@
 
 use crate::config::{
     AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
-    NotificationsConfig, TaskbarMediaControlConfig, VisualizerConfig,
+    NotificationsConfig, PlaybackSpeedConfig, TaskbarMediaControlConfig, VisualizerConfig,
 };
 use crate::downloader::Quality;
 use crate::tabs::Tab;
@@ -30,7 +30,7 @@ pub struct PluginSwitch {
 }
 
 /// Every plugin in the Plugins menu, alphabetical by label.
-pub const PLUGINS: [PluginSwitch; 14] = [
+pub const PLUGINS: [PluginSwitch; 15] = [
     PluginSwitch {
         id: "do-not-track",
         label: "Ad blocker",
@@ -70,6 +70,12 @@ pub const PLUGINS: [PluginSwitch; 14] = [
     PluginSwitch {
         id: "notifications",
         label: "Notifications",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "playback-speed",
+        label: "Playback speed",
         flag: "enabled",
         default: false,
     },
@@ -597,6 +603,7 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "downloader" => typed::<DownloaderConfig>(cfg, id),
         "equalizer" => typed::<EqualizerConfig>(cfg, id),
         "notifications" => typed::<NotificationsConfig>(cfg, id),
+        "playback-speed" => typed::<PlaybackSpeedConfig>(cfg, id),
         "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
         "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
         "scrobbler" => typed::<ScrobblerConfig>(cfg, id),
@@ -726,6 +733,7 @@ mod tests {
                 "downloader" => typed_default::<DownloaderConfig>(plugin.flag),
                 "equalizer" => typed_default::<EqualizerConfig>(plugin.flag),
                 "notifications" => typed_default::<NotificationsConfig>(plugin.flag),
+                "playback-speed" => typed_default::<PlaybackSpeedConfig>(plugin.flag),
                 "shortcuts" => typed_default::<ShortcutsConfig>(plugin.flag),
                 "precise-volume" => typed_default::<PreciseVolumeConfig>(plugin.flag),
                 "scrobbler" => typed_default::<ScrobblerConfig>(plugin.flag),

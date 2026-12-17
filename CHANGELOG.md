@@ -13,6 +13,9 @@
 - **Taskbar media controls** (*Plugins > Taskbar media controls (Windows)*, off by default):
   previous, play/pause and next buttons in the taskbar's window preview. They control the tab
   that played last, and the middle button shows play or pause.
+- **Playback speed** (*Plugins > Playback speed*, off by default): a speed button in the player
+  bar. Click for the next of 0.5x to 2x, scroll for 0.05x steps (0.25x to 4x), right-click for
+  1x. The pitch is kept, and the speed lasts from song to song.
 
 ### Security
 
