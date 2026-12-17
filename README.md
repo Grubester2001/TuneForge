@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 286 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 294 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -269,7 +269,8 @@ rules in [src/settings.rs](src/settings.rs)):
 
 * **YouTube Music, Pandora, iHeartRadio, Seeburg 1000:** the tabs (see *Station tabs* below).
 * **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
-  *Equalizer: bass booster* and *Visualizer: waveform instead of bars*.
+  *Equalizer: bass booster*, *Visualizer: waveform instead of bars* and
+  *Notifications: also when playback resumes*.
 * **Options:** *Settings...* (below), auto-update, resume last song, **Visual tweaks > Theme**, always on
   top, start at login, open `youtubemusic://` links, tray mode and play/pause on
   click, and **Advanced options** (user agent, hardware acceleration, restart on
@@ -581,6 +582,32 @@ itself, and reconnects if Discord is started later.
 (a named pipe on Windows, a socket on Linux). Song, pause and seek changes are
 sent at once. Progress is sent at most every 15 s, as in the original.
 
+### Notifications (`plugins.notifications`)
+
+Shows a notification when a song starts: its title, the artist and album, and
+the cover. It works for the station tabs too, for songs with a named artist
+(not a station's own name). Off by default, as in the original. Turn it on in
+*Plugins > Notifications* (a restart follows);
+*Plugins > Notifications: also when playback resumes* also announces a paused
+song that plays again (no restart needed).
+
+```json
+"notifications": { "enabled": true, "unpauseNotification": false, "urgency": "normal" }
+```
+
+| Key | Meaning |
+|---|---|
+| `unpauseNotification` | also announce a song that plays again after a pause |
+| `urgency` | `low`, `normal` or `critical` (Windows: stays until dismissed) |
+
+On Windows they are toasts, listed under *TuneForge* in *Settings > System >
+Notifications*, where Windows lets you mute them or change how they show. For
+that, TuneForge registers its name and icon for the current user
+(`HKCU\Software\Classes\AppUserModelId\TuneForge.Player`, with the icon in
+`%LOCALAPPDATA%\tuneforge`). The uninstaller removes both. On Linux they go to the
+desktop's notification service (D-Bus). The original's buttons on the
+notification (`interactive` and the related keys) are not ported.
+
 ### Scrobbling to Last.fm / ListenBrainz (`plugins.scrobbler`)
 
 Adds what you listen to to your Last.fm and/or ListenBrainz history. As in
@@ -803,7 +830,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

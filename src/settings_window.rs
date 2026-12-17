@@ -137,9 +137,10 @@ const SCROBBLER_RULES: [ScrobblerRule; 3] = [
 const LASTFM_SIGN_OUT: &str = "Sign out of Last.fm";
 
 /// Plugin sub-options, shown under their plugin (plugin id, option).
-const PLUGIN_OPTIONS: [(&str, MenuAction); 3] = [
+const PLUGIN_OPTIONS: [(&str, MenuAction); 4] = [
     ("do-not-track", MenuAction::AdblockBlocklists),
     ("equalizer", MenuAction::BassBooster),
+    ("notifications", MenuAction::NotifyOnResume),
     ("visualizer", MenuAction::VisualizerWave),
 ];
 

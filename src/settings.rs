@@ -8,7 +8,7 @@
 
 use crate::config::{
     AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
-    VisualizerConfig,
+    NotificationsConfig, VisualizerConfig,
 };
 use crate::downloader::Quality;
 use crate::tabs::Tab;
@@ -30,7 +30,7 @@ pub struct PluginSwitch {
 }
 
 /// Every plugin in the Plugins menu, alphabetical by label.
-pub const PLUGINS: [PluginSwitch; 12] = [
+pub const PLUGINS: [PluginSwitch; 13] = [
     PluginSwitch {
         id: "do-not-track",
         label: "Ad blocker",
@@ -66,6 +66,12 @@ pub const PLUGINS: [PluginSwitch; 12] = [
         label: "Media keys",
         flag: "mediaKeys",
         default: true,
+    },
+    PluginSwitch {
+        id: "notifications",
+        label: "Notifications",
+        flag: "enabled",
+        default: false,
     },
     PluginSwitch {
         id: "precise-volume",
@@ -150,6 +156,8 @@ pub enum MenuAction {
     BassBooster,
     /// Visualizer draws the waveform (else bars).
     VisualizerWave,
+    /// Notifications also when a paused song plays again.
+    NotifyOnResume,
     /// Options: check for updates.
     AutoUpdates,
     /// Options: resume the last song on start.
@@ -229,6 +237,7 @@ impl MenuAction {
             MenuAction::AdblockBlocklists => "Ad blocker: use filter lists",
             MenuAction::BassBooster => "Equalizer: bass booster",
             MenuAction::VisualizerWave => "Visualizer: waveform instead of bars",
+            MenuAction::NotifyOnResume => "Notifications: also when playback resumes",
             MenuAction::AutoUpdates => "Auto-update",
             MenuAction::ResumeOnStart => "Resume last song when app starts",
             MenuAction::AlwaysOnTop => "Always on top",
@@ -335,6 +344,12 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
             vis.kind = if vis.kind == "wave" { "vudio" } else { "wave" }.to_owned();
             cfg.set_plugin("visualizer", &vis);
             Effect::Restart
+        }
+        MenuAction::NotifyOnResume => {
+            let mut notifications: NotificationsConfig = cfg.plugin("notifications");
+            toggle(&mut notifications.unpause_notification);
+            cfg.set_plugin("notifications", &notifications);
+            Effect::Save
         }
         MenuAction::AutoUpdates => {
             toggle(&mut o.auto_updates);
@@ -456,6 +471,10 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
                 == Some(true)
         }
         MenuAction::VisualizerWave => cfg.plugin::<VisualizerConfig>("visualizer").kind == "wave",
+        MenuAction::NotifyOnResume => {
+            cfg.plugin::<NotificationsConfig>("notifications")
+                .unpause_notification
+        }
         MenuAction::AutoUpdates => o.auto_updates,
         MenuAction::ResumeOnStart => o.resume_on_start,
         MenuAction::AlwaysOnTop => o.always_on_top,
@@ -541,12 +560,15 @@ const WRITTEN_BY_APP_PLUGINS: [&str; 3] = [
     "/plugins/scrobbler/scrobblers/lastfm/sessionKey",
 ];
 /// Plugin settings read when they are used (a download reads its folder
-/// and program when it starts), so a change needs no restart.
-const READ_WHEN_NEEDED_PLUGINS: [&str; 4] = [
+/// and program when it starts; a notification reads its options when it is
+/// shown), so a change needs no restart.
+const READ_WHEN_NEEDED_PLUGINS: [&str; 6] = [
     "/plugins/downloader/downloadFolder",
     "/plugins/downloader/ytDlpPath",
     "/plugins/downloader/audioFormat",
     "/plugins/downloader/useSignIn",
+    "/plugins/notifications/unpauseNotification",
+    "/plugins/notifications/urgency",
 ];
 
 /// A plugin's settings with defaults filled in (through its typed config);
@@ -568,6 +590,7 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "discord" => typed::<DiscordConfig>(cfg, id),
         "downloader" => typed::<DownloaderConfig>(cfg, id),
         "equalizer" => typed::<EqualizerConfig>(cfg, id),
+        "notifications" => typed::<NotificationsConfig>(cfg, id),
         "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
         "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
         "scrobbler" => typed::<ScrobblerConfig>(cfg, id),
@@ -695,6 +718,7 @@ mod tests {
                 "discord" => typed_default::<DiscordConfig>(plugin.flag),
                 "downloader" => typed_default::<DownloaderConfig>(plugin.flag),
                 "equalizer" => typed_default::<EqualizerConfig>(plugin.flag),
+                "notifications" => typed_default::<NotificationsConfig>(plugin.flag),
                 "shortcuts" => typed_default::<ShortcutsConfig>(plugin.flag),
                 "precise-volume" => typed_default::<PreciseVolumeConfig>(plugin.flag),
                 "scrobbler" => typed_default::<ScrobblerConfig>(plugin.flag),
@@ -748,6 +772,14 @@ mod tests {
         assert_eq!(is_checked(MenuAction::BassBooster, &cfg), Some(true));
         apply(MenuAction::VisualizerWave, &mut cfg);
         assert_eq!(cfg.plugins["visualizer"]["type"], "wave");
+
+        assert_eq!(is_checked(MenuAction::NotifyOnResume, &cfg), Some(false));
+        assert_eq!(
+            apply(MenuAction::NotifyOnResume, &mut cfg),
+            Some(Effect::Save)
+        );
+        assert_eq!(cfg.plugins["notifications"]["unpauseNotification"], true);
+        assert_eq!(is_checked(MenuAction::NotifyOnResume, &cfg), Some(true));
     }
 
     #[test]

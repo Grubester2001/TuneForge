@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Notifications plugin** (*Plugins > Notifications*, off by default): a notification with
+  the title, artist, album and cover when a song starts, on YouTube Music and on the station
+  tabs. *Notifications: also when playback resumes* also announces a song that plays again
+  after a pause, and `urgency` (low, normal, critical) is read from config.json. On Windows the
+  toasts carry TuneForge's name and icon, registered for the current user and removed by the
+  uninstaller.
+
 ### Security
 
 - Secrets are no longer stored in config.json. The API server's signing key, the Last.fm
