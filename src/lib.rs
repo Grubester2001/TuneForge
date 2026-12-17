@@ -36,6 +36,7 @@
 //! | "discord" plugin (Rich Presence)                | [`discord`]                     |
 //! | "downloader" plugin (yt-dlp here)               | [`downloader`]                  |
 //! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
+//! | "notifications" plugin                          | [`notifications`]               |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -68,6 +69,7 @@ pub mod logfile;
 pub mod lyrics;
 pub mod media_keys;
 pub mod media_session;
+pub mod notifications;
 pub mod offline;
 pub mod pickers;
 pub mod player;

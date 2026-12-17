@@ -683,6 +683,45 @@ impl Default for DiscordConfig {
     }
 }
 
+/// `plugins.notifications` — a desktop notification when a song starts, see
+/// src/notifications.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/notifications/index.ts):
+/// `{ enabled: false, unpauseNotification: false, urgency: 'normal',
+///    interactive: true, toastStyle: 1, refreshOnPlayPause: false,
+///    trayControls: true, hideButtonText: false }`
+///
+/// DIFFERENCES: the buttons on the notification (`interactive`,
+/// `toastStyle`, `trayControls`, `hideButtonText`) are not ported; those
+/// keys are kept but unused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NotificationsConfig {
+    /// Show a notification when a song starts.
+    pub enabled: bool,
+    /// Also when a paused song plays again.
+    pub unpause_notification: bool,
+    /// How insistent it is: `low`, `normal` or `critical` (stays until
+    /// dismissed).
+    pub urgency: NotificationUrgency,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// `plugins.notifications.urgency`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationUrgency {
+    /// Shown quietly (Linux: may skip the pop-up).
+    Low,
+    /// The usual pop-up.
+    #[default]
+    Normal,
+    /// Stays on screen until dismissed.
+    Critical,
+}
+
 /// `plugins.scrobbler` — Last.fm and ListenBrainz, see src/scrobbler.rs.
 ///
 /// ORIGINAL DEFAULTS (src/plugins/scrobbler/index.ts):
@@ -1340,6 +1379,24 @@ mod tests {
         assert_eq!(
             scrobbler.scrobblers.listenbrainz.token.as_deref(),
             Some("lb-token")
+        );
+    }
+
+    #[test]
+    fn notifications_read_the_original_keys() {
+        let src = r#"{ "plugins": { "notifications": { "enabled": true,
+            "unpauseNotification": true, "urgency": "critical", "interactive": true } } }"#;
+        let cfg: Config = serde_json::from_str(src).expect("config");
+        let notifications: NotificationsConfig = cfg.plugin("notifications");
+        assert!(notifications.enabled && notifications.unpause_notification);
+        assert_eq!(notifications.urgency, NotificationUrgency::Critical);
+        assert_eq!(
+            notifications.extra["interactive"], true,
+            "unported keys are kept"
+        );
+        assert_eq!(
+            NotificationsConfig::default().urgency,
+            NotificationUrgency::Normal
         );
     }
 

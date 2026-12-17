@@ -67,6 +67,13 @@ Type: files; Name: "{userdesktop}\perry.lnk"
 ; TuneForge's own yt-dlp and ffmpeg (fetched by TuneForge; see src/tools.rs).
 Type: filesandordirs; Name: "{localappdata}\tuneforge\yt-dlp"
 Type: filesandordirs; Name: "{localappdata}\tuneforge\ffmpeg"
+; The notifications' icon (see src/notifications.rs).
+Type: files; Name: "{localappdata}\tuneforge\notification-icon.png"
+
+[Registry]
+; TuneForge writes its notification name and icon here when the
+; notifications plugin is on; only removed on uninstall.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\TuneForge.Player"; Flags: uninsdeletekey dontcreatekey
 
 [Run]
 Filename: "{app}\tuneforge.exe"; Description: "{cm:LaunchProgram,TuneForge}"; Flags: nowait postinstall skipifsilent

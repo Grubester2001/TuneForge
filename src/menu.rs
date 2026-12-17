@@ -88,10 +88,17 @@ impl AppMenu {
         let blocklists = b.check(MenuAction::AdblockBlocklists, cfg);
         let bass = b.check(MenuAction::BassBooster, cfg);
         let wave = b.check(MenuAction::VisualizerWave, cfg);
+        let notify_on_resume = b.check(MenuAction::NotifyOnResume, cfg);
         let mut plugin_items: Vec<&dyn IsMenuItem> =
             plugin_checks.iter().map(|c| c as &dyn IsMenuItem).collect();
         let sep1 = separator();
-        plugin_items.extend([&sep1 as &dyn IsMenuItem, &blocklists, &bass, &wave]);
+        plugin_items.extend([
+            &sep1 as &dyn IsMenuItem,
+            &blocklists,
+            &bass,
+            &wave,
+            &notify_on_resume,
+        ]);
         let plugins = submenu("Plugins", &plugin_items);
 
         // ---- Options -----------------------------------------------------------

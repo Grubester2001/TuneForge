@@ -138,6 +138,22 @@ impl CoverCache {
         dirs::cache_dir().map(|d| d.join(crate::config::APP_DIR_NAME).join("covers"))
     }
 
+    /// The file `video_id`'s cover is kept in, if it is cached (for a
+    /// notification's picture, which the system reads from a file).
+    ///
+    /// # Arguments
+    ///
+    /// * `video_id` - The cover's key, as given to [`CoverCache::get`]
+    ///
+    /// # Returns
+    ///
+    /// The path, or `None` if the id is not a safe file name or the cover
+    /// is not cached.
+    pub fn cached_path(&self, video_id: &str) -> Option<PathBuf> {
+        let path = self.dir.join(format!("{video_id}.{EXTENSION}"));
+        (is_video_id(video_id) && path.is_file()).then_some(path)
+    }
+
     /// The cover of `video_id`: from the cache folder if it is there,
     /// otherwise downloaded from `url` and saved.
     ///
@@ -316,6 +332,12 @@ mod tests {
         assert_eq!(first.menu_icon().len(), size * size * 4);
         assert_eq!(&first.menu_icon()[..4], &[200, 10, 20, 255]);
         assert!(dir.join("abcDEF12_-x.img").is_file());
+        assert_eq!(
+            cache.cached_path("abcDEF12_-x"),
+            Some(dir.join("abcDEF12_-x.img"))
+        );
+        assert_eq!(cache.cached_path("notCached01"), None);
+        assert_eq!(cache.cached_path("../escape"), None);
         let _ = fs::remove_dir_all(dir);
     }
 

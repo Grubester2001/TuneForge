@@ -33,7 +33,8 @@ use tuneforge::api_server::{
 use tuneforge::blocklist::{self, HttpFetcher, LoadOptions};
 use tuneforge::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
-    PreciseVolumeConfig, ScrobblerConfig, ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
+    NotificationUrgency, NotificationsConfig, PreciseVolumeConfig, ScrobblerConfig,
+    ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
 };
 use tuneforge::cookies;
 use tuneforge::covers::{self, Cover, CoverCache, CoverError};
@@ -44,6 +45,7 @@ use tuneforge::http::HttpFetch;
 use tuneforge::lyrics::{self, HttpLrcLib, LyricsError};
 use tuneforge::media_keys::{self, GlobalKeys};
 use tuneforge::media_session::{self, MediaAction, MediaSession};
+use tuneforge::notifications::{self, Announcer, Notice};
 use tuneforge::player::PlayerCommand;
 use tuneforge::scrobbler::{self, Scrobbler};
 use tuneforge::session::{self, BridgeOutcome, LyricsCache};
@@ -300,11 +302,16 @@ fn run() -> anyhow::Result<()> {
         spawn_update_check(proxy.clone());
     }
 
-    // Covers are only shown by the tray and served by the API.
-    let covers = (tray.is_some() || cfg.plugin::<ApiServerConfig>("api-server").enabled)
-        .then(CoverCache::default_dir)
-        .flatten()
-        .map(|dir| CoverCache::new(dir, covers::MAX_CACHED));
+    // Covers are only shown by the tray and notifications, and served by the API.
+    let notifications_on = cfg.plugin::<NotificationsConfig>("notifications").enabled;
+    if notifications_on && let Err(e) = notifications::register_app_identity() {
+        eprintln!("[notifications] {e}");
+    }
+    let covers =
+        (tray.is_some() || notifications_on || cfg.plugin::<ApiServerConfig>("api-server").enabled)
+            .then(CoverCache::default_dir)
+            .flatten()
+            .map(|dir| CoverCache::new(dir, covers::MAX_CACHED));
 
     // ---- 5. Main loop -----------------------------------------------------------
     let mut app = App {
@@ -322,6 +329,7 @@ fn run() -> anyhow::Result<()> {
         web_context,
         tab: Tab::YoutubeMusic,
         stations_have_controls: false,
+        notices: Notices::default(),
         page_title: String::new(),
         cfg,
         tray,
@@ -699,6 +707,31 @@ struct Stations {
     zoom: f64,
 }
 
+/// The song notifications' state.
+#[derive(Default)]
+struct Notices {
+    /// YouTube Music's songs.
+    youtube: Announcer,
+    /// The station tabs' songs.
+    stations: Announcer,
+    /// A notice whose cover is still downloading, by the cover's cache key.
+    waiting: Option<(String, Notice)>,
+}
+
+/// Show `notice` on a background thread (talking to the system can block).
+fn show_notice(notice: Notice, urgency: NotificationUrgency) {
+    let spawned = std::thread::Builder::new()
+        .name("notification".into())
+        .spawn(move || {
+            if let Err(e) = notifications::show(&notice, urgency) {
+                eprintln!("[notifications] {e}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("[notifications] could not start: {e}");
+    }
+}
+
 /// Everything the event loop works with.
 struct App {
     window: Window,
@@ -714,6 +747,8 @@ struct App {
     /// The tray, the media keys and the OS media controls follow the station
     /// tabs (set when a station starts playing, cleared when YouTube Music does).
     stations_have_controls: bool,
+    /// Song notifications: who was announced, and a notice waiting for its cover.
+    notices: Notices,
     /// YouTube Music's page title, shown again when its tab is.
     page_title: String,
     cfg: Config,
@@ -1232,7 +1267,22 @@ impl App {
     }
 
     /// Hand a cover to the tray and the API, if its song is still playing.
-    fn on_cover(&self, video_id: &str, result: Result<Cover, CoverError>) {
+    fn on_cover(&mut self, video_id: &str, result: Result<Cover, CoverError>) {
+        if self
+            .notices
+            .waiting
+            .as_ref()
+            .is_some_and(|(key, _)| key == video_id)
+            && let Some((_, mut notice)) = self.notices.waiting.take()
+        {
+            // Without the cover (a failed download) it is shown all the same.
+            notice.image = self.covers.as_ref().and_then(|c| c.cached_path(video_id));
+            let urgency = self
+                .cfg
+                .plugin::<NotificationsConfig>("notifications")
+                .urgency;
+            show_notice(notice, urgency);
+        }
         let cover = match result {
             Ok(cover) => cover,
             Err(e) => {
@@ -1264,6 +1314,55 @@ impl App {
         {
             tray.set_cover(Some(menu_icon));
         }
+    }
+
+    /// Show a notification if the song of YouTube Music (or, with
+    /// `from_stations`, of the stations) just started or resumed and the
+    /// plugin is on. A cover that is not cached yet is waited for: it is
+    /// fetched here unless `fetching` says a download already started.
+    fn announce(&mut self, from_stations: bool, fetching: bool) {
+        let cfg: NotificationsConfig = self.cfg.plugin("notifications");
+        if !cfg.enabled {
+            return;
+        }
+        let (song, announcer) = if from_stations {
+            let song = self
+                .stations
+                .as_ref()
+                .filter(|s| s.is_track)
+                .and_then(|s| s.song.clone());
+            (song, &mut self.notices.stations)
+        } else {
+            let song = self.now_playing.read().song.clone();
+            (song, &mut self.notices.youtube)
+        };
+        let Some(song) = song.filter(|song| announcer.should_announce(song, &cfg)) else {
+            return;
+        };
+        let notice = Notice::for_song(&song, None);
+        let (Some(cache), Some(url)) = (&self.covers, song.image_src) else {
+            show_notice(notice, cfg.urgency);
+            return;
+        };
+        let key = if from_stations {
+            tabs::cover_key(&url)
+        } else {
+            song.video_id
+        };
+        if let Some(image) = cache.cached_path(&key) {
+            show_notice(
+                Notice {
+                    image: Some(image),
+                    ..notice
+                },
+                cfg.urgency,
+            );
+            return;
+        }
+        if !fetching {
+            self.fetch_cover(key.clone(), url);
+        }
+        self.notices.waiting = Some((key, notice));
     }
 
     /// Look up SponsorBlock segments for a new song on a background thread;
@@ -1592,6 +1691,7 @@ impl App {
                 self.update_media_session();
                 self.update_presence(false);
                 self.update_scrobbler(false);
+                self.announce(false, false);
             }
             BridgeOutcome::NewSong(song) => {
                 self.update_tray();
@@ -1605,6 +1705,7 @@ impl App {
                     self.start_sponsorblock_fetch(&song.video_id);
                 }
                 self.start_cover_fetch(&song);
+                self.announce(false, true);
             }
             BridgeOutcome::PageResponse { id, data } => {
                 self.page_requests.resolve(id, data);
@@ -1940,6 +2041,8 @@ impl App {
             return;
         };
         let mut cover_changed = false;
+        // Taking the controls fetches the station's cover.
+        let mut took_controls = false;
         match message {
             StationMessage::Ready => {
                 eprintln!("[stations] {}: page script ready", stations.tab.name())
@@ -1971,6 +2074,7 @@ impl App {
                 }
                 if !paused && !self.stations_have_controls {
                     self.take_controls_for_stations();
+                    took_controls = true;
                 }
             }
         }
@@ -1982,6 +2086,7 @@ impl App {
             self.update_media_session();
             self.update_presence(true);
             self.update_scrobbler(true);
+            self.announce(true, cover_changed || took_controls);
         }
     }
 

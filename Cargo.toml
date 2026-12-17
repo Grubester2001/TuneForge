@@ -82,6 +82,8 @@ souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"
 # Secrets out of config.json (src/vault.rs): Windows Credential Manager, the
 # Secret Service on Linux (through zbus, as above), the macOS Keychain.
 keyring = "4.2"
+# Song notifications (src/notifications.rs): Windows toasts, Linux D-Bus (zbus).
+notify-rust = "4.19"
 
 [target.'cfg(not(windows))'.dependencies]
 # Linux dialogs (message boxes, the CSS file picker). Same version as the one
