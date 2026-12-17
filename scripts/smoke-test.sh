@@ -5,10 +5,12 @@
 #   scripts/smoke-test.sh <binary>
 #
 # The app gets an empty home folder of its own (a fresh config.json, no
-# sign-in), runs under Xvfb when there is no display, and in a D-Bus session
-# of its own (tray, notifications, media controls). The test passes when
-# `GET /api/v1/song` names the song within TIMEOUT seconds (default 120) and
-# the app is still running. What the app logged is printed at the end.
+# sign-in), runs under Xvfb when there is no display, and
+# in a D-Bus session of its own (tray, notifications, media controls). The
+# test passes when `GET /api/v1/song` names the song within TIMEOUT seconds
+# (default 120) and the app is still running. What the app logged is printed
+# at the end; on a failure, the screen is saved to SCREENSHOT (a PNG path, if
+# set; needs ImageMagick's `import`).
 set -euo pipefail
 
 binary=$(realpath "${1:?usage: smoke-test.sh <binary>}")
@@ -38,17 +40,27 @@ if [ -z "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
     display=(xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24")
 fi
 # `setsid` starts a process group of its own, so the app and everything it
-# started (Xvfb, D-Bus, WebKit's processes) can be stopped together.
-setsid "${display[@]}" dbus-run-session -- "$binary" > "$work/output.txt" 2>&1 &
+# started (Xvfb, D-Bus, WebKit's processes) can be stopped together. The
+# display it runs on is written down first, for the screenshot.
+# shellcheck disable=SC2016 # `$DISPLAY` is expanded by the inner shell.
+setsid "${display[@]}" bash -c 'echo "$DISPLAY ${XAUTHORITY:-}" > "$1"; shift; exec "$@"' \
+    _ "$work/display" dbus-run-session -- "$binary" > "$work/output.txt" 2>&1 &
 app=$!
 
 finish() {
+    local status=$?
+    if [ "$status" -ne 0 ] && [ -n "${SCREENSHOT:-}" ] && [ -s "$work/display" ]; then
+        read -r shot_display shot_auth < "$work/display"
+        XAUTHORITY=$shot_auth import -display "$shot_display" -window root "$SCREENSHOT" ||
+            true
+    fi
     kill -TERM -- "-$app" 2> /dev/null || true
     wait "$app" 2> /dev/null || true
     echo "---- what TuneForge logged ----"
     # Debug builds log to the console, release builds to a file.
     cat "$work/output.txt" "$XDG_DATA_HOME"/tuneforge/logs/*.log 2> /dev/null || true
-    rm -rf "$work"
+    # The document portal (started through D-Bus) may still hold a folder.
+    rm -rf "$work" 2> /dev/null || true
 }
 trap finish EXIT
 

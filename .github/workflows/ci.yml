@@ -70,9 +70,18 @@ jobs:
       # the local API, that the page loads and reports the song.
       - name: End-to-end smoke test (Linux)
         if: runner.os == 'Linux'
+        env:
+          SCREENSHOT: smoke-test-${{ matrix.os }}.png
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick
           ./scripts/smoke-test.sh target/release/tuneforge
+      - name: Smoke test screenshot
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-test-${{ matrix.os }}
+          path: smoke-test-${{ matrix.os }}.png
+          if-no-files-found: ignore
       # The installer is only made for releases; building it here catches
       # mistakes before a tag is pushed.
       - name: Windows installer
