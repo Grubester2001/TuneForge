@@ -4,6 +4,9 @@
 
 ### Added
 
+- An end-to-end smoke test in CI ([scripts/smoke-test.sh](scripts/smoke-test.sh)): on Linux
+  x86-64 and ARM64, the release build is started under Xvfb on a song's page, and the test
+  checks through the local API that the page loaded and reported the song.
 - **Notifications plugin** (*Plugins > Notifications*, off by default): a notification with
   the title, artist, album and cover when a song starts, on YouTube Music and on the station
   tabs. *Notifications: also when playback resumes* also announces a song that plays again

@@ -66,6 +66,13 @@ jobs:
           ./scripts/binary-report.sh \
             target/release/tuneforge${{ runner.os == 'Windows' && '.exe' || '' }} \
             ${{ matrix.size_budget_mb }}
+      # Start the release build under Xvfb on a song's page and check, through
+      # the local API, that the page loads and reports the song.
+      - name: End-to-end smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          ./scripts/smoke-test.sh target/release/tuneforge
       # The installer is only made for releases; building it here catches
       # mistakes before a tag is pushed.
       - name: Windows installer

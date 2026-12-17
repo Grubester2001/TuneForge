@@ -20,6 +20,19 @@ The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
 fake player elements, a hand-driven clock (so polling and fade-out timers run
 instantly) and `window.ipc.postMessage` captured. They need Node.js 20 or newer.
 
+The end-to-end smoke test ([scripts/smoke-test.sh](scripts/smoke-test.sh), Linux,
+run by CI on x86-64 and ARM64) starts a build of the real app on a song's page,
+with an empty home folder of its own (a fresh config, no sign-in), under Xvfb
+when there is no display. It passes when the app's local API
+(`GET /api/v1/song`) names the song within 120 seconds, so the window, the web
+view, YouTube Music's page, the page scripts and the API all had to work. It
+needs `xvfb` (Ubuntu: `sudo apt-get install xvfb`), `dbus-run-session` and
+`curl`:
+
+```
+cargo build --release && ./scripts/smoke-test.sh target/release/tuneforge
+```
+
 The code is split into a **library** ([src/lib.rs](src/lib.rs)), which holds
 everything that can be tested without a window, and a **binary**
 ([src/main.rs](src/main.rs), [src/webview.rs](src/webview.rs)), which owns the
