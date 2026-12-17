@@ -709,6 +709,21 @@ pub struct NotificationsConfig {
     pub extra: Map<String, Value>,
 }
 
+/// `plugins.taskbar-mediacontrol` — previous, play/pause and next buttons in
+/// the taskbar's window preview (Windows), see src/taskbar.rs.
+///
+/// ORIGINAL DEFAULTS (src/plugins/taskbar-mediacontrol/index.ts):
+/// `{ enabled: false }`
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TaskbarMediaControlConfig {
+    /// Show the buttons.
+    pub enabled: bool,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `plugins.notifications.urgency`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

@@ -115,6 +115,14 @@ webview2-com = "0.39"
 windows-core = "0.62"
 # The `youtubemusic://` handler under HKEY_CURRENT_USER\Software\Classes.
 windows-registry = "0.6.1"
+# Taskbar thumbnail buttons (src/taskbar.rs): ITaskbarList3, the window
+# subclass for their clicks, and their icons. Same version as wry uses.
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # Smaller, optimised release binary.
 [profile.release]
