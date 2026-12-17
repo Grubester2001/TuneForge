@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 279 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 286 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -254,6 +254,13 @@ Login cookies and the WebView2 cache live in `%LOCALAPPDATA%\tuneforge\webview`.
 Folders of the project's earlier names (`perry`, before that `ai_youtube_music`) are moved to
 `tuneforge` automatically on the first start, unless a `tuneforge` folder already exists.
 The original app's own config (`%APPDATA%\YouTube Music\config.json`) is never touched.
+
+**Secrets are not kept in config.json** ([src/vault.rs](src/vault.rs)): the API server's
+`secret`, the Last.fm `sessionKey` and the ListenBrainz `token` go to Windows Credential
+Manager (encrypted to your Windows account; entries named `<secret>.TuneForge`), or the
+Secret Service (GNOME Keyring, KWallet) on Linux. config.json keeps `"vault:"` and 8 hex
+digits in their place. A secret you type into config.json yourself is moved there at the
+next save; without a credential store it stays in the file.
 
 ### Menu bar and themes
 
@@ -597,12 +604,12 @@ into TuneForge:
    `LASTFM_SECRET`. TuneForge looks for `.env` next to `tuneforge.exe`, then in
    `%APPDATA%\tuneforge\`, then in the current folder. `.env` is git-ignored.
 3. Start TuneForge. Last.fm's approval page opens in your browser. Approve it, and
-   TuneForge saves the resulting session key in config.json (`sessionKey`).
-   Delete that key to sign in again.
+   TuneForge keeps the resulting session key in the credential store, with a
+   reference in config.json (`sessionKey`). Delete that key to sign in again.
 
 **ListenBrainz** needs your user token from <https://listenbrainz.org/settings/>,
 either as `LISTENBRAINZ_TOKEN` in `.env` (preferred) or as `token` in config.json
-(as in the original).
+(as in the original), which TuneForge moves into the credential store.
 
 Differences: no built-in API key; approval in your normal browser instead of a
 pop-up window; scrobbles carry the time the song *started* (the original sent
@@ -738,7 +745,7 @@ curl.exe http://127.0.0.1:26538/api/v1/queue/next
 | `port` | `26538` | |
 | `authStrategy` | `"AUTH_AT_FIRST"` | `"NONE"` turns tokens off for everyone (not recommended off-PC) |
 | `authorizedClients` | `[]` | client ids you approved; remove one to revoke its token |
-| `secret` | random, created on first start | signs tokens; changing it revokes all of them |
+| `secret` | random, created on first start | signs tokens; kept in the credential store; changing it revokes all of them |
 
 **Tokens.** Programs on this PC need none. Anything else, such as a phone, a
 Stream Deck on another PC, or a web page served from another site, must first

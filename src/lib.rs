@@ -44,6 +44,7 @@
 //! | (new) settings window                           | [`settings_window`]             |
 //! | `options.themes` (custom CSS)                   | [`themes`]                      |
 //! | (new) Pandora, iHeartRadio, Seeburg 1000 tabs   | [`tabs`] + `stations.js`        |
+//! | (new) secrets in the OS credential store        | [`vault`]                       |
 //!
 //! ## Crate layout
 //!
@@ -84,6 +85,7 @@ pub mod themes;
 pub mod tools;
 pub mod tray;
 pub mod updates;
+pub mod vault;
 pub mod window;
 pub mod xdg;
 pub mod youtube_lyrics;

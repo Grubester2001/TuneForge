@@ -18,6 +18,7 @@
 //! preserved (see the `extra` fields) so hand-edited values survive a save.
 
 use crate::tabs::TabsConfig;
+use crate::vault::Vault;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -950,7 +951,7 @@ impl Config {
     pub fn load() -> Self {
         let path = Self::path();
         match fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str(&text) {
+            Ok(text) => match Self::from_json(&text) {
                 Ok(cfg) => cfg,
                 Err(err) => {
                     eprintln!(
@@ -991,21 +992,54 @@ impl Config {
         // One temp file per process: the settings window (`tuneforge --settings`)
         // saves too, and two writers must not share a half-written file.
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        let json = self.to_saved_json(Vault::os()).map_err(io::Error::other)?;
         fs::write(&tmp, &json)?;
         fs::rename(&tmp, &path)?;
         Ok(json)
     }
 
     /// Parse config.json text (used when the file changes while the app
-    /// runs). Unlike [`Config::load`], a bad file is only reported, never
-    /// renamed: it may just be half-saved by an editor.
+    /// runs), with the secrets it references read from the OS credential
+    /// store ([`Vault::os`]). Unlike [`Config::load`], a bad file is only
+    /// reported, never renamed: it may just be half-saved by an editor.
     ///
     /// # Errors
     ///
     /// Returns the `serde_json` error for invalid JSON or wrong types.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        Self::from_json_with(text, Vault::os())
+    }
+
+    /// [`Config::from_json`] with the secrets read from `vault`.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - config.json's text
+    /// * `vault` - Where the referenced secrets are kept
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json` error for invalid JSON or wrong types.
+    pub fn from_json_with(text: &str, vault: &Vault) -> Result<Self, serde_json::Error> {
+        let mut json: Value = serde_json::from_str(text)?;
+        vault.unseal(&mut json);
+        serde_json::from_value(json)
+    }
+
+    /// The text config.json is written with: pretty JSON with the secrets
+    /// put in `vault` and only their references left in the text.
+    ///
+    /// # Arguments
+    ///
+    /// * `vault` - Where the secrets are put
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json` error if the config cannot be serialised.
+    pub fn to_saved_json(&self, vault: &Vault) -> Result<String, serde_json::Error> {
+        let mut json = serde_json::to_value(self)?;
+        vault.seal(&mut json);
+        serde_json::to_string_pretty(&json)
     }
 
     /// Read `plugins.<name>` as a typed struct, using the struct's defaults
@@ -1274,6 +1308,39 @@ mod tests {
         let back = serde_json::to_value(&api).unwrap();
         assert_eq!(back["authStrategy"], "NONE");
         assert_eq!(back["useHttps"], false);
+    }
+
+    #[test]
+    fn saved_config_keeps_secrets_in_the_vault() {
+        let vault = crate::vault::memory_vault();
+        let mut cfg = Config::default();
+        let mut api: ApiServerConfig = cfg.plugin("api-server");
+        api.secret = "signing-key".into();
+        cfg.set_plugin("api-server", &api);
+        let mut scrobbler: ScrobblerConfig = cfg.plugin("scrobbler");
+        scrobbler.scrobblers.lastfm.session_key = Some("lastfm-session".into());
+        scrobbler.scrobblers.listenbrainz.token = Some("lb-token".into());
+        cfg.set_plugin("scrobbler", &scrobbler);
+
+        let text = cfg.to_saved_json(&vault).expect("serialise");
+
+        for secret in ["signing-key", "lastfm-session", "lb-token"] {
+            assert!(!text.contains(secret), "{secret} is in config.json");
+        }
+        let back = Config::from_json_with(&text, &vault).expect("parse");
+        assert_eq!(
+            back.plugin::<ApiServerConfig>("api-server").secret,
+            "signing-key"
+        );
+        let scrobbler: ScrobblerConfig = back.plugin("scrobbler");
+        assert_eq!(
+            scrobbler.scrobblers.lastfm.session_key.as_deref(),
+            Some("lastfm-session")
+        );
+        assert_eq!(
+            scrobbler.scrobblers.listenbrainz.token.as_deref(),
+            Some("lb-token")
+        );
     }
 
     #[test]
