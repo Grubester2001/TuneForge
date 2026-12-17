@@ -23,6 +23,11 @@
 - **Skip silences** (*Plugins > Skip silences*, off by default): silent parts of a song are
   jumped over in 0.25-second steps; *only at the start of a song* limits it to the lead-in.
 
+- **Mini player** (*View > Mini player*): a small always-on-top window with the cover, title,
+  artist, progress and previous / play-pause / next, for the tab that played last (YouTube Music
+  or a station). It remembers its place and size (`plugins.picture-in-picture`), follows the
+  colour theme, and zooms with Ctrl+scroll.
+
 ### Fixed
 
 - With a station tab open, or TuneForge started on one, YouTube Music could not start a song

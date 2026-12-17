@@ -9,6 +9,7 @@
 //! through the [`WindowGeometry`] trait, so the tests run without a screen.
 
 use crate::config::{Config, WindowPosition, WindowSize};
+use crate::mini_player::{self, MiniPlayerConfig};
 use std::time::{Duration, Instant};
 use tao::dpi::{LogicalPosition, LogicalSize};
 use tao::error::OsError;
@@ -65,6 +66,38 @@ pub fn create<T: 'static>(
 
     if cfg.window_maximized {
         window.set_maximized(true);
+    }
+    Ok(window)
+}
+
+/// Create the mini player's window (hidden until its web view exists) at
+/// its saved size, and at its saved place if that is still on a screen.
+///
+/// # Errors
+///
+/// Returns the OS error if the window cannot be created.
+pub fn create_mini<T: 'static>(
+    target: &EventLoopWindowTarget<T>,
+    mini: &MiniPlayerConfig,
+) -> Result<Window, OsError> {
+    let [width, height] = mini.size;
+    let window = WindowBuilder::new()
+        .with_title(mini_player::TITLE)
+        .with_inner_size(LogicalSize::new(width, height))
+        .with_min_inner_size(LogicalSize::new(
+            mini_player::MIN_SIZE[0],
+            mini_player::MIN_SIZE[1],
+        ))
+        .with_window_icon(load_icon())
+        .with_always_on_top(mini.always_on_top)
+        .with_visible(false)
+        .build(target)?;
+    if let Some([x, y]) = mini.position {
+        let on_screen = nearest_monitor(target, x + width / 2.0, y + height / 2.0)
+            .is_some_and(|display| !is_offscreen(x, y, width, height, logical_bounds(&display)));
+        if on_screen {
+            window.set_outer_position(LogicalPosition::new(x, y));
+        }
     }
     Ok(window)
 }

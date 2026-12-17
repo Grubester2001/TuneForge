@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 301 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 307 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 110 tests for the injected scripts (src/*.js)
+npm test             # 116 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -276,7 +276,7 @@ rules in [src/settings.rs](src/settings.rs)):
   top, start at login, open `youtubemusic://` links, tray mode and play/pause on
   click, and **Advanced options** (user agent, hardware acceleration, restart on
   config changes, edit config.json).
-* **View:** reload, zoom, full screen. **Navigation:** back, forward, copy the
+* **View:** reload, zoom, full screen, *Mini player*. **Navigation:** back, forward, copy the
   current URL, restart, quit. **About.**
 
 Most plugin and advanced changes need a restart: TuneForge asks *Restart now /
@@ -611,6 +611,31 @@ that, TuneForge registers its name and icon for the current user
 desktop's notification service (D-Bus). The original's buttons on the
 notification (`interactive` and the related keys) are not ported.
 
+### Mini player (`plugins.picture-in-picture`)
+
+*View > Mini player* opens a small window with the cover, the title and
+artist, a progress bar, and previous / play-pause / next. It shows whichever
+tab played last (YouTube Music or a station; radio has no progress bar), and
+its buttons work like the media keys. A click on the cover brings TuneForge's
+main window to the front. Choose the menu item again, or close the window, to
+close it. Ctrl+scroll and Ctrl+= / Ctrl+- / Ctrl+0 zoom it, and it follows the
+colour theme.
+
+```json
+"picture-in-picture": { "alwaysOnTop": true, "savePosition": true, "saveSize": true }
+```
+
+| Key | Meaning |
+|---|---|
+| `alwaysOnTop` | keep the mini player above other windows |
+| `savePosition` / `saveSize` | reopen it where it was / at the size it had (`pip-position`, `pip-size`, written by TuneForge) |
+
+The original app shrank its main window into the player. TuneForge opens a
+window of its own instead, so the main window keeps its size and page and the
+mini player can follow the station tabs too. The original's other keys
+(`hotkey`, `useNativePiP`, ...) are kept but not used. See
+[src/mini_player.rs](src/mini_player.rs).
+
 ### Crossfade (`plugins.crossfade`)
 
 Fades each song out over its last seconds and the next one in over its
@@ -902,7 +927,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, playback speed, crossfade, skip silences, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, playback speed, crossfade, skip silences, the mini player, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

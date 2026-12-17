@@ -13,6 +13,7 @@ use tuneforge::config::{
     PlaybackSpeedConfig, PreciseVolumeConfig, SkipSilencesConfig, SponsorBlockConfig,
     SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
+use tuneforge::mini_player::{self, MiniCommand};
 use tuneforge::tabs::{self, StationRoute, Tab};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
 
@@ -372,6 +373,59 @@ pub fn create_stations(
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         let _ = cfg;
+        let container = window
+            .default_vbox()
+            .ok_or(wry::Error::UnsupportedWindowHandle)?;
+        builder.build_gtk(container)
+    }
+}
+
+/// Create the mini player's web view in its own `window`, showing
+/// [`mini_player::page`]. Its messages (buttons, "ready") come back as
+/// [`UserEvent::MiniPlayer`].
+///
+/// It shares YouTube Music's browser profile and switches ([`browser_args`]),
+/// as WebView2 needs for views of one profile, though it only loads the
+/// covers.
+///
+/// # Errors
+///
+/// Returns wry's error if the web view cannot be created.
+pub fn create_mini_player(
+    window: &Window,
+    cfg: &Config,
+    proxy: &EventLoopProxy<UserEvent>,
+    web_context: &mut WebContext,
+) -> wry::Result<WebView> {
+    let ipc_proxy = proxy.clone();
+    let background = if cfg.options.color_theme.is_dark() {
+        (3, 3, 3, 255)
+    } else {
+        (255, 255, 255, 255)
+    };
+    let builder = WebViewBuilder::new_with_web_context(web_context)
+        .with_html(mini_player::page(cfg))
+        .with_background_color(background)
+        .with_devtools(cfg!(debug_assertions))
+        .with_ipc_handler(move |req| {
+            if let Some(command) = MiniCommand::parse(req.body()) {
+                let _ = ipc_proxy.send_event(UserEvent::MiniPlayer(command));
+            }
+        });
+
+    #[cfg(windows)]
+    {
+        use wry::WebViewBuilderExtWindows;
+        let builder = match browser_args(cfg) {
+            Some(args) => builder.with_additional_browser_args(args),
+            None => builder,
+        };
+        builder.build(window)
+    }
+    #[cfg(not(windows))]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
         let container = window
             .default_vbox()
             .ok_or(wry::Error::UnsupportedWindowHandle)?;

@@ -41,6 +41,7 @@
 //! | "playback-speed" plugin                         | `playback_speed.js`             |
 //! | "crossfade" plugin                              | `crossfade.js` (on `audio.js`)  |
 //! | "skip-silences" plugin                          | `skip_silences.js` (on `audio.js`) |
+//! | "picture-in-picture" plugin (mini player)       | [`mini_player`]                 |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -73,6 +74,7 @@ pub mod logfile;
 pub mod lyrics;
 pub mod media_keys;
 pub mod media_session;
+pub mod mini_player;
 pub mod notifications;
 pub mod offline;
 pub mod pickers;
