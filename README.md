@@ -23,11 +23,15 @@ instantly) and `window.ipc.postMessage` captured. They need Node.js 20 or newer.
 The end-to-end smoke test ([scripts/smoke-test.sh](scripts/smoke-test.sh), Linux,
 run by CI on x86-64 and ARM64) starts a build of the real app on a song's page,
 with an empty home folder of its own (a fresh config, no sign-in), under Xvfb
-when there is no display. It passes when the app's local API
-(`GET /api/v1/song`) names the song within 120 seconds, so the window, the web
-view, YouTube Music's page, the page scripts and the API all had to work. It
-needs `xvfb` (Ubuntu: `sudo apt-get install xvfb`), `dbus-run-session` and
-`curl`:
+when there is no display. It passes when the app's local API lists the song in
+the queue (`GET /api/v1/queue`, which asks the page) within 120 seconds, so the
+window, the web view, YouTube Music's page, the page scripts, the link between
+page and app, and the API all had to work. It then also reports whether the song
+started playing (`GET /api/v1/song`), without requiring it: on GitHub's machines
+YouTube shows "Sign in to confirm you're not a bot" instead of playing. A failed
+run saves a screenshot (CI keeps it as an artifact). It needs `xvfb` and
+`curl` (Ubuntu: `sudo apt-get install xvfb curl`), `dbus-run-session`, and
+ImageMagick for the screenshot:
 
 ```
 cargo build --release && ./scripts/smoke-test.sh target/release/tuneforge

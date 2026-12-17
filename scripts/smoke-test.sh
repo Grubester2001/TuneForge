@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # End-to-end smoke test (Linux): start TuneForge on a song's page and check,
-# through its local API server, that the page loads and reports the song.
+# through its local API server, that the page loads and shows the song.
 #
 #   scripts/smoke-test.sh <binary>
 #
 # The app gets an empty home folder of its own (a fresh config.json, no
-# sign-in), runs under Xvfb when there is no display, and
-# in a D-Bus session of its own (tray, notifications, media controls). The
-# test passes when `GET /api/v1/song` names the song within TIMEOUT seconds
-# (default 120) and the app is still running. What the app logged is printed
-# at the end; on a failure, the screen is saved to SCREENSHOT (a PNG path, if
-# set; needs ImageMagick's `import`).
+# sign-in), runs under Xvfb when there is no display, and in a D-Bus session
+# of its own (tray, notifications, media controls). The test passes when
+# `GET /api/v1/queue`, which asks the page, lists the song within TIMEOUT
+# seconds (default 120) and the app is still running. Whether the song is
+# then reported as playing (`GET /api/v1/song`, within SONG_TIMEOUT, default
+# 20) is reported but not required: YouTube's bot check stops playback on CI
+# machines. What the app logged is printed at the end; on a failure, the
+# screen is saved to SCREENSHOT (a PNG path, if set; needs ImageMagick).
 set -euo pipefail
 
 binary=$(realpath "${1:?usage: smoke-test.sh <binary>}")
@@ -65,31 +67,45 @@ finish() {
 trap finish EXIT
 
 started=$SECONDS
-song=""
-until [[ $song == *"\"videoId\":\"$video_id\""* ]]; do
-    if ! kill -0 "$app" 2> /dev/null; then
-        echo "::error::TuneForge exited before it reported a song."
-        exit 1
-    fi
-    if (( SECONDS - started >= timeout )); then
-        echo "::error::No song reported within ${timeout}s (last answer: '${song}')."
-        exit 1
-    fi
-    sleep 2
-    # 204 (nothing playing yet) gives an empty answer; no server yet, none.
-    song=$(curl --silent --fail "http://127.0.0.1:$port/api/v1/song" || true)
-done
-
-field() {
-    grep -o "\"$1\":\"[^\"]*\"" <<< "$song" | head -1 | cut -d '"' -f4
+answer=""
+# Ask `/api/v1/<route>` every 2 s, for up to <seconds>, until its answer (in
+# `answer`) names the song. Fails (returns 1) if it never does; stops the
+# test if TuneForge has exited.
+wait_for() {
+    local route=$1 limit=$2 since=$SECONDS
+    answer=""
+    until [[ $answer == *"\"videoId\":\"$video_id\""* ]]; do
+        if ! kill -0 "$app" 2> /dev/null; then
+            echo "::error::TuneForge exited during the test."
+            exit 1
+        fi
+        (( SECONDS - since < limit )) || return 1
+        sleep 2
+        # No server yet, or 204 (nothing yet), gives an empty answer.
+        answer=$(curl --silent --fail "http://127.0.0.1:$port/api/v1/$route" || true)
+    done
 }
-title=$(field title)
-artist=$(field artist)
-if [ -z "$title" ]; then
-    echo "::error::The song was reported without a title: $song"
+
+# Required: the queue is read from the page itself on each request, so its
+# answer listing the song shows that the window, the web view, YouTube
+# Music's page, the page scripts, the page <-> app link and the API all work.
+if ! wait_for queue "$timeout"; then
+    echo "::error::The page did not list the song within ${timeout}s (last answer: '${answer}')."
     exit 1
 fi
-report="Smoke test passed in $((SECONDS - started)) s: '$title' by '$artist' ($video_id)."
+report="Smoke test passed in $((SECONDS - started)) s: the page lists $video_id"
+
+# Wanted but not required: the song reported as playing. YouTube refuses to
+# play for some networks (data-centre machines such as CI's get "Sign in to
+# confirm you're not a bot"), and then no song starts.
+if wait_for song "${SONG_TIMEOUT:-20}"; then
+    title=$(grep -o '"title":"[^"]*"' <<< "$answer" | head -1 | cut -d '"' -f4)
+    artist=$(grep -o '"artist":"[^"]*"' <<< "$answer" | head -1 | cut -d '"' -f4)
+    report="$report and reports '$title' by '$artist' as playing."
+else
+    echo "::warning::The song was not reported as playing: YouTube may refuse to play on this network."
+    report="$report; YouTube did not play it on this network, so no song was reported."
+fi
 echo "$report"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "$report" >> "$GITHUB_STEP_SUMMARY"
