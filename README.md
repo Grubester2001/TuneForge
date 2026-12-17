@@ -12,7 +12,7 @@ cargo test           # 300 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 93 tests for the injected scripts (src/*.js)
+npm test             # 100 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -608,6 +608,21 @@ that, TuneForge registers its name and icon for the current user
 desktop's notification service (D-Bus). The original's buttons on the
 notification (`interactive` and the related keys) are not ported.
 
+### Playback speed (`plugins.playback-speed`)
+
+Adds a speed button to the player bar, left of the volume, showing the speed
+(for example *1.25x*). Turn it on in *Plugins > Playback speed* (a restart
+follows); off by default, as in the original.
+
+* **Click:** the next speed of 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x and 2x.
+* **Scroll wheel:** 0.05x faster or slower, from 0.25x to 4x.
+* **Right-click:** back to 1x.
+
+The pitch stays the same. The speed is kept from song to song until TuneForge
+closes, as in the original. If you change it with YouTube Music's own speed
+menu (on podcasts), the button follows. The original's slider in the song's
+menu is replaced by this button. See [src/playback_speed.js](src/playback_speed.js).
+
 ### Taskbar media controls (`plugins.taskbar-mediacontrol`, Windows)
 
 Adds *Previous*, *Play/Pause* and *Next* buttons to the window preview that
@@ -844,7 +859,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, playback speed, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

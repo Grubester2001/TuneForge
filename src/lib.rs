@@ -38,6 +38,7 @@
 //! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | "notifications" plugin                          | [`notifications`]               |
 //! | "taskbar-mediacontrol" plugin                   | [`taskbar`]                     |
+//! | "playback-speed" plugin                         | `playback_speed.js`             |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
 //! | `electron-updater` (update check)               | [`updates`]                     |

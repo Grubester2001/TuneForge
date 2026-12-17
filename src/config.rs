@@ -709,6 +709,24 @@ pub struct NotificationsConfig {
     pub extra: Map<String, Value>,
 }
 
+/// `plugins.playback-speed` — a speed button in the player bar, see
+/// src/playback_speed.js.
+///
+/// ORIGINAL DEFAULTS (src/plugins/playback-speed/index.ts):
+/// `{ enabled: false }`
+///
+/// DIFFERENCES: a button in the player bar instead of a slider in the
+/// song's menu (click for the next speed, scroll to fine-tune).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlaybackSpeedConfig {
+    /// Show the speed button.
+    pub enabled: bool,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `plugins.taskbar-mediacontrol` — previous, play/pause and next buttons in
 /// the taskbar's window preview (Windows), see src/taskbar.rs.
 ///
