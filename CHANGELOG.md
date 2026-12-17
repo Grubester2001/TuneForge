@@ -6,9 +6,10 @@
 
 - An end-to-end smoke test in CI ([scripts/smoke-test.sh](scripts/smoke-test.sh)): on Linux
   x86-64 and ARM64, the release build is started under Xvfb on the iHeartRadio tab with a
-  song's page open in YouTube Music, and the test checks that the station reports what it
-  plays and, through the local API, that YouTube Music's page lists the song (a warning in
-  CI, where Google blocks many machines). A failed run saves a screenshot.
+  song's page open in YouTube Music. The test requires the app to keep running, its local
+  API to answer and the station page's script to report in, then checks that the station
+  reports what it plays and that YouTube Music lists and plays the song (warnings in CI,
+  where the sites block many machines). A failed run saves a screenshot.
 - **Notifications plugin** (*Plugins > Notifications*, off by default): a notification with
   the title, artist, album and cover when a song starts, on YouTube Music and on the station
   tabs. *Notifications: also when playback resumes* also announces a song that plays again

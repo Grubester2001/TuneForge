@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 # End-to-end smoke test (Linux): start TuneForge on a radio station, with a
-# song's page open in YouTube Music behind it, and check that both pages load
-# and report what they play.
+# song's page open in YouTube Music behind it, and check that the app, its
+# pages and its API work.
 #
 #   scripts/smoke-test.sh <binary>
 #
 # The app gets an empty home folder of its own (a fresh config.json, no
 # sign-in), runs under Xvfb when there is no display, and in a D-Bus session
-# of its own (tray, notifications, media controls). Each check gets TIMEOUT
-# seconds (default 120):
+# of its own (tray, notifications, media controls).
 #
-# 1. The iHeartRadio tab, shown at start, reports what is playing (a
-#    `[stations] iHeartRadio: ... - ...` line in the app's log).
-# 2. YouTube Music's page lists the song: `GET /api/v1/queue` on the local
-#    API, which asks the page itself. Then whether the song is reported as
-#    playing (`GET /api/v1/song`, within SONG_TIMEOUT, default 20) is
-#    reported, not required. With YOUTUBE_REQUIRED=0 (CI: Google blocks many
-#    data-centre machines with a bot check), a page that does not load is a
-#    warning instead of a failure.
+# Always required, within TIMEOUT seconds (default 120): the app keeps
+# running, its local API answers, and the iHeartRadio page (the tab shown at
+# start) runs its page script, which reports to the app.
+#
+# Then, within TIMEOUT more, what the sites serve: iHeartRadio reports what it
+# plays (a `[stations]` line in the log), YouTube Music's page lists the song
+# (`GET /api/v1/queue`, which asks the page itself), and the song plays
+# (`GET /api/v1/song`). These are required unless CONTENT_REQUIRED=0 (CI:
+# Google and the station block many data-centre machines), which makes a
+# missing one a warning.
 #
 # What the app logged is printed at the end; on a failure, the screen is
 # saved to SCREENSHOT (a PNG path, if set; needs ImageMagick).
@@ -93,52 +94,75 @@ poll() {
     done
 }
 
-station_line=""
-# Whether the station page reported what it plays (the line: `station_line`).
-station_reported() {
-    station_line=$(cat "$work/output.txt" "$XDG_DATA_HOME"/tuneforge/logs/*.log 2> /dev/null |
-        grep -o '\[stations\] iHeartRadio: .* - .*' | tail -1 || true)
-    [ -n "$station_line" ]
+# The last log line matching the pattern (empty if none).
+logged() {
+    cat "$work/output.txt" "$XDG_DATA_HOME"/tuneforge/logs/*.log 2> /dev/null |
+        grep -o "$1" | tail -1 || true
 }
 
-answer=""
-# Whether `/api/v1/<route>` names the song (the answer: `answer`). No server
-# yet, or 204 (nothing yet), gives an empty answer.
-api_names_song() {
-    answer=$(curl --silent --fail "http://127.0.0.1:$port/api/v1/$1" || true)
-    [[ $answer == *"\"videoId\":\"$video_id\""* ]]
+# The answer of `GET /api/v1/<route>` (empty when there is nothing yet).
+api() {
+    curl --silent --fail "http://127.0.0.1:$port/api/v1/$1" || true
 }
 
-# 1. Required: the window, the stations web view, its page script and the log.
-if ! poll "$timeout" station_reported; then
-    echo "::error::iHeartRadio did not report what it plays within ${timeout}s."
+# ---- Always required ----------------------------------------------------------
+app_ready() {
+    curl --silent --fail --output /dev/null "http://127.0.0.1:$port/api/v1/song" &&
+        [ -n "$(logged '\[stations\] iHeartRadio: page script ready')" ]
+}
+if ! poll "$timeout" app_ready; then
+    echo "::error::Within ${timeout}s, the API did not answer or the iHeartRadio page did not report in."
     exit 1
 fi
-report="iHeartRadio reports '${station_line#*: }'."
+report="Smoke test passed: the app, its API and the iHeartRadio page are up after $((SECONDS - started)) s."
 
-# 2. The YouTube Music web view, its page scripts, the page <-> app link and
-# the API: the queue is read from the page itself on each request.
-if poll "$timeout" api_names_song queue; then
-    report="$report YouTube Music lists $video_id"
-    # YouTube refuses to play for some networks ("Sign in to confirm you're
-    # not a bot"), and then no song starts.
-    if poll "${SONG_TIMEOUT:-20}" api_names_song song; then
-        title=$(grep -o '"title":"[^"]*"' <<< "$answer" | head -1 | cut -d '"' -f4)
-        artist=$(grep -o '"artist":"[^"]*"' <<< "$answer" | head -1 | cut -d '"' -f4)
-        report="$report and reports '$title' by '$artist' as playing."
-    else
-        echo "::warning::YouTube Music did not play the song: YouTube may refuse to on this network."
-        report="$report, but YouTube did not play it on this network."
+# ---- What the sites serve ---------------------------------------------------------
+# Each check keeps what it found; `content_done` succeeds once all have.
+station_found="" listed_found="" playing_found=""
+content_done() {
+    [ -n "$station_found" ] || station_found=$(logged '\[stations\] iHeartRadio: .* - .*')
+    if [ -z "$listed_found" ] && [[ $(api queue) == *"\"videoId\":\"$video_id\""* ]]; then
+        listed_found=yes
     fi
-elif [ "${YOUTUBE_REQUIRED:-1}" = 1 ]; then
-    echo "::error::YouTube Music did not list the song within ${timeout}s (last answer: '${answer:0:200}')."
-    exit 1
+    if [ -z "$playing_found" ]; then
+        local song
+        song=$(api song)
+        if [[ $song == *"\"videoId\":\"$video_id\""* ]]; then
+            playing_found=$(grep -o '"title":"[^"]*"' <<< "$song" | head -1 | cut -d '"' -f4)
+        fi
+    fi
+    [ -n "$station_found" ] && [ -n "$listed_found" ] && [ -n "$playing_found" ]
+}
+poll "$timeout" content_done || true
+
+missing=()
+if [ -n "$station_found" ]; then
+    report="$report iHeartRadio reports '${station_found#*: }'."
 else
-    echo "::warning::YouTube Music did not load the song: Google may block this network."
-    report="$report YouTube Music did not load on this network (not required here)."
+    missing+=("iHeartRadio did not report what it plays")
+fi
+if [ -n "$listed_found" ]; then
+    report="$report YouTube Music lists $video_id."
+else
+    missing+=("YouTube Music did not list $video_id")
+fi
+if [ -n "$playing_found" ]; then
+    report="$report YouTube Music plays '$playing_found'."
+else
+    missing+=("YouTube Music did not play $video_id")
+fi
+for problem in "${missing[@]}"; do
+    if [ "${CONTENT_REQUIRED:-1}" = 1 ]; then
+        echo "::error::$problem within ${timeout}s."
+    else
+        echo "::warning::$problem (the site may block this network)."
+        report="$report Not seen here: $problem."
+    fi
+done
+if [ "${CONTENT_REQUIRED:-1}" = 1 ] && [ "${#missing[@]}" -gt 0 ]; then
+    exit 1
 fi
 
-report="Smoke test passed in $((SECONDS - started)) s. $report"
 echo "$report"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "$report" >> "$GITHUB_STEP_SUMMARY"

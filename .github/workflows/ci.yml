@@ -72,10 +72,10 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SCREENSHOT: smoke-test-${{ matrix.os }}.png
-          # Google blocks many CI machines (a bot check or a reCAPTCHA page),
-          # so YouTube Music not loading is a warning here; the station is not
-          # affected.
-          YOUTUBE_REQUIRED: 0
+          # Google and iHeartRadio block many CI machines (bot checks, reCAPTCHA),
+          # so what the sites serve is a warning here; the app itself is still
+          # checked.
+          CONTENT_REQUIRED: 0
         run: |
           sudo apt-get install -y --no-install-recommends xvfb imagemagick
           ./scripts/smoke-test.sh target/release/tuneforge
