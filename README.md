@@ -20,6 +20,31 @@ The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
 fake player elements, a hand-driven clock (so polling and fade-out timers run
 instantly) and `window.ipc.postMessage` captured. They need Node.js 20 or newer.
 
+The end-to-end smoke test ([scripts/smoke-test.sh](scripts/smoke-test.sh), Linux,
+run by CI on x86-64 and ARM64) starts a build of the real app with an empty
+home folder of its own (a fresh config, no sign-in), under Xvfb when there is no
+display, on the iHeartRadio tab, with a song's page open in YouTube Music behind
+it. Within 120 seconds each:
+
+1. the app must keep running, its local API must answer, and the iHeartRadio
+   page's script must report to the app;
+2. then iHeartRadio must report what it plays (a `[stations]` line in the log),
+   YouTube Music's page must list the song through the API (`GET /api/v1/queue`,
+   which asks the page itself, so the page scripts and the link between page
+   and app work too), and the song must play (`GET /api/v1/song`).
+
+The sites block many CI machines (YouTube shows "Sign in to confirm you're not a
+bot", sometimes the whole site a reCAPTCHA page; iHeartRadio may not play), so
+CI sets `CONTENT_REQUIRED=0`, which turns a miss in step 2 into a warning; step
+1 is always required. A failed run saves a screenshot (CI keeps it as an
+artifact). It needs `xvfb` and
+`curl` (Ubuntu: `sudo apt-get install xvfb curl`), `dbus-run-session`, and
+ImageMagick for the screenshot:
+
+```
+cargo build --release && ./scripts/smoke-test.sh target/release/tuneforge
+```
+
 The code is split into a **library** ([src/lib.rs](src/lib.rs)), which holds
 everything that can be tested without a window, and a **binary**
 ([src/main.rs](src/main.rs), [src/webview.rs](src/webview.rs)), which owns the

@@ -66,6 +66,26 @@ jobs:
           ./scripts/binary-report.sh \
             target/release/tuneforge${{ runner.os == 'Windows' && '.exe' || '' }} \
             ${{ matrix.size_budget_mb }}
+      # Start the release build under Xvfb on a song's page and check, through
+      # the local API, that the page loads and reports the song.
+      - name: End-to-end smoke test (Linux)
+        if: runner.os == 'Linux'
+        env:
+          SCREENSHOT: smoke-test-${{ matrix.os }}.png
+          # Google and iHeartRadio block many CI machines (bot checks, reCAPTCHA),
+          # so what the sites serve is a warning here; the app itself is still
+          # checked.
+          CONTENT_REQUIRED: 0
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb imagemagick
+          ./scripts/smoke-test.sh target/release/tuneforge
+      - name: Smoke test screenshot
+        if: failure() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-test-${{ matrix.os }}
+          path: smoke-test-${{ matrix.os }}.png
+          if-no-files-found: ignore
       # The installer is only made for releases; building it here catches
       # mistakes before a tag is pushed.
       - name: Windows installer
