@@ -709,6 +709,57 @@ pub struct NotificationsConfig {
     pub extra: Map<String, Value>,
 }
 
+/// `plugins.crossfade` — fade songs in and out, see src/crossfade.js.
+///
+/// DIFFERENCES: the original overlapped the next song with the current one.
+/// YouTube Music plays one song at a time, so here the current song fades
+/// out over its last `fadeOutDuration` ms and the next fades in over its
+/// first `fadeInDuration` ms. The original's `secondsBeforeEnd` is kept but
+/// unused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CrossfadeConfig {
+    /// Fade songs in and out.
+    pub enabled: bool,
+    /// How long a song fades in, in milliseconds.
+    pub fade_in_duration: u32,
+    /// How long a song fades out before its end, in milliseconds.
+    pub fade_out_duration: u32,
+    /// `"linear"` (default) or `"logarithmic"` (even-sounding steps). Any
+    /// JSON value is accepted, so an unexpected one cannot reset the plugin;
+    /// anything but `"logarithmic"` fades linearly.
+    pub fade_scaling: Value,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for CrossfadeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            fade_in_duration: 1500,
+            fade_out_duration: 5000,
+            fade_scaling: Value::from("linear"),
+            extra: Map::new(),
+        }
+    }
+}
+
+/// `plugins.skip-silences` — jump over silent parts of songs, see
+/// src/skip_silences.js.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SkipSilencesConfig {
+    /// Skip silences.
+    pub enabled: bool,
+    /// Only the silence before a song's first sound.
+    pub only_skip_beginning: bool,
+    /// Other keys, preserved but unused.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// `plugins.playback-speed` — a speed button in the player bar, see
 /// src/playback_speed.js.
 ///
@@ -1413,6 +1464,25 @@ mod tests {
             scrobbler.scrobblers.listenbrainz.token.as_deref(),
             Some("lb-token")
         );
+    }
+
+    #[test]
+    fn crossfade_and_skip_silences_read_their_keys() {
+        let src = r#"{ "plugins": {
+            "crossfade": { "enabled": true, "fadeInDuration": 0, "fadeScaling": 2,
+                           "secondsBeforeEnd": 10 },
+            "skip-silences": { "enabled": true, "onlySkipBeginning": true } } }"#;
+        let cfg: Config = serde_json::from_str(src).expect("config");
+        let crossfade: CrossfadeConfig = cfg.plugin("crossfade");
+        assert!(
+            crossfade.enabled,
+            "an unexpected fadeScaling keeps the plugin on"
+        );
+        assert_eq!(crossfade.fade_in_duration, 0);
+        assert_eq!(crossfade.fade_out_duration, 5000, "default");
+        assert_eq!(crossfade.extra["secondsBeforeEnd"], 10);
+        let silences: SkipSilencesConfig = cfg.plugin("skip-silences");
+        assert!(silences.enabled && silences.only_skip_beginning);
     }
 
     #[test]

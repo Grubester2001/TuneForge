@@ -31,6 +31,9 @@ function fakeAudio() {
     createBiquadFilter() {
       return Object.assign(new Node('biquad'), { type: '', frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0 } });
     }
+    createGain() {
+      return Object.assign(new Node('gain'), { gain: { value: 1 } });
+    }
     createAnalyser() {
       return Object.assign(new Node('analyser'), {
         fftSize: 0,
@@ -94,7 +97,7 @@ test('no graph until playback starts, then source -> destination', () => {
   assert.equal(page.contexts.length, 0);
   page.play();
   const [ctx] = page.contexts;
-  assert.deepEqual(chain(ctx.source), ['source', 'destination']);
+  assert.deepEqual(chain(ctx.source), ['source', 'gain', 'destination']);
   assert.equal(ctx.source.video, page.video);
 });
 
@@ -110,7 +113,7 @@ test('equalizer filters are chained in order, with their settings', () => {
   });
   page.play();
   const [ctx] = page.contexts;
-  assert.deepEqual(chain(ctx.source), ['source', 'biquad', 'biquad', 'destination']);
+  assert.deepEqual(chain(ctx.source), ['source', 'biquad', 'biquad', 'gain', 'destination']);
   const first = ctx.source.out[0];
   assert.deepEqual([first.type, first.frequency.value, first.Q.value, first.gain.value], ['peaking', 1000, 2, -3]);
   assert.equal(first.out[0].type, 'lowshelf');
@@ -143,7 +146,7 @@ test('visualizer taps the output and draws bars while playing', () => {
   page.play();
   const output = page.contexts[0].source;
   assert.ok(output.out.some((n) => n.kind === 'analyser'));
-  assert.deepEqual(chain(output), ['source', 'destination']); // sound unchanged
+  assert.deepEqual(chain(output), ['source', 'gain', 'destination']); // sound unchanged
 
   page.nextFrame();
   assert.ok(page.doc.querySelector('#player > canvas#visualizer'));

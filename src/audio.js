@@ -7,8 +7,11 @@
 //   "equalizer" plugin (src/plugins/equalizer) adds BiquadFilter nodes, and
 //   the "visualizer" plugin reads the sound. This file is that graph:
 //
-//     <video> -> source -> filter 1 -> filter 2 -> ... -> output -> speakers
-//                                                          \-> visualizer
+//     <video> -> source -> filter 1 -> filter 2 -> ... -> output -> fader -> speakers
+//                                                          \-> visualizer, skip silences
+//
+//   The fader (a GainNode, normally at 1) is what the crossfade plugin turns
+//   down; the visualizer and skip silences listen before it.
 //
 // DIFFERENCES FROM THE ORIGINAL
 //   * Filters are chained one after another, as an equalizer works. The
@@ -20,7 +23,7 @@
 // Settings come from Rust as `window.__ytmEqualizerConfig = { filters: [...] }`
 // (`plugins.equalizer`, presets already expanded into filters).
 // Other scripts get the graph with `window.__ytmAudio.onReady(fn)`; `fn`
-// receives `{ context, output }`.
+// receives `{ context, output, fader }`.
 // =============================================================================
 (() => {
   'use strict';
@@ -31,7 +34,7 @@
   const FILTER_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass'];
   const config = Object.assign({ filters: [] }, window.__ytmEqualizerConfig);
 
-  let graph = null; // { context, output } once built
+  let graph = null; // { context, output, fader } once built
   const waiting = [];
 
   /** Build source -> filters -> destination for `video` (once). */
@@ -52,8 +55,10 @@
       output.connect(filter);
       output = filter;
     }
-    output.connect(context.destination);
-    return { context, output };
+    const fader = context.createGain();
+    output.connect(fader);
+    fader.connect(context.destination);
+    return { context, output, fader };
   };
 
   // `play` / `playing` do not bubble: listen in the capture phase. The
@@ -79,7 +84,7 @@
   document.addEventListener('play', onPlay, true);
 
   window.__ytmAudio = {
-    /** Run `fn({ context, output })` once the graph exists. */
+    /** Run `fn({ context, output, fader })` once the graph exists. */
     onReady(fn) {
       if (graph) fn(graph);
       else waiting.push(fn);

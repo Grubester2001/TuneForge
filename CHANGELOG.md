@@ -16,6 +16,12 @@
 - **Playback speed** (*Plugins > Playback speed*, off by default): a speed button in the player
   bar. Click for the next of 0.5x to 2x, scroll for 0.05x steps (0.25x to 4x), right-click for
   1x. The pitch is kept, and the speed lasts from song to song.
+- **Crossfade** (*Plugins > Crossfade (fade between songs)*, off by default): each song fades out
+  over its last 5 seconds and the next fades in over 1.5 seconds (`fadeInDuration`,
+  `fadeOutDuration`, `fadeScaling` linear or logarithmic). YouTube Music plays one song at a time,
+  so the songs fade rather than overlap.
+- **Skip silences** (*Plugins > Skip silences*, off by default): silent parts of a song are
+  jumped over in 0.25-second steps; *only at the start of a song* limits it to the lead-in.
 
 ### Security
 

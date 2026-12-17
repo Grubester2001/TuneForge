@@ -89,6 +89,7 @@ impl AppMenu {
         let bass = b.check(MenuAction::BassBooster, cfg);
         let wave = b.check(MenuAction::VisualizerWave, cfg);
         let notify_on_resume = b.check(MenuAction::NotifyOnResume, cfg);
+        let silences_at_start = b.check(MenuAction::SkipSilencesAtStartOnly, cfg);
         let mut plugin_items: Vec<&dyn IsMenuItem> =
             plugin_checks.iter().map(|c| c as &dyn IsMenuItem).collect();
         let sep1 = separator();
@@ -98,6 +99,7 @@ impl AppMenu {
             &bass,
             &wave,
             &notify_on_resume,
+            &silences_at_start,
         ]);
         let plugins = submenu("Plugins", &plugin_items);
 

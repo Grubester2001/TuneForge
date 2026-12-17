@@ -9,9 +9,9 @@ use std::time::Duration;
 use tao::event_loop::EventLoopProxy;
 use tao::window::Window;
 use tuneforge::config::{
-    self, AdblockConfig, Config, DownloaderConfig, EqualizerConfig, PlaybackSpeedConfig,
-    PreciseVolumeConfig, SponsorBlockConfig, SyncedLyricsConfig, VideoToggleConfig,
-    VisualizerConfig,
+    self, AdblockConfig, Config, CrossfadeConfig, DownloaderConfig, EqualizerConfig,
+    PlaybackSpeedConfig, PreciseVolumeConfig, SkipSilencesConfig, SponsorBlockConfig,
+    SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
 use tuneforge::tabs::{self, StationRoute, Tab};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
@@ -160,11 +160,13 @@ fn build(
         ));
     }
 
-    // The audio graph (equalizer) and the visualizer that reads it. The
-    // graph is only injected when one of them needs it.
+    // The audio graph (equalizer), and the plugins that listen to it or
+    // fade it. The graph is only injected when one of them needs it.
     let equalizer: EqualizerConfig = cfg.plugin("equalizer");
     let visualizer: VisualizerConfig = cfg.plugin("visualizer");
-    if equalizer.enabled || visualizer.enabled {
+    let crossfade: CrossfadeConfig = cfg.plugin("crossfade");
+    let silences: SkipSilencesConfig = cfg.plugin("skip-silences");
+    if equalizer.enabled || visualizer.enabled || crossfade.enabled || silences.enabled {
         let filters = if equalizer.enabled {
             equalizer.active_filters()
         } else {
@@ -181,6 +183,25 @@ fn build(
             "__ytmVisualizerConfig",
             &json!({ "type": visualizer.kind }),
             include_str!("visualizer.js"),
+        ));
+    }
+    if crossfade.enabled {
+        let settings = json!({
+            "fadeInDuration": crossfade.fade_in_duration,
+            "fadeOutDuration": crossfade.fade_out_duration,
+            "fadeScaling": crossfade.fade_scaling,
+        });
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmCrossfadeConfig",
+            &settings,
+            include_str!("crossfade.js"),
+        ));
+    }
+    if silences.enabled {
+        builder = builder.with_initialization_script(with_settings(
+            "__ytmSkipSilencesConfig",
+            &json!({ "onlySkipBeginning": silences.only_skip_beginning }),
+            include_str!("skip_silences.js"),
         ));
     }
 

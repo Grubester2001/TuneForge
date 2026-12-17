@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 300 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 301 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 100 tests for the injected scripts (src/*.js)
+npm test             # 110 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -269,8 +269,9 @@ rules in [src/settings.rs](src/settings.rs)):
 
 * **YouTube Music, Pandora, iHeartRadio, Seeburg 1000:** the tabs (see *Station tabs* below).
 * **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
-  *Equalizer: bass booster*, *Visualizer: waveform instead of bars* and
-  *Notifications: also when playback resumes*.
+  *Equalizer: bass booster*, *Visualizer: waveform instead of bars*,
+  *Notifications: also when playback resumes* and
+  *Skip silences: only at the start of a song*.
 * **Options:** *Settings...* (below), auto-update, resume last song, **Visual tweaks > Theme**, always on
   top, start at login, open `youtubemusic://` links, tray mode and play/pause on
   click, and **Advanced options** (user agent, hardware acceleration, restart on
@@ -608,6 +609,46 @@ that, TuneForge registers its name and icon for the current user
 desktop's notification service (D-Bus). The original's buttons on the
 notification (`interactive` and the related keys) are not ported.
 
+### Crossfade (`plugins.crossfade`)
+
+Fades each song out over its last seconds and the next one in over its
+first, so songs run smoothly into each other. Turn it on in
+*Plugins > Crossfade (fade between songs)* (a restart follows); off by default.
+
+```json
+"crossfade": { "enabled": true, "fadeInDuration": 1500, "fadeOutDuration": 5000,
+               "fadeScaling": "linear" }
+```
+
+| Key | Meaning |
+|---|---|
+| `fadeInDuration` | how long a song fades in, in milliseconds |
+| `fadeOutDuration` | how long a song fades out before its end, in milliseconds |
+| `fadeScaling` | `"linear"`, or `"logarithmic"` for steps that sound even (the same number of decibels each second) |
+
+The original app overlapped the next song with the end of the current one.
+YouTube Music plays one song at a time, so TuneForge fades instead: there is a
+moment of quiet between songs, not an overlap. The volume follows the song's
+position, so pausing, seeking and the playback speed work as usual. Songs of
+unknown length (live streams) only fade in. Your volume setting is not
+changed: the fade happens in the audio graph after it. `secondsBeforeEnd`
+from the original's settings is kept but not used. See
+[src/crossfade.js](src/crossfade.js).
+
+### Skip silences (`plugins.skip-silences`)
+
+Jumps over silent parts of songs: a quiet lead-in, a gap before a hidden
+track, a long silent ending. Turn it on in *Plugins > Skip silences* (a restart
+follows); off by default.
+*Plugins > Skip silences: only at the start of a song* (`onlySkipBeginning`)
+skips only the silence before a song's first sound.
+
+TuneForge listens to the sound. After 0.2 s below about -60 dB, it moves the
+song 0.25 s forward at a time, so at most a quarter second of music is lost
+where the silence ends. It does nothing while the song loads, seeks or is
+paused, or while YouTube Music is muted or at volume 0. See
+[src/skip_silences.js](src/skip_silences.js).
+
 ### Playback speed (`plugins.playback-speed`)
 
 Adds a speed button to the player bar, left of the volume, showing the speed
@@ -859,7 +900,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, playback speed, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, playback speed, crossfade, skip silences, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

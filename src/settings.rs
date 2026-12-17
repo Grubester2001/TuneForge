@@ -7,8 +7,9 @@
 //! without a window.
 
 use crate::config::{
-    AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
-    NotificationsConfig, PlaybackSpeedConfig, TaskbarMediaControlConfig, VisualizerConfig,
+    AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, CrossfadeConfig,
+    EqualizerConfig, NotificationsConfig, PlaybackSpeedConfig, SkipSilencesConfig,
+    TaskbarMediaControlConfig, VisualizerConfig,
 };
 use crate::downloader::Quality;
 use crate::tabs::Tab;
@@ -30,7 +31,7 @@ pub struct PluginSwitch {
 }
 
 /// Every plugin in the Plugins menu, alphabetical by label.
-pub const PLUGINS: [PluginSwitch; 15] = [
+pub const PLUGINS: [PluginSwitch; 17] = [
     PluginSwitch {
         id: "do-not-track",
         label: "Ad blocker",
@@ -40,6 +41,12 @@ pub const PLUGINS: [PluginSwitch; 15] = [
     PluginSwitch {
         id: "api-server",
         label: "API server",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "crossfade",
+        label: "Crossfade (fade between songs)",
         flag: "enabled",
         default: false,
     },
@@ -88,6 +95,12 @@ pub const PLUGINS: [PluginSwitch; 15] = [
     PluginSwitch {
         id: "scrobbler",
         label: "Scrobbler (Last.fm, ListenBrainz)",
+        flag: "enabled",
+        default: false,
+    },
+    PluginSwitch {
+        id: "skip-silences",
+        label: "Skip silences",
         flag: "enabled",
         default: false,
     },
@@ -170,6 +183,8 @@ pub enum MenuAction {
     VisualizerWave,
     /// Notifications also when a paused song plays again.
     NotifyOnResume,
+    /// Skip silences only before a song's first sound.
+    SkipSilencesAtStartOnly,
     /// Options: check for updates.
     AutoUpdates,
     /// Options: resume the last song on start.
@@ -250,6 +265,7 @@ impl MenuAction {
             MenuAction::BassBooster => "Equalizer: bass booster",
             MenuAction::VisualizerWave => "Visualizer: waveform instead of bars",
             MenuAction::NotifyOnResume => "Notifications: also when playback resumes",
+            MenuAction::SkipSilencesAtStartOnly => "Skip silences: only at the start of a song",
             MenuAction::AutoUpdates => "Auto-update",
             MenuAction::ResumeOnStart => "Resume last song when app starts",
             MenuAction::AlwaysOnTop => "Always on top",
@@ -355,6 +371,12 @@ pub fn apply(action: MenuAction, cfg: &mut Config) -> Option<Effect> {
             let mut vis: VisualizerConfig = cfg.plugin("visualizer");
             vis.kind = if vis.kind == "wave" { "vudio" } else { "wave" }.to_owned();
             cfg.set_plugin("visualizer", &vis);
+            Effect::Restart
+        }
+        MenuAction::SkipSilencesAtStartOnly => {
+            let mut silences: SkipSilencesConfig = cfg.plugin("skip-silences");
+            toggle(&mut silences.only_skip_beginning);
+            cfg.set_plugin("skip-silences", &silences);
             Effect::Restart
         }
         MenuAction::NotifyOnResume => {
@@ -483,6 +505,10 @@ pub fn is_checked(action: MenuAction, cfg: &Config) -> Option<bool> {
                 == Some(true)
         }
         MenuAction::VisualizerWave => cfg.plugin::<VisualizerConfig>("visualizer").kind == "wave",
+        MenuAction::SkipSilencesAtStartOnly => {
+            cfg.plugin::<SkipSilencesConfig>("skip-silences")
+                .only_skip_beginning
+        }
         MenuAction::NotifyOnResume => {
             cfg.plugin::<NotificationsConfig>("notifications")
                 .unpause_notification
@@ -603,6 +629,8 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "downloader" => typed::<DownloaderConfig>(cfg, id),
         "equalizer" => typed::<EqualizerConfig>(cfg, id),
         "notifications" => typed::<NotificationsConfig>(cfg, id),
+        "crossfade" => typed::<CrossfadeConfig>(cfg, id),
+        "skip-silences" => typed::<SkipSilencesConfig>(cfg, id),
         "playback-speed" => typed::<PlaybackSpeedConfig>(cfg, id),
         "shortcuts" => typed::<ShortcutsConfig>(cfg, id),
         "precise-volume" => typed::<PreciseVolumeConfig>(cfg, id),
@@ -733,6 +761,8 @@ mod tests {
                 "downloader" => typed_default::<DownloaderConfig>(plugin.flag),
                 "equalizer" => typed_default::<EqualizerConfig>(plugin.flag),
                 "notifications" => typed_default::<NotificationsConfig>(plugin.flag),
+                "crossfade" => typed_default::<CrossfadeConfig>(plugin.flag),
+                "skip-silences" => typed_default::<SkipSilencesConfig>(plugin.flag),
                 "playback-speed" => typed_default::<PlaybackSpeedConfig>(plugin.flag),
                 "shortcuts" => typed_default::<ShortcutsConfig>(plugin.flag),
                 "precise-volume" => typed_default::<PreciseVolumeConfig>(plugin.flag),
@@ -788,6 +818,16 @@ mod tests {
         assert_eq!(is_checked(MenuAction::BassBooster, &cfg), Some(true));
         apply(MenuAction::VisualizerWave, &mut cfg);
         assert_eq!(cfg.plugins["visualizer"]["type"], "wave");
+
+        assert_eq!(
+            apply(MenuAction::SkipSilencesAtStartOnly, &mut cfg),
+            Some(Effect::Restart)
+        );
+        assert_eq!(cfg.plugins["skip-silences"]["onlySkipBeginning"], true);
+        assert_eq!(
+            is_checked(MenuAction::SkipSilencesAtStartOnly, &cfg),
+            Some(true)
+        );
 
         assert_eq!(is_checked(MenuAction::NotifyOnResume, &cfg), Some(false));
         assert_eq!(
