@@ -171,6 +171,9 @@ pub enum UserEvent {
     Taskbar(TaskbarEvent),
 }
 
+/// Command-line switch that prints the version and exits.
+const VERSION_FLAG: &str = "--version";
+
 fn main() {
     // `{e:#}` prints the error with its whole `.context()` chain on one line.
     if let Err(e) = run() {
@@ -189,6 +192,12 @@ fn main() {
 /// Fails if the window or the web view cannot be created.
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    // `tuneforge --version`: print it and stop, before anything else starts
+    // (for packaging tools, and CI's start-up time measurement).
+    if args.iter().skip(1).any(|a| a == VERSION_FLAG) {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let settings_window = args.iter().any(|a| a == settings_window::SETTINGS_FLAG);
 
     // Release builds have no console: their messages go to a log file (the

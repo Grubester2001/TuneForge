@@ -29,6 +29,15 @@ jobs:
       matrix:
         # ubuntu-24.04-arm: GitHub's 64-bit ARM Linux machines.
         os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+        # Release binary size budgets in MB, about 10% over the size each
+        # had when set (Windows 12.9, Linux x86-64 19.2, Linux ARM64 16.5).
+        include:
+          - os: windows-latest
+            size_budget_mb: 14
+          - os: ubuntu-24.04
+            size_budget_mb: 21
+          - os: ubuntu-24.04-arm
+            size_budget_mb: 18
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +58,14 @@ jobs:
         run: cargo doc --no-deps
       - name: Release build
         run: cargo build --release
+      # Size and start-up time go to the job summary; the step fails if the
+      # binary outgrows its budget (`size_budget_mb` above).
+      - name: Release binary size and start-up time
+        shell: bash
+        run: |
+          ./scripts/binary-report.sh \
+            target/release/tuneforge${{ runner.os == 'Windows' && '.exe' || '' }} \
+            ${{ matrix.size_budget_mb }}
       # The installer is only made for releases; building it here catches
       # mistakes before a tag is pushed.
       - name: Windows installer

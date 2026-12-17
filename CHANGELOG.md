@@ -28,6 +28,16 @@
   or a station). It remembers its place and size (`plugins.picture-in-picture`), follows the
   colour theme, and zooms with Ctrl+scroll.
 
+### Changed
+
+- A smaller, faster release binary: the release build is optimized as one unit (full
+  link-time optimization, one code generation unit) and a panic ends the program at once
+  instead of unwinding, so `tuneforge.exe` is 12.9 MB instead of 19.1 MB. A panic is still
+  written to the log file before the program ends. CI reports the binary's size and start-up
+  time in each run's summary and fails if it outgrows its budget (14 MB on Windows, 21 MB
+  on Linux x86-64, 18 MB on Linux ARM64).
+- `tuneforge --version` prints the version and exits.
+
 ### Fixed
 
 - With a station tab open, or TuneForge started on one, YouTube Music could not start a song

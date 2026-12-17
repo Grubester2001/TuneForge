@@ -125,9 +125,15 @@ windows = { version = "0.62", features = [
 ] }
 
 # Smaller, optimised release binary.
+# Smallest, fastest binary (19.1 MB -> 12.9 MB on Windows): the whole program
+# is optimized as one unit, and a panic ends the process at once instead of
+# unwinding (no unwinding tables or landing pads; the panic is still logged,
+# see logfile.rs). Release builds take about 2.5 minutes instead of 1.
 [profile.release]
 strip = true
-lto = "thin"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 
 [build-dependencies]
 winresource = "0.1.34"
