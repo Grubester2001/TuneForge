@@ -386,8 +386,10 @@ small, fast binary: full link-time optimization, one code generation unit,
 symbols stripped and no panic unwinding. CI runs
 [scripts/binary-report.sh](scripts/binary-report.sh) after the release build: it
 puts the size and the start-up time (`tuneforge --version`, median of 20 runs) in
-the run's summary, and fails if the binary passes 16 MB. Run it locally with
-`./scripts/binary-report.sh target/release/tuneforge.exe 16`.
+the run's summary, and fails if the binary outgrows its budget: 14 MB on
+Windows (12.9 MB today), 21 MB on Linux x86-64 (19.2 MB) and 18 MB on Linux
+ARM64 (16.5 MB). Run it locally with
+`./scripts/binary-report.sh target/release/tuneforge.exe 14`.
 
 ### Startup, updates and errors
 

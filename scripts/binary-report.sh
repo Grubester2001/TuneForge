@@ -8,7 +8,7 @@
 # runs: loading the program and starting Rust, which is what the binary's
 # size and the release profile affect (the window and web view come later
 # and are dominated by WebView2 / WebKitGTK). The report goes to the job
-# summary when run in GitHub Actions ($GITHUB_STEP_SUMMARY), else stdout.
+# summary too when run in GitHub Actions ($GITHUB_STEP_SUMMARY).
 set -euo pipefail
 
 binary=${1:?usage: binary-report.sh <binary> <budget MB>}
@@ -38,7 +38,10 @@ report=$(cat <<EOF
 | Start-up (\`--version\`, median of $runs) | $median_ms ms |
 EOF
 )
-echo "$report" >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+echo "$report"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "$report" >> "$GITHUB_STEP_SUMMARY"
+fi
 
 if awk -v s="$size_mb" -v b="$budget_mb" 'BEGIN { exit !(s > b) }'; then
     echo "::error::The release binary is $size_mb MB, over its $budget_mb MB budget."

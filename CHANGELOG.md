@@ -34,7 +34,8 @@
   link-time optimization, one code generation unit) and a panic ends the program at once
   instead of unwinding, so `tuneforge.exe` is 12.9 MB instead of 19.1 MB. A panic is still
   written to the log file before the program ends. CI reports the binary's size and start-up
-  time in each run's summary and fails if it grows past 16 MB.
+  time in each run's summary and fails if it outgrows its budget (14 MB on Windows, 21 MB
+  on Linux x86-64, 18 MB on Linux ARM64).
 - `tuneforge --version` prints the version and exits.
 
 ### Fixed
