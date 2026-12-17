@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 307 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 308 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -31,7 +31,7 @@ event loop and the web view. Before committing, all of these must pass:
 
 | System | Needs | Build |
 |---|---|---|
-| Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\tuneforge.exe` (about 18 MB) |
+| Windows 10/11 (x86-64) | the WebView2 Runtime (preinstalled on Windows 11) | `cargo build --release` gives `target\release\tuneforge.exe` (about 13 MB) |
 | Linux x86-64 | WebKitGTK 4.1, GTK 3, AppIndicator (Ubuntu: `libwebkit2gtk-4.1-0 libgtk-3-0 libayatana-appindicator3-1`) | `./scripts/linux-deps.sh` once (the `-dev` packages), then `cargo build --release` |
 | Linux ARM64 | the same, ARM builds | the same, on the ARM machine |
 
@@ -375,6 +375,19 @@ with a UTC timestamp. The settings window writes `settings.log` there. A log
 that passes 2 MB is renamed `tuneforge.log.1` (replacing the older one) and a new
 one starts. *About > Open log folder* opens the folder. Debug builds
 (`cargo run`) still write to the console.
+
+A panic (an internal error) ends a release build at once (`panic = "abort"` in
+Cargo.toml, which keeps the binary small); its message is written to the log first.
+
+### Binary size
+
+The release profile in Cargo.toml trades build time (about 2.5 minutes) for a
+small, fast binary: full link-time optimization, one code generation unit,
+symbols stripped and no panic unwinding. CI runs
+[scripts/binary-report.sh](scripts/binary-report.sh) after the release build: it
+puts the size and the start-up time (`tuneforge --version`, median of 20 runs) in
+the run's summary, and fails if the binary passes 16 MB. Run it locally with
+`./scripts/binary-report.sh target/release/tuneforge.exe 16`.
 
 ### Startup, updates and errors
 

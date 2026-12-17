@@ -49,6 +49,11 @@ jobs:
         run: cargo doc --no-deps
       - name: Release build
         run: cargo build --release
+      # Size and start-up time go to the job summary; the step fails if the
+      # binary outgrows its budget (12.9 MB on Windows when it was set).
+      - name: Release binary size and start-up time
+        shell: bash
+        run: ./scripts/binary-report.sh target/release/tuneforge${{ runner.os == 'Windows' && '.exe' || '' }} 16
       # The installer is only made for releases; building it here catches
       # mistakes before a tag is pushed.
       - name: Windows installer

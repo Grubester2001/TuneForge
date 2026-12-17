@@ -14,7 +14,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A log file is rotated once it is this large.
@@ -51,6 +51,25 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + u64::from(month <= 2);
     (year, month, day)
+}
+
+/// `line` as one log entry: a timestamp in front, one line ending.
+fn entry(time: SystemTime, line: &str) -> String {
+    format!("{} {}\n", timestamp(time), line.trim_end())
+}
+
+/// Append one entry to the log at `path` straight away, without going
+/// through the pipe (no rotation: this is for the last words of a panic).
+///
+/// # Errors
+///
+/// Returns the I/O error if the file cannot be opened or written.
+pub fn append_line(path: &Path, time: SystemTime, line: &str) -> io::Result<()> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(entry(time, line).as_bytes())
 }
 
 /// An append-only log file that starts over (keeping one older file) when
@@ -92,7 +111,7 @@ impl RotatingFile {
         if self.written >= self.max_bytes {
             self.rotate()?;
         }
-        let entry = format!("{} {}\n", timestamp(time), line.trim_end());
+        let entry = entry(time, line);
         self.file.write_all(entry.as_bytes())?;
         self.written += entry.len() as u64;
         Ok(())
@@ -139,6 +158,22 @@ pub fn start(name: &str) -> io::Result<PathBuf> {
                 let _ = log.write_line(SystemTime::now(), &text);
             }
         })?;
+    // Release builds stop the moment something panics (`panic = "abort"` in
+    // Cargo.toml), which can be before the thread above has copied the panic
+    // message out of the pipe, so the panic is written to the file directly.
+    // `move` gives the closure its own copy of the path (like a Python
+    // closure capturing a value rather than a variable).
+    let crash_log = path.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap_or("unnamed");
+        // Nowhere is left to report a failed write to.
+        let _ = append_line(
+            &crash_log,
+            SystemTime::now(),
+            &format!("thread '{name}' {info}"),
+        );
+    }));
     Ok(path)
 }
 
@@ -189,6 +224,23 @@ mod tests {
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn append_line_adds_a_timestamped_entry_to_the_end() {
+        let dir = std::env::temp_dir().join(format!("tuneforge-crash-log-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("crash.log");
+        fs::write(&path, "earlier\n").expect("write");
+
+        append_line(&path, at(0), "panicked at x.rs:1:1:\nboom\n").expect("append");
+
+        let text = fs::read_to_string(&path).expect("read");
+        assert_eq!(
+            text,
+            "earlier\n1970-01-01 00:00:00 panicked at x.rs:1:1:\nboom\n"
+        );
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
