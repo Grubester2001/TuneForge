@@ -2057,6 +2057,12 @@ impl App {
         let _ = stations.webview.focus();
         self.stations = Some(stations);
         shown?;
+        // Windows: YouTube Music stays shown under the stations view, which
+        // covers it. A hidden page there does not load new songs, so with a
+        // station tab open (or opened at start) YouTube Music could not start
+        // one until its tab was shown. Linux: both views share the GTK box,
+        // where only a hidden view gives its space to the shown one.
+        #[cfg(not(windows))]
         self.webview.set_visible(false)?;
         // The station that had the controls is gone (its page was replaced):
         // they go back to YouTube Music until the new one plays.

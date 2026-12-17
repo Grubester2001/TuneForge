@@ -338,7 +338,9 @@ StreamForge):
 | Seeburg 1000 | `seeburg1000.com/player/` | the song from its stream info, else "Background music, 24/7"; play/pause, volume, mute |
 
 The stations share one web view laid over YouTube Music, which keeps playing
-in the background while you browse a station. TuneForge reopens the last tab
+in the background while you browse a station. On Windows, YouTube Music's view
+stays shown underneath (only covered), so it can also start new songs there,
+from the media keys, the tray or the API. TuneForge reopens the last tab
 and the last page of each station on the next start (`tabs.open`,
 `tabs.lastUrls`).
 
