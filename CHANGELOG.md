@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-17
+
+Notifications, taskbar buttons, playback speed, crossfade, silence skipping and a mini player;
+secrets in the system's credential store; a smaller release binary; and Debian and Ubuntu
+packages.
+
 ### Added
 
 - **Debian and Ubuntu packages**: each release now has a `.deb` for x86-64 and ARM64
@@ -32,7 +38,6 @@
   so the songs fade rather than overlap.
 - **Skip silences** (*Plugins > Skip silences*, off by default): silent parts of a song are
   jumped over in 0.25-second steps; *only at the start of a song* limits it to the lead-in.
-
 - **Mini player** (*View > Mini player*): a small always-on-top window with the cover, title,
   artist, progress and previous / play-pause / next, for the tab that played last (YouTube Music
   or a station). It remembers its place and size (`plugins.picture-in-picture`), follows the
