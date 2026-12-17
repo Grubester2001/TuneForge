@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 308 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 309 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -21,7 +21,8 @@ fake player elements, a hand-driven clock (so polling and fade-out timers run
 instantly) and `window.ipc.postMessage` captured. They need Node.js 20 or newer.
 
 The end-to-end smoke test ([scripts/smoke-test.sh](scripts/smoke-test.sh), Linux,
-run by CI on x86-64 and ARM64) starts a build of the real app with an empty
+run by CI on x86-64 and ARM64 against the installed `.deb`) starts a build of the
+real app with an empty
 home folder of its own (a fresh config, no sign-in), under Xvfb when there is no
 display, on the iHeartRadio tab, with a song's page open in YouTube Music behind
 it. Within 120 seconds each:
@@ -64,6 +65,25 @@ The program is a single file; copy it anywhere you like. On Linux, a release
 build installs its launcher entry and icon (`~/.local/share/applications/tuneforge.desktop`)
 on start, so TuneForge shows up in the app menu.
 
+**Debian and Ubuntu package:** each release has a `.deb` for x86-64 (`amd64`) and
+ARM64 (`arm64`), built on Ubuntu 24.04, so it installs on Ubuntu 24.04 or newer
+and Debian 13 or newer. apt installs the libraries it needs:
+
+```
+sudo apt install ./tuneforge_<version>-1_amd64.deb   # TuneForge is then in the app menu
+sudo apt remove tuneforge
+```
+
+It puts `tuneforge` in `/usr/bin`, its launcher entry
+([packaging/linux/tuneforge.desktop](packaging/linux/tuneforge.desktop)) and icon
+under `/usr/share`, and the README, CHANGELOG and licenses in
+`/usr/share/doc/tuneforge`. Build one yourself with
+[cargo-deb](https://github.com/kornelski/cargo-deb): `cargo build --release && cargo deb --no-build`
+(the package settings are under `[package.metadata.deb]` in Cargo.toml). A
+newer release is installed the same way; the update check only points at it.
+CI builds the package, installs it, and runs the smoke test (above) on the
+installed copy.
+
 **On Linux** the window, menu bar, tray menu, dialogs, settings window, MPRIS
 media controls, API, lyrics and the other page plugins work as on Windows.
 Windows-only so far: the stale-profile recovery (it uses WebView2 events). The
@@ -91,8 +111,8 @@ git tag v1.1.0 && git push origin v1.1.0
 
 The tag must match `version` in Cargo.toml, and CHANGELOG.md needs a
 `## [1.1.0]` section, which becomes the release text. The release gets a
-Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs, and
-`SHA256SUMS.txt`. The installer ([packaging/windows/tuneforge.iss](packaging/windows/tuneforge.iss),
+Windows zip, a Windows installer, Linux x86-64 and ARM64 tarballs and `.deb`
+packages, and `SHA256SUMS.txt`. The installer ([packaging/windows/tuneforge.iss](packaging/windows/tuneforge.iss),
 Inno Setup) installs for the current user only, without an administrator
 prompt, adds a Start menu entry and an uninstaller, and on uninstall removes the
 start-at-login and `youtubemusic://` entries if they point at that TuneForge.

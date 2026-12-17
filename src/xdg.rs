@@ -204,6 +204,14 @@ mod tests {
     const MIME: &str = LINK_MIME_TYPE;
 
     #[test]
+    fn the_linux_package_launcher_entry_is_the_generated_one() {
+        // packaging/linux/tuneforge.desktop goes into the .deb (see Cargo.toml);
+        // it is the entry `install` would write for a `tuneforge` on the PATH.
+        let packaged = include_str!("../packaging/linux/tuneforge.desktop");
+        assert_eq!(packaged, desktop_entry(Path::new("tuneforge"), true));
+    }
+
+    #[test]
     fn exec_paths_are_quoted_and_escaped() {
         assert_eq!(exec_arg(Path::new("/opt/tuneforge")), r#""/opt/tuneforge""#);
         assert_eq!(

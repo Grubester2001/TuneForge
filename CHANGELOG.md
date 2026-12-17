@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Debian and Ubuntu packages**: each release now has a `.deb` for x86-64 and ARM64
+  (`sudo apt install ./tuneforge_<version>-1_amd64.deb`), with TuneForge in `/usr/bin`, its
+  launcher entry and icon, and the libraries it needs as dependencies. CI builds and
+  installs it, and runs the smoke test on the installed copy.
 - An end-to-end smoke test in CI ([scripts/smoke-test.sh](scripts/smoke-test.sh)): on Linux
   x86-64 and ARM64, the release build is started under Xvfb on the iHeartRadio tab with a
   song's page open in YouTube Music. The test requires the app to keep running, its local
