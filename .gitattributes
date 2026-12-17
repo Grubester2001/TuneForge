@@ -1,2 +1,4 @@
-# Shell scripts run on Linux (and from WSL on a Windows checkout): always LF.
+# Shell scripts run on Linux (and from WSL on a Windows checkout), and the
+# Linux launcher entry is compared byte for byte in a test: always LF.
 *.sh text eol=lf
+packaging/linux/*.desktop text eol=lf

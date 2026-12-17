@@ -66,8 +66,21 @@ jobs:
           ./scripts/binary-report.sh \
             target/release/tuneforge${{ runner.os == 'Windows' && '.exe' || '' }} \
             ${{ matrix.size_budget_mb }}
-      # Start the release build under Xvfb on a song's page and check, through
-      # the local API, that the page loads and reports the song.
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deb
+      # The .deb is made for releases; here it is also installed, so the smoke
+      # test below runs the copy a user would get.
+      - name: Debian package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo deb --no-build
+          sudo apt-get install -y --no-install-recommends desktop-file-utils xvfb imagemagick
+          desktop-file-validate packaging/linux/tuneforge.desktop
+          sudo apt-get install -y ./target/debian/*.deb
+      # Start the installed package under Xvfb and check the app, its pages and
+      # its API (see scripts/smoke-test.sh).
       - name: End-to-end smoke test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -76,9 +89,7 @@ jobs:
           # so what the sites serve is a warning here; the app itself is still
           # checked.
           CONTENT_REQUIRED: 0
-        run: |
-          sudo apt-get install -y --no-install-recommends xvfb imagemagick
-          ./scripts/smoke-test.sh target/release/tuneforge
+        run: ./scripts/smoke-test.sh /usr/bin/tuneforge
       - name: Smoke test screenshot
         if: failure() && runner.os == 'Linux'
         uses: actions/upload-artifact@v7

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TuneForge
+GenericName=Music player
+Comment=YouTube Music desktop app
+Exec="tuneforge" %u
+Icon=tuneforge
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=x-scheme-handler/youtubemusic;

@@ -8,6 +8,31 @@ readme = "README.md"
 # Where update checks look for new releases (see src/updates.rs).
 repository = "https://github.com/Grubester2001/TuneForge"
 
+# The Debian / Ubuntu package (`cargo deb --no-build` after a release build;
+# see the release workflow). `$auto` lists the libraries the binary links
+# against (WebKitGTK, GTK 3, ...); the tray library is loaded at run time, so
+# it is named by hand (either of the two it tries).
+[package.metadata.deb]
+maintainer = "Grubester2001 <https://github.com/Grubester2001/TuneForge/issues>"
+copyright = "TuneForge contributors"
+extended-description = """\
+A native desktop app for YouTube Music: media keys and media controls, tray \
+icon, lyrics, downloads, an equalizer, Last.fm and ListenBrainz scrobbling, \
+a local API, and Pandora, iHeartRadio and Seeburg 1000 tabs."""
+section = "sound"
+priority = "optional"
+depends = "$auto, libayatana-appindicator3-1 | libappindicator3-1"
+assets = [
+    ["target/release/tuneforge", "usr/bin/", "755"],
+    ["packaging/linux/tuneforge.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/256x256/apps/tuneforge.png", "644"],
+    ["README.md", "usr/share/doc/tuneforge/", "644"],
+    ["CHANGELOG.md", "usr/share/doc/tuneforge/", "644"],
+    ["LICENSE-MIT", "usr/share/doc/tuneforge/", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/tuneforge/", "644"],
+    ["THIRD_PARTY_NOTICES.md", "usr/share/doc/tuneforge/", "644"],
+]
+
 [dependencies]
 # Window + event loop (replaces Electron's BrowserWindow / app lifecycle).
 tao = "0.37.1"
