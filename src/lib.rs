@@ -37,6 +37,7 @@
 //! | "downloader" plugin (yt-dlp here)               | [`downloader`]                  |
 //! | "scrobbler" plugin (Last.fm, ListenBrainz)      | [`scrobbler`]                   |
 //! | "notifications" plugin                          | [`notifications`]               |
+//! | "taskbar-mediacontrol" plugin                   | [`taskbar`]                     |
 //! | `requestSingleInstanceLock` / `second-instance` | [`instance`]                    |
 //! | `providers/protocol-handler.ts`                 | [`protocol`], [`system`], [`xdg`] |
 //! | `electron-updater` (update check)               | [`updates`]                     |
@@ -83,6 +84,7 @@ pub mod song_info;
 pub mod sponsorblock;
 pub mod system;
 pub mod tabs;
+pub mod taskbar;
 pub mod themes;
 pub mod tools;
 pub mod tray;

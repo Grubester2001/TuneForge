@@ -34,7 +34,7 @@ use tuneforge::blocklist::{self, HttpFetcher, LoadOptions};
 use tuneforge::config::{
     self, AdblockConfig, ApiServerConfig, Config, DiscordConfig, DownloaderConfig,
     NotificationUrgency, NotificationsConfig, PreciseVolumeConfig, ScrobblerConfig,
-    ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig,
+    ShortcutsConfig, SponsorBlockConfig, SyncedLyricsConfig, TaskbarMediaControlConfig,
 };
 use tuneforge::cookies;
 use tuneforge::covers::{self, Cover, CoverCache, CoverError};
@@ -53,6 +53,7 @@ use tuneforge::settings::{self, Effect, MenuAction};
 use tuneforge::song_info::SongInfo;
 use tuneforge::sponsorblock::{self, HttpSegments, Segment, SponsorBlockError};
 use tuneforge::tabs::{self, StationMessage, Tab};
+use tuneforge::taskbar::{TaskbarButtons, TaskbarEvent};
 use tuneforge::themes;
 use tuneforge::tray::{Tray, TrayAction};
 use tuneforge::updates::{self, GitHubReleases};
@@ -163,6 +164,8 @@ pub enum UserEvent {
         /// The cover.
         result: Result<Cover, CoverError>,
     },
+    /// The taskbar's thumbnail buttons (see [`start_taskbar_buttons`]).
+    Taskbar(TaskbarEvent),
 }
 
 fn main() {
@@ -275,6 +278,8 @@ fn run() -> anyhow::Result<()> {
         tao::window::Theme::Light
     }));
     let media_session = start_media_session(&cfg, &window, &proxy);
+    // After the menu bar, so their clicks reach the buttons first.
+    let taskbar = start_taskbar_buttons(&cfg, &window, &proxy);
     if let Err(e) = webview::watch_failures(&webview, &proxy) {
         eprintln!("[webview] cannot watch for load failures and crashes: {e}");
     }
@@ -335,6 +340,7 @@ fn run() -> anyhow::Result<()> {
         tray,
         app_menu,
         media_session,
+        taskbar,
         global_keys,
         now_playing,
         saver: GeometrySaver::default(),
@@ -461,6 +467,26 @@ fn start_media_session(
     })
     .map_err(|e| eprintln!("[media-session] cannot register: {e:?}"))
     .ok()
+}
+
+/// Put previous, play/pause and next buttons in the taskbar's window
+/// preview if the plugin is on (Windows only; `None` elsewhere). Their
+/// clicks come back as [`UserEvent::Taskbar`].
+fn start_taskbar_buttons(
+    cfg: &Config,
+    window: &Window,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Option<TaskbarButtons> {
+    if !cfg
+        .plugin::<TaskbarMediaControlConfig>("taskbar-mediacontrol")
+        .enabled
+    {
+        return None;
+    }
+    let proxy = proxy.clone();
+    TaskbarButtons::install(window, move |event| {
+        let _ = proxy.send_event(UserEvent::Taskbar(event));
+    })
 }
 
 /// Start Discord Rich Presence if the plugin is on. Its thread connects
@@ -757,6 +783,8 @@ struct App {
     app_menu: menu::AppMenu,
     /// The OS media controls, when `options.systemMediaControls` is on.
     media_session: Option<MediaSession>,
+    /// The taskbar preview's buttons, when the plugin is on (Windows).
+    taskbar: Option<TaskbarButtons>,
     /// Media keys and volume shortcuts, while registered.
     global_keys: Option<GlobalKeys>,
     /// Shared with the API thread.
@@ -874,6 +902,14 @@ impl App {
                 Some(MediaAction::Quit) => self.quit(control_flow),
                 None => {}
             },
+            UserEvent::Taskbar(TaskbarEvent::Created) => {
+                if let Some(taskbar) = self.taskbar.as_mut() {
+                    taskbar.add();
+                }
+            }
+            UserEvent::Taskbar(TaskbarEvent::Clicked(button)) => {
+                self.run_command(&button.command());
+            }
             UserEvent::LastFmSession(session) => {
                 let mut settings: ScrobblerConfig = self.cfg.plugin("scrobbler");
                 settings.scrobblers.lastfm.session_key = session;
@@ -1765,9 +1801,25 @@ impl App {
         });
     }
 
-    /// Show the current song and play state in the OS media controls.
-    /// Show the song of the tab that has the controls.
+    /// Show the song and play state of the tab that has the controls in the
+    /// OS media controls and on the taskbar's play/pause button.
     fn update_media_session(&mut self) {
+        if let Some(taskbar) = self.taskbar.as_mut() {
+            let playing = match self
+                .stations
+                .as_ref()
+                .filter(|_| self.stations_have_controls)
+            {
+                Some(stations) => stations.song.as_ref().and_then(|s| s.is_paused),
+                None => self
+                    .now_playing
+                    .read()
+                    .song
+                    .as_ref()
+                    .and_then(|s| s.is_paused),
+            } == Some(false);
+            taskbar.set_paused(!playing);
+        }
         let Some(session) = self.media_session.as_mut() else {
             return;
         };

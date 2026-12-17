@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 294 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 300 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -608,6 +608,20 @@ that, TuneForge registers its name and icon for the current user
 desktop's notification service (D-Bus). The original's buttons on the
 notification (`interactive` and the related keys) are not ported.
 
+### Taskbar media controls (`plugins.taskbar-mediacontrol`, Windows)
+
+Adds *Previous*, *Play/Pause* and *Next* buttons to the window preview that
+shows when you point at TuneForge's taskbar button. The middle button shows
+what a click does (play while paused, pause while playing). Like the media
+keys, the buttons control whichever tab played last. Off by default, as in the
+original; turn it on in *Plugins > Taskbar media controls (Windows)*, which
+restarts TuneForge. Other systems have no such buttons, so there it does
+nothing.
+
+```json
+"taskbar-mediacontrol": { "enabled": true }
+```
+
 ### Scrobbling to Last.fm / ListenBrainz (`plugins.scrobbler`)
 
 Adds what you listen to to your Last.fm and/or ListenBrainz history. As in
@@ -830,7 +844,7 @@ extraction, the whole REST + WebSocket API (player, queue, search, tokens),
 the update check, the offline page, the hung/crashed page dialog, Premium-page
 redirect to sign-in, proxy / disable-GPU / user-agent / always-on-top / custom title,
 both ad blocker modes, zoom shortcuts (now also remembered across restarts),
-precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
+precise volume (wheel, arrow keys, global shortcuts, remembered level), synced lyrics (LRCLib and YouTube Music providers), the video toggle, SponsorBlock, Discord Rich Presence, song notifications, taskbar media controls, the Last.fm/ListenBrainz scrobbler, the equalizer and the visualizer, the menu bar and custom CSS themes.
 
 **Deliberately different** (each one is explained in a comment at the relevant code):
 

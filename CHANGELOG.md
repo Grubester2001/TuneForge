@@ -10,6 +10,9 @@
   after a pause, and `urgency` (low, normal, critical) is read from config.json. On Windows the
   toasts carry TuneForge's name and icon, registered for the current user and removed by the
   uninstaller.
+- **Taskbar media controls** (*Plugins > Taskbar media controls (Windows)*, off by default):
+  previous, play/pause and next buttons in the taskbar's window preview. They control the tab
+  that played last, and the middle button shows play or pause.
 
 ### Security
 

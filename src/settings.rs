@@ -8,7 +8,7 @@
 
 use crate::config::{
     AdblockConfig, BLOCKER_IN_PLAYER, BLOCKER_WITH_BLOCKLISTS, Config, EqualizerConfig,
-    NotificationsConfig, VisualizerConfig,
+    NotificationsConfig, TaskbarMediaControlConfig, VisualizerConfig,
 };
 use crate::downloader::Quality;
 use crate::tabs::Tab;
@@ -30,7 +30,7 @@ pub struct PluginSwitch {
 }
 
 /// Every plugin in the Plugins menu, alphabetical by label.
-pub const PLUGINS: [PluginSwitch; 13] = [
+pub const PLUGINS: [PluginSwitch; 14] = [
     PluginSwitch {
         id: "do-not-track",
         label: "Ad blocker",
@@ -96,6 +96,12 @@ pub const PLUGINS: [PluginSwitch; 13] = [
         label: "Synced lyrics",
         flag: "enabled",
         default: true,
+    },
+    PluginSwitch {
+        id: "taskbar-mediacontrol",
+        label: "Taskbar media controls (Windows)",
+        flag: "enabled",
+        default: false,
     },
     PluginSwitch {
         id: "video-toggle",
@@ -596,6 +602,7 @@ fn effective_plugin(cfg: &Config, id: &str) -> Value {
         "scrobbler" => typed::<ScrobblerConfig>(cfg, id),
         "sponsorblock" => typed::<SponsorBlockConfig>(cfg, id),
         "synced-lyrics" => typed::<SyncedLyricsConfig>(cfg, id),
+        "taskbar-mediacontrol" => typed::<TaskbarMediaControlConfig>(cfg, id),
         "video-toggle" => typed::<VideoToggleConfig>(cfg, id),
         "visualizer" => typed::<VisualizerConfig>(cfg, id),
         _ => cfg.plugins.get(id).cloned().unwrap_or(Value::Null),
@@ -724,6 +731,7 @@ mod tests {
                 "scrobbler" => typed_default::<ScrobblerConfig>(plugin.flag),
                 "sponsorblock" => typed_default::<SponsorBlockConfig>(plugin.flag),
                 "synced-lyrics" => typed_default::<SyncedLyricsConfig>(plugin.flag),
+                "taskbar-mediacontrol" => typed_default::<TaskbarMediaControlConfig>(plugin.flag),
                 "video-toggle" => typed_default::<VideoToggleConfig>(plugin.flag),
                 "visualizer" => typed_default::<VisualizerConfig>(plugin.flag),
                 other => panic!("plugin {other} has no typed config in this test"),
