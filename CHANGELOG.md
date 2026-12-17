@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Security
+
+- Secrets are no longer stored in config.json. The API server's signing key, the Last.fm
+  session key and the ListenBrainz token are kept in Windows Credential Manager (the Secret
+  Service on Linux), and config.json holds only a `vault:` reference. Existing ones are moved
+  there at the first save; without a credential store they stay in the file.
+
 ## [1.3.0] - 2026-12-15
 
 Radio tabs: **Pandora**, **iHeartRadio** and **Seeburg 1000** next to YouTube Music.

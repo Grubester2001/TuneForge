@@ -79,6 +79,9 @@ notify = "9.0.0"
 # The OS media controls: Windows SMTC (volume flyout, lock screen), Linux MPRIS.
 # zbus instead of dbus: pure Rust, no system D-Bus library needed on Linux.
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+# Secrets out of config.json (src/vault.rs): Windows Credential Manager, the
+# Secret Service on Linux (through zbus, as above), the macOS Keychain.
+keyring = "4.2"
 
 [target.'cfg(not(windows))'.dependencies]
 # Linux dialogs (message boxes, the CSS file picker). Same version as the one
