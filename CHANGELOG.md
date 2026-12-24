@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- When YouTube asks to confirm your age for a download (explicit or age-restricted songs), the
+  notice now says what to do instead of showing yt-dlp's error: turn on *Settings > Downloads >
+  Download with my YouTube Music sign-in*, or, with it on, sign in with an account verified as
+  18 or older.
+
 ## [2.0.0] - 2026-12-17
 
 Notifications, taskbar buttons, playback speed, crossfade, silence skipping and a mini player;

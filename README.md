@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 309 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 310 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -899,7 +899,10 @@ it to yt-dlp with `--cookies`, and deletes it when yt-dlp finishes. Cookie files
 of a download cut short by a crash or a forced close are deleted when TuneForge
 starts or quits. Cookie values are never logged. yt-dlp's authors warn that
 YouTube may flag or block accounts used with download tools, so only switch it
-on for an account you are willing to risk.
+on for an account you are willing to risk. When YouTube asks to confirm your age
+for a song, the download's notice says so: with the switch off it points to the
+switch, and with it on it asks for a sign-in with an account verified as 18 or
+older.
 
 ### The API (`plugins.api-server`)
 

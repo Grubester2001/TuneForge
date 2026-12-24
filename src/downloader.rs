@@ -85,9 +85,41 @@ pub enum DownloadError {
     /// yt-dlp exited with an error.
     #[error("yt-dlp failed: {0}")]
     Failed(String),
+    /// YouTube asked to confirm the viewer's age (an explicit or
+    /// age-restricted song), which only a signed-in, age-verified account can.
+    // In thiserror's message, `.signed_in` is a reference to this variant's
+    // field (like `self.signed_in` in a Python `__str__`); `*` copies the bool.
+    #[error("{}", age_check_hint(*.signed_in))]
+    AgeCheck {
+        /// Whether the download already used the YouTube Music sign-in.
+        signed_in: bool,
+    },
     /// TuneForge's copy of yt-dlp could not be fetched or updated.
     #[error("{0}")]
     Install(#[from] InstallError),
+}
+
+/// What to do about YouTube's age check, depending on whether the download
+/// already used the sign-in (`plugins.downloader.useSignIn`).
+fn age_check_hint(signed_in: bool) -> &'static str {
+    if signed_in {
+        "YouTube asks to confirm your age: sign in to YouTube Music in TuneForge with an \
+         account verified as 18 or older"
+    } else {
+        "YouTube asks to confirm your age: turn on Settings > Downloads > Download with my \
+         YouTube Music sign-in"
+    }
+}
+
+/// Turn yt-dlp's "Sign in to confirm your age" failure into
+/// [`DownloadError::AgeCheck`]; other errors are returned unchanged.
+fn with_age_check(error: DownloadError, signed_in: bool) -> DownloadError {
+    match error {
+        DownloadError::Failed(line) if line.to_ascii_lowercase().contains("confirm your age") => {
+            DownloadError::AgeCheck { signed_in }
+        }
+        other => other,
+    }
 }
 
 /// What a download reports while it runs.
@@ -395,6 +427,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
 ///
 /// * [`DownloadError::Install`] if TuneForge's copy of yt-dlp cannot be fetched.
 /// * [`DownloadError::NotFound`] if yt-dlp cannot be started.
+/// * [`DownloadError::AgeCheck`] if YouTube asks to confirm the user's age.
 /// * [`DownloadError::Failed`] with yt-dlp's last error line if it fails.
 /// * [`DownloadError::Io`] if its output cannot be read.
 pub fn download(
@@ -429,11 +462,13 @@ pub fn download(
     };
     let args = arguments(&job, &folder, &url);
     let started = SystemTime::now();
-    let files = run(&program, &args, cancel, on_event).inspect_err(|e| {
-        if matches!(e, DownloadError::Cancelled) {
-            remove_partial(&folder, request, started);
-        }
-    })?;
+    let files = run(&program, &args, cancel, on_event)
+        .inspect_err(|e| {
+            if matches!(e, DownloadError::Cancelled) {
+                remove_partial(&folder, request, started);
+            }
+        })
+        .map_err(|e| with_age_check(e, job.cookies.is_some()))?;
     Ok(Saved {
         files,
         ffmpeg: job.ffmpeg.available(),
@@ -1097,6 +1132,35 @@ mod tests {
         left.sort();
         assert_eq!(left, ["Other [xyz] (video).mp4.part", "Song [abc].opus"]);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_age_check_points_to_the_sign_in() {
+        // Arrange: yt-dlp's last error line for an age-restricted song.
+        let age_line = "ERROR: [youtube] abc: Sign in to confirm your age. This video may be \
+                        inappropriate for some users.";
+        let failed = || DownloadError::Failed(age_line.into());
+
+        // Act
+        let without = with_age_check(failed(), false);
+        let with = with_age_check(failed(), true);
+        let other = with_age_check(
+            DownloadError::Failed("ERROR: Video unavailable".into()),
+            false,
+        );
+
+        // Assert
+        assert!(matches!(
+            without,
+            DownloadError::AgeCheck { signed_in: false }
+        ));
+        assert!(
+            result_message("Song", &Err(without))
+                .ends_with("turn on Settings > Downloads > Download with my YouTube Music sign-in")
+        );
+        assert!(matches!(with, DownloadError::AgeCheck { signed_in: true }));
+        assert!(with.to_string().contains("verified as 18 or older"));
+        assert!(matches!(other, DownloadError::Failed(m) if m.contains("Video unavailable")));
     }
 
     #[test]
