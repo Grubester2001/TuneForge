@@ -171,6 +171,10 @@ pub struct TabsConfig {
     pub last_urls: BTreeMap<Tab, String>,
     /// Tabs left out of the menu bar. YouTube Music is always shown.
     pub hidden: Vec<Tab>,
+    /// The tabs' order in the menu bar, as set in *Settings > Tabs*; tabs not
+    /// listed (all of them by default, or ones added in a later version)
+    /// follow in [`Tab::ALL`]'s order. See [`TabsConfig::ordered`].
+    pub order: Vec<Tab>,
     /// Let YouTube Music and a station play at once. Off (the default): starting
     /// one pauses the other.
     pub play_together: bool,
@@ -183,6 +187,7 @@ struct RawTabsConfig {
     open: String,
     last_urls: BTreeMap<String, String>,
     hidden: Vec<String>,
+    order: Vec<String>,
     play_together: bool,
 }
 
@@ -200,15 +205,79 @@ impl From<RawTabsConfig> for TabsConfig {
                 .iter()
                 .filter_map(|id| Tab::from_id(id))
                 .collect(),
+            // Unknown ids are dropped and repeats kept only once.
+            order: raw.order.iter().filter_map(|id| Tab::from_id(id)).fold(
+                Vec::with_capacity(Tab::ALL.len()),
+                |mut order, tab| {
+                    if !order.contains(&tab) {
+                        order.push(tab);
+                    }
+                    order
+                },
+            ),
             play_together: raw.play_together,
         }
     }
+}
+
+/// Which way [`TabsConfig::move_tab`] moves a tab in the menu bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Direction {
+    /// One place to the left (up in *Settings > Tabs*).
+    Earlier,
+    /// One place to the right (down in *Settings > Tabs*).
+    Later,
 }
 
 impl TabsConfig {
     /// Whether `tab` is in the menu bar.
     pub fn is_visible(&self, tab: Tab) -> bool {
         !tab.is_station() || !self.hidden.contains(&tab)
+    }
+
+    /// Every tab, in the menu bar's order: those in `order` first, then the
+    /// rest in [`Tab::ALL`]'s order. Hidden tabs are included.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tuneforge::tabs::{Tab, TabsConfig};
+    /// let tabs = TabsConfig { order: vec![Tab::Spotify], ..TabsConfig::default() };
+    /// assert_eq!(tabs.ordered()[..2], [Tab::Spotify, Tab::YoutubeMusic]);
+    /// ```
+    pub fn ordered(&self) -> Vec<Tab> {
+        let mut tabs = Vec::with_capacity(Tab::ALL.len());
+        tabs.extend(self.order.iter().copied());
+        tabs.extend(Tab::ALL.into_iter().filter(|tab| !self.order.contains(tab)));
+        tabs
+    }
+
+    /// Move `tab` one place in the menu bar, saving the whole order.
+    ///
+    /// # Arguments
+    ///
+    /// * `tab` - The tab to move.
+    /// * `direction` - Which way.
+    ///
+    /// # Returns
+    ///
+    /// Whether it moved: the first tab cannot move earlier, nor the last later.
+    pub fn move_tab(&mut self, tab: Tab, direction: Direction) -> bool {
+        let mut tabs = self.ordered();
+        let Some(at) = tabs.iter().position(|t| *t == tab) else {
+            return false;
+        };
+        let to = match direction {
+            // `checked_sub` gives `None` instead of going below zero.
+            Direction::Earlier => at.checked_sub(1),
+            Direction::Later => Some(at + 1).filter(|to| *to < tabs.len()),
+        };
+        let Some(to) = to else {
+            return false;
+        };
+        tabs.swap(at, to);
+        self.order = tabs;
+        true
     }
 
     /// The tab to show at start: the last one, unless it was hidden since.
@@ -575,6 +644,49 @@ mod tests {
         for tab in Tab::ALL {
             assert_eq!(Tab::from_id(tab.id()), Some(tab));
         }
+    }
+
+    #[test]
+    fn the_order_starts_as_listed_and_moves_one_place_at_a_time() {
+        // Arrange: Spotify first; repeats and unknown ids in the file are dropped.
+        let mut tabs: TabsConfig = serde_json::from_value(serde_json::json!({
+            "order": ["spotify", "tidal", "spotify", "pandora"],
+        }))
+        .expect("parse");
+        assert_eq!(tabs.order, [Tab::Spotify, Tab::Pandora]);
+        assert_eq!(
+            tabs.ordered(),
+            [
+                Tab::Spotify,
+                Tab::Pandora,
+                Tab::YoutubeMusic,
+                Tab::Iheartradio,
+                Tab::Seeburg,
+                Tab::AmazonMusic,
+            ]
+        );
+
+        // Act and assert: the ends do not move past the edge.
+        assert!(!tabs.move_tab(Tab::Spotify, Direction::Earlier));
+        assert!(!tabs.move_tab(Tab::AmazonMusic, Direction::Later));
+        assert!(tabs.move_tab(Tab::YoutubeMusic, Direction::Earlier));
+        assert!(tabs.move_tab(Tab::YoutubeMusic, Direction::Earlier));
+        assert!(tabs.move_tab(Tab::Seeburg, Direction::Later));
+        assert_eq!(
+            tabs.ordered(),
+            [
+                Tab::YoutubeMusic,
+                Tab::Spotify,
+                Tab::Pandora,
+                Tab::Iheartradio,
+                Tab::AmazonMusic,
+                Tab::Seeburg,
+            ]
+        );
+        let saved = serde_json::to_value(&tabs).expect("serialize");
+        assert_eq!(saved["order"][0], "youtube-music");
+        let again: TabsConfig = serde_json::from_value(saved).expect("parse again");
+        assert_eq!(again.ordered(), tabs.ordered());
     }
 
     #[test]

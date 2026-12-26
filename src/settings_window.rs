@@ -31,7 +31,7 @@ use crate::config::{
 use crate::instance::{self, Lock};
 use crate::pickers;
 use crate::settings::{self, MenuAction, PLUGINS, PluginSwitch, TrayMode};
-use crate::tabs::Tab;
+use crate::tabs::Direction;
 use crate::themes::ColorTheme;
 use eframe::egui::{self, Color32, ScrollArea, ViewportCommand};
 use serde::Serialize;
@@ -78,6 +78,10 @@ const ADVANCED: [MenuAction; 3] = [
     MenuAction::DisableHardwareAcceleration,
     MenuAction::RestartOnConfigChanges,
 ];
+
+/// The buttons that move a tab on the Tabs page.
+const MOVE_UP_LABEL: &str = "Up";
+const MOVE_DOWN_LABEL: &str = "Down";
 
 /// The sign-in switch on the Downloads page.
 const SIGN_IN_LABEL: &str = "Download with my YouTube Music sign-in";
@@ -553,9 +557,37 @@ impl<H: SettingsHost> SettingsApp<H> {
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
-        ui.label("Radio and music sites shown next to YouTube Music in the menu bar.");
-        for tab in Tab::STATIONS {
-            self.check(ui, MenuAction::ShowTab(tab));
+        ui.label(
+            "The tabs in the menu bar, in order: Up and Down move one. Untick a site to \
+             hide it.",
+        );
+        let order = self.cfg.tabs.ordered();
+        let last = order.len().saturating_sub(1);
+        let mut moved = None;
+        egui::Grid::new("tab-order").show(ui, |ui| {
+            for (at, tab) in order.iter().copied().enumerate() {
+                let name = tab.name();
+                let up = ui.add_enabled(at > 0, egui::Button::new(MOVE_UP_LABEL));
+                if up.on_hover_text(format!("Move {name} left")).clicked() {
+                    moved = Some((tab, Direction::Earlier));
+                }
+                let down = ui.add_enabled(at < last, egui::Button::new(MOVE_DOWN_LABEL));
+                if down.on_hover_text(format!("Move {name} right")).clicked() {
+                    moved = Some((tab, Direction::Later));
+                }
+                // YouTube Music is always shown, so it has no switch.
+                if tab.is_station() {
+                    self.check(ui, MenuAction::ShowTab(tab));
+                } else {
+                    ui.label(name);
+                }
+                ui.end_row();
+            }
+        });
+        if let Some((tab, direction)) = moved {
+            self.change(|cfg| {
+                cfg.tabs.move_tab(tab, direction);
+            });
         }
         ui.separator();
         self.check(ui, MenuAction::PlayTogether);
@@ -1036,6 +1068,7 @@ pub fn run(args: &[String]) -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tabs::Tab;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use std::cell::{Cell, RefCell};
@@ -1187,6 +1220,32 @@ mod tests {
         assert_eq!(h.state().host.saved().tabs.hidden, vec![Tab::Pandora]);
         assert!(h.query_by_label("Restart TuneForge now").is_some());
         assert!(h.query_by_label("Show the YouTube Music tab").is_none());
+    }
+
+    #[test]
+    fn tabs_move_up_and_down_after_a_restart() {
+        // Arrange
+        let mut h = harness(FakeHost::with("{}"));
+        h.get_by_label("Tabs").click();
+        h.run();
+
+        // Act: YouTube Music (the first row) one down, then the last tab up.
+        h.get_all_by_label(MOVE_DOWN_LABEL)
+            .next()
+            .expect("a Down button")
+            .click();
+        h.run();
+        h.get_all_by_label(MOVE_UP_LABEL)
+            .last()
+            .expect("an Up button")
+            .click();
+        h.run();
+
+        // Assert
+        let order = h.state().host.saved().tabs.ordered();
+        assert_eq!(order[..2], [Tab::Pandora, Tab::YoutubeMusic]);
+        assert_eq!(order[4..], [Tab::Spotify, Tab::AmazonMusic]);
+        assert!(h.query_by_label("Restart TuneForge now").is_some());
     }
 
     #[test]
