@@ -41,10 +41,14 @@ const track = (id, name, index) => ({
   AlbumPrimaryImageTag: 'tag-al1',
 });
 const TRACKS = [track('t1', 'Song 1', 1), track('t2', 'Song 2', 2), track('t3', 'Song 3', 3)];
+const PLAYLIST = { Id: 'pl1', Name: 'Road trip', Type: 'Playlist', ChildCount: 2, ImageTags: {} };
+const GENRE = { Id: 'g1', Name: 'Ambient', Type: 'MusicGenre', ImageTags: {} };
+const MIX = [track('m1', 'Mix 1', 1), track('m2', 'Mix 2', 2)];
 
 /**
  * A fake server: answers by path, records every request. `routes` maps a
- * path (without the query) to a JSON body, a status number, or a function.
+ * path (without the query) to a JSON body, a status number, or a function
+ * of the URL and the request's options.
  */
 const fakeServer = (routes = {}) => {
   const requests = [];
@@ -53,12 +57,25 @@ const fakeServer = (routes = {}) => {
     '/Users/AuthenticateByName': { AccessToken: 'tok', User: { Id: 'u1', Name: 'me' } },
     '/Items': (url) => {
       const types = url.searchParams.get('IncludeItemTypes');
+      if (url.searchParams.get('Filters') === 'IsFavorite') {
+        const favourite = { Audio: [TRACKS[0]], MusicAlbum: [album('al1', 'Album One')], MusicArtist: [] }[types];
+        return { Items: favourite, TotalRecordCount: favourite.length };
+      }
+      if (types === 'Playlist') return { Items: [PLAYLIST], TotalRecordCount: 1 };
       if (types === 'MusicAlbum') {
         return { Items: [album('al1', 'Album One'), album('al2', '<img src=x onerror=alert(1)>')], TotalRecordCount: 2 };
       }
       return { Items: TRACKS, TotalRecordCount: TRACKS.length };
     },
     '/Items/al1': album('al1', 'Album One'),
+    '/Items/pl1': PLAYLIST,
+    '/Items/g1': GENRE,
+    '/Playlists/pl1/Items': (url, options) =>
+      options.method === 'POST' ? 204 : { Items: TRACKS.slice(0, 2), TotalRecordCount: 2 },
+    '/Playlists': { Id: 'pl2' },
+    '/MusicGenres': { Items: [GENRE], TotalRecordCount: 1 },
+    '/Items/t1/InstantMix': { Items: MIX, TotalRecordCount: MIX.length },
+    '/UserFavoriteItems/t1': (url, options) => ({ IsFavorite: options.method === 'POST' }),
     '/Sessions/Playing': 204,
     '/Sessions/Playing/Progress': 204,
     '/Sessions/Playing/Stopped': 204,
@@ -69,7 +86,7 @@ const fakeServer = (routes = {}) => {
     const url = new URL(address);
     requests.push({ url, method: options.method || 'GET', headers: options.headers || {}, body: options.body });
     let answer = all[url.pathname];
-    if (typeof answer === 'function') answer = answer(url);
+    if (typeof answer === 'function') answer = answer(url, options);
     if (answer === undefined) answer = 404;
     const status = typeof answer === 'number' ? answer : 200;
     return {
@@ -102,8 +119,13 @@ const settle = async () => {
   for (let i = 0; i < 20; i += 1) await flush();
 };
 
-const openPage = (server = fakeServer(), url = PAGE) => {
-  const page = load(['jellyfin.js'], { html: BODY, url, globals: { fetch: server.fetch }, before: mediaStubs });
+/** Open the page; `saved` fills its localStorage first (a later start). */
+const openPage = (server = fakeServer(), url = PAGE, saved = {}) => {
+  const before = (win) => {
+    mediaStubs(win);
+    for (const [key, value] of Object.entries(saved)) win.localStorage.setItem(key, value);
+  };
+  const page = load(['jellyfin.js'], { html: BODY, url, globals: { fetch: server.fetch }, before });
   return { ...page, server };
 };
 
@@ -294,7 +316,7 @@ test('a theme change only recolours the page', async () => {
   assert.equal(doc.documentElement.style.getPropertyValue('--bg'), '#000');
 });
 
-test('search shows artists, albums and songs', async () => {
+test('search shows artists, albums, playlists and songs', async () => {
   const server = fakeServer({
     '/Artists': { Items: [{ Id: 'ar1', Name: 'Artist A', Type: 'MusicArtist', ImageTags: {} }] },
   });
@@ -302,7 +324,247 @@ test('search shows artists, albums and songs', async () => {
   start(win);
   await settle();
   const headings = [...doc.querySelectorAll('#content h2')].map((h) => h.textContent);
-  assert.deepEqual(headings, ['Artists', 'Albums', 'Songs']);
+  assert.deepEqual(headings, ['Artists', 'Albums', 'Playlists', 'Songs']);
   const query = server.requests.find((r) => r.url.pathname === '/Artists');
   assert.equal(query.url.searchParams.get('searchTerm'), 'song');
+});
+
+// --- Stage 2: the queue, favourites, playlists, genres and instant mixes. ---
+
+/** The track ids of the queue, in order, as the queue page shows them. */
+const queueIds = (doc) => [...doc.querySelectorAll('#content .row')].map((r) => r.dataset.id);
+
+/** The song menu of `row`, opened by right-click; returns its entries by label. */
+const songMenu = (win, doc, row) => {
+  row.dispatchEvent(new win.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  return Object.fromEntries([...doc.querySelectorAll('#menu button')].map((b) => [b.textContent, b]));
+};
+
+/** Open an album page and play its first song. */
+const playAlbum = async (server = fakeServer()) => {
+  const page = openPage(server, `${PAGE}#/album/al1`);
+  start(page.win);
+  await settle();
+  page.doc.querySelectorAll('#content .row')[0].click();
+  return page;
+};
+
+const goTo = async (win, hash) => {
+  win.location.hash = hash;
+  win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+  await settle();
+};
+
+test('play next and add to queue, and the queue page shows them in order', async () => {
+  // Arrange
+  const { win, doc } = await playAlbum();
+  const rows = [...doc.querySelectorAll('#content .row')];
+
+  // Act
+  songMenu(win, doc, rows[2])['Play next'].click();
+  await settle();
+  songMenu(win, doc, rows[1])['Add to queue'].click();
+  await settle();
+  await goTo(win, '#/queue');
+
+  // Assert
+  assert.equal(doc.getElementById('notice').textContent, 'Added 1 song to the queue');
+  assert.deepEqual(queueIds(doc), ['t1', 't3', 't2', 't3', 't2'], 'now playing, then the inserted songs');
+  const headings = [...doc.querySelectorAll('#content h2')].map((h) => h.textContent);
+  assert.deepEqual(headings, ['Now playing', 'Next up (4 songs)']);
+  assert.ok(doc.getElementById('queue-button').classList.contains('on'));
+  assert.equal(doc.getElementById('menu').hidden, true, 'the menu closes after a choice');
+});
+
+test('the queue page removes, reorders, jumps to and clears songs', async () => {
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/queue');
+  const audio = doc.getElementById('audio');
+  const rows = () => [...doc.querySelectorAll('#content .row')];
+
+  rows()[2].querySelector('[aria-label="Remove from queue"]').click();
+  assert.deepEqual(queueIds(doc), ['t1', 't2']);
+
+  win.__stationBridge.run('next');
+  win.__stationBridge.run('previous');
+  const drop = new win.Event('drop', { cancelable: true });
+  drop.dataTransfer = { getData: () => '1' };
+  // Moving the only upcoming song onto itself changes nothing.
+  rows()[1].dispatchEvent(drop);
+  assert.deepEqual(queueIds(doc), ['t1', 't2']);
+
+  rows()[1].click();
+  assert.equal(new URL(audio.src).pathname, '/Audio/t2/universal', 'a click jumps to the song');
+  assert.deepEqual(queueIds(doc), ['t2'], 'played songs leave Next up');
+
+  win.__stationBridge.run('previous');
+  [...doc.querySelectorAll('#content button')].find((b) => b.textContent === 'Clear').click();
+  assert.deepEqual(queueIds(doc), ['t1']);
+});
+
+test('dragging a song in Next up moves it', async () => {
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/queue');
+  const rows = [...doc.querySelectorAll('#content .row')];
+  const drop = new win.Event('drop', { cancelable: true });
+  drop.dataTransfer = { getData: () => '2' };
+  rows[1].dispatchEvent(drop);
+  assert.deepEqual(queueIds(doc), ['t1', 't3', 't2']);
+});
+
+test('shuffle keeps the playing song and puts the order back when turned off', async () => {
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/queue');
+  const shuffle = doc.getElementById('shuffle');
+
+  shuffle.click();
+  assert.equal(shuffle.getAttribute('aria-pressed'), 'true');
+  assert.equal(queueIds(doc)[0], 't1');
+  assert.deepEqual([...queueIds(doc)].sort(), ['t1', 't2', 't3']);
+
+  shuffle.click();
+  assert.equal(shuffle.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(queueIds(doc), ['t1', 't2', 't3']);
+});
+
+test('repeat all wraps to the start; repeat one plays the song again', async () => {
+  const { win, doc } = await playAlbum();
+  const audio = doc.getElementById('audio');
+  const repeat = doc.getElementById('repeat');
+  const playing = () => new URL(audio.src).pathname.split('/')[2];
+
+  repeat.click();
+  assert.equal(repeat.getAttribute('aria-label'), 'Repeat: all');
+  win.__stationBridge.run('next');
+  win.__stationBridge.run('next');
+  audio.dispatchEvent(new win.Event('ended'));
+  assert.equal(playing(), 't1', 'after the last song comes the first');
+
+  repeat.click();
+  assert.equal(repeat.getAttribute('aria-label'), 'Repeat: this song');
+  assert.equal(repeat.querySelector('use').getAttribute('href'), '#i-repeat-one');
+  audio.currentTime = 25;
+  audio.dispatchEvent(new win.Event('ended'));
+  assert.equal(playing(), 't1');
+  assert.equal(audio.currentTime, 0);
+
+  repeat.click();
+  assert.equal(repeat.getAttribute('aria-label'), 'Repeat: off', 'after "this song" comes "off"');
+});
+
+test('the heart favourites a song everywhere it shows, and takes it back', async () => {
+  // Arrange
+  const { win, doc, server } = await playAlbum();
+  const hearts = () => [...doc.querySelectorAll('[data-fav-id="t1"]')];
+  assert.equal(hearts().length, 2, 'the row and the player bar');
+
+  // Act
+  hearts()[0].click();
+  await settle();
+
+  // Assert
+  const added = server.requests.findLast((r) => r.url.pathname === '/UserFavoriteItems/t1');
+  assert.equal(added.method, 'POST');
+  assert.equal(added.url.searchParams.get('userId'), 'u1');
+  assert.ok(hearts().every((h) => h.classList.contains('on')));
+
+  hearts()[1].click();
+  await settle();
+  assert.equal(server.requests.findLast((r) => r.url.pathname === '/UserFavoriteItems/t1').method, 'DELETE');
+  assert.ok(hearts().every((h) => !h.classList.contains('on')));
+});
+
+test('add to playlist: to a playlist there, or to a new one', async () => {
+  const { win, doc, server } = await playAlbum();
+  const row = () => doc.querySelectorAll('#content .row')[0];
+
+  songMenu(win, doc, row())['Add to playlist...'].click();
+  await settle();
+  const pick = doc.querySelector('#dialog .pick');
+  assert.equal(pick.textContent, 'Road trip');
+  pick.click();
+  await settle();
+  const added = server.requests.findLast((r) => r.url.pathname === '/Playlists/pl1/Items');
+  assert.equal(added.method, 'POST');
+  assert.equal(added.url.searchParams.get('ids'), 't1');
+  assert.equal(doc.getElementById('dialog').hidden, true);
+  assert.equal(doc.getElementById('notice').textContent, 'Added 1 song to Road trip');
+
+  songMenu(win, doc, row())['Add to playlist...'].click();
+  await settle();
+  doc.querySelector('#dialog input').value = ' Night drive ';
+  doc.querySelector('#dialog form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+  await settle();
+  const made = server.requests.findLast((r) => r.url.pathname === '/Playlists');
+  assert.deepEqual(JSON.parse(made.body), { Name: 'Night drive', Ids: ['t1'], UserId: 'u1', MediaType: 'Audio' });
+});
+
+test('an instant mix replaces the queue with songs like the one chosen', async () => {
+  const { win, doc, server } = await playAlbum();
+  songMenu(win, doc, doc.querySelectorAll('#content .row')[0])['Instant mix'].click();
+  await settle();
+  const mix = server.requests.find((r) => r.url.pathname === '/Items/t1/InstantMix');
+  assert.equal(mix.url.searchParams.get('Limit'), '200');
+  assert.equal(new URL(doc.getElementById('audio').src).pathname, '/Audio/m1/universal');
+  await goTo(win, '#/queue');
+  assert.deepEqual(queueIds(doc), ['m1', 'm2']);
+});
+
+test('the playlists, a playlist, the genres, a genre and the favourites', async () => {
+  const { win, doc, server } = openPage(fakeServer(), `${PAGE}#/playlists`);
+  start(win);
+  await settle();
+  const names = () => [...doc.querySelectorAll('#content .tile .name')].map((n) => n.textContent);
+  assert.deepEqual(names(), ['Road trip']);
+  assert.ok(doc.querySelector('nav a[data-view="playlists"]').classList.contains('active'));
+
+  await goTo(win, '#/playlist/pl1');
+  assert.equal(doc.querySelector('#content h1').textContent, 'Road trip');
+  assert.deepEqual(queueIds(doc), ['t1', 't2']);
+  assert.ok(doc.querySelector('nav a[data-view="playlists"]').classList.contains('active'));
+
+  await goTo(win, '#/genres');
+  assert.deepEqual(names(), ['Ambient']);
+  await goTo(win, '#/genre/g1');
+  assert.equal(doc.querySelector('#content h1').textContent, 'Ambient');
+  const genreAlbums = server.requests.findLast((r) => r.url.searchParams.get('GenreIds') === 'g1');
+  assert.equal(genreAlbums.url.searchParams.get('IncludeItemTypes'), 'MusicAlbum');
+
+  await goTo(win, '#/favourites');
+  const headings = [...doc.querySelectorAll('#content h2')].map((h) => h.textContent);
+  assert.deepEqual(headings, ['Songs', 'Albums'], 'sections with nothing in them are left out');
+});
+
+test('the queue is kept for the next start, paused where it was', async () => {
+  // Arrange: play the second song, then repeat all, and leave.
+  const first = await playAlbum();
+  first.win.__stationBridge.run('next');
+  first.doc.getElementById('repeat').click();
+  first.doc.getElementById('audio').currentTime = 12;
+  first.win.__stationBridge.run('pause');
+  const saved = first.win.localStorage.getItem('tuneforge-jellyfin-queue');
+
+  // Act
+  const { win, doc, server, messages } = openPage(fakeServer(), PAGE, { 'tuneforge-jellyfin-queue': saved });
+  start(win);
+  await settle();
+
+  // Assert
+  const audio = doc.getElementById('audio');
+  assert.equal(new URL(audio.src).pathname, '/Audio/t2/universal');
+  assert.equal(audio.paused, true, 'not playing by itself');
+  assert.equal(doc.getElementById('now-title').textContent, 'Song 2');
+  assert.equal(doc.getElementById('repeat').getAttribute('aria-label'), 'Repeat: all');
+  assert.equal(messages.findLast((m) => m.type === 'media-changed').media.id, 't2');
+  assert.ok(!server.requests.some((r) => r.url.pathname.startsWith('/Sessions/Playing')), 'nothing reported until it plays');
+
+  win.__stationBridge.run('play');
+  await settle();
+  assert.ok(server.requests.some((r) => r.url.pathname === '/Sessions/Playing'));
+
+  // Another user's queue is not brought back.
+  const other = openPage(fakeServer(), PAGE, { 'tuneforge-jellyfin-queue': saved });
+  start(other.win, { ...SESSION, userId: 'u2' });
+  await settle();
+  assert.equal(other.doc.getElementById('player').hidden, true);
 });

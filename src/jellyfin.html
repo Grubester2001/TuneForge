@@ -16,6 +16,14 @@
   <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2z"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4M14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6"/></symbol>
   <symbol id="i-muted" viewBox="0 0 24 24"><path d="M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.5 2.5zm2.5 0a7 7 0 0 1-.6 2.8l1.5 1.5A9 9 0 0 0 14 3.2v2.1a7 7 0 0 1 5 6.7M4.3 3 3 4.3 7.7 9H3v6h4l5 5v-6.7l4.3 4.2a7 7 0 0 1-2.3 1.2v2.1a9 9 0 0 0 3.7-1.8l2 2 1.3-1.3zM12 4 9.9 6.1 12 8.2z"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="m12 21-1.5-1.3C5.4 15.1 2 12 2 8.2 2 5.1 4.4 2.7 7.5 2.7c1.7 0 3.4.8 4.5 2.1a6 6 0 0 1 4.5-2.1c3.1 0 5.5 2.4 5.5 5.5 0 3.8-3.4 6.9-8.5 11.5z"/></symbol>
+  <symbol id="i-heart-outline" viewBox="0 0 24 24"><path d="M16.5 2.7A6 6 0 0 0 12 4.8a6 6 0 0 0-4.5-2.1C4.4 2.7 2 5.1 2 8.2c0 3.8 3.4 6.9 8.5 11.5L12 21l1.5-1.3C18.6 15.1 22 12 22 8.2c0-3.1-2.4-5.5-5.5-5.5m-4.4 15.6-.1.1-.1-.1C7.1 14 4 11.2 4 8.2 4 6.2 5.5 4.7 7.5 4.7c1.5 0 3 1 3.6 2.4h1.9c.5-1.4 2-2.4 3.5-2.4 2 0 3.5 1.5 3.5 3.5 0 3-3.1 5.8-7.9 10.1"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M12 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4m0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4m0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></symbol>
+  <symbol id="i-repeat-one" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2zm-4-2V9h-1l-2 1v1h1.5v4z"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-4v6.2a3 3 0 1 0 2 2.8V12h3v-2z"/></symbol>
+  <symbol id="i-mix" viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3z"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></symbol>
 </svg>
 
 <!-- Shown until the app sends the sign-in (src/jellyfin.rs, `start_script`). -->
@@ -46,6 +54,9 @@
     <nav>
       <a href="#/albums" data-view="albums">Albums</a>
       <a href="#/artists" data-view="artists">Artists</a>
+      <a href="#/playlists" data-view="playlists">Playlists</a>
+      <a href="#/genres" data-view="genres">Genres</a>
+      <a href="#/favourites" data-view="favourites">Favourites</a>
     </nav>
     <input id="search" type="search" placeholder="Search" aria-label="Search the library"
       spellcheck="false">
@@ -60,15 +71,20 @@
         <div id="now-title"></div>
         <div id="now-artist" class="dim"></div>
       </div>
+      <span id="now-heart"></span>
     </div>
     <div id="transport">
       <div class="buttons">
+        <button id="shuffle" type="button" title="Shuffle" aria-label="Shuffle" aria-pressed="false">
+          <svg><use href="#i-shuffle"/></svg></button>
         <button id="previous" type="button" title="Previous" aria-label="Previous">
           <svg><use href="#i-previous"/></svg></button>
         <button id="play" type="button" class="round" title="Play" aria-label="Play">
           <svg><use href="#i-play"/></svg></button>
         <button id="next" type="button" title="Next" aria-label="Next">
           <svg><use href="#i-next"/></svg></button>
+        <button id="repeat" type="button" title="Repeat: off" aria-label="Repeat: off">
+          <svg><use href="#i-repeat"/></svg></button>
       </div>
       <div class="seek">
         <span id="elapsed" class="dim">0:00</span>
@@ -78,12 +94,17 @@
       </div>
     </div>
     <div id="volume-box">
+      <button id="queue-button" type="button" title="Queue" aria-label="Queue">
+        <svg><use href="#i-queue"/></svg></button>
       <button id="mute" type="button" title="Mute" aria-label="Mute">
         <svg><use href="#i-volume"/></svg></button>
       <input id="volume" type="range" min="0" max="100" step="1" value="100"
         aria-label="Volume">
     </div>
   </footer>
+  <div id="menu" role="menu" hidden></div>
+  <div id="dialog" hidden></div>
+  <div id="notice" role="status" hidden></div>
 </div>
 <audio id="audio" preload="auto"></audio>
 <script src="jellyfin.js"></script>
