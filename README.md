@@ -1,9 +1,43 @@
 # TuneForge
 
-*TuneForge* is a native Rust desktop app for YouTube Music: a port of pear-desktop.
+*TuneForge* is a native Rust desktop music app for Windows and Linux. It puts the
+places your music lives in one window, one tab each, with one set of controls
+for all of them:
 
-A Rust re-implementation of the **core** of the "YouTube Music" desktop app,
-reverse-engineered from `YouTube-Music.exe`.
+| Tab | What it is |
+|---|---|
+| **YouTube Music** | the full site, with TuneForge's plugins (below) |
+| **Spotify**, **Amazon Music** | the web players, signed in inside the tab |
+| **Pandora**, **iHeartRadio**, **Seeburg 1000** | internet radio |
+| **Jellyfin** | a player of TuneForge's own for your Jellyfin server, in the spirit of [Finamp](https://github.com/finamp-app/finamp): queue, playlists, favourites, downloads for offline listening, gapless playback, lyrics and a now-playing screen |
+
+**For every tab:**
+* the tray icon and its menu (with the cover);
+* the media keys and the OS media controls (MPRIS on Linux);
+* Discord Rich Presence;
+* scrobbling to Last.fm and ListenBrainz;
+* song notifications and the mini player;
+* one source playing at a time (optional);
+* the tabs in the order you choose, with the ones you don't use hidden;
+* Ctrl+scroll zoom.
+
+**For YouTube Music:**
+* synced lyrics, ad blocking and SponsorBlock;
+* downloads, the equalizer and the visualizer;
+* crossfade, skip silences and playback speed;
+* a local REST and WebSocket API, and `youtubemusic://` links.
+
+The colour themes (dark by default) recolour the window, YouTube Music and the
+Jellyfin player. Each feature is described in [section 3](#3-configuration).
+
+**Where it started:** TuneForge began as a Rust re-implementation of the core of
+the *YouTube Music* desktop app ([pear-desktop](https://github.com/pear-devs/pear-desktop)),
+reverse-engineered from `YouTube-Music.exe`. Sections [1](#1-what-the-original-exe-turned-out-to-be),
+[2](#2-how-the-original-works-and-how-this-port-mirrors-it) and
+[4](#4-differences-from-the-original) record that port. The other tabs were
+added after it.
+
+## Building and testing
 
 ```
 cargo run            # debug build, logs to the console, devtools enabled
@@ -130,6 +164,9 @@ rename or move the exe.
 
 ## 1. What the original `.exe` turned out to be
 
+This section and the next describe the program TuneForge was first ported
+from, and how its YouTube Music tab still works the same way.
+
 | Layer | Finding | How it was established |
 |---|---|---|
 | `YouTube-Music.exe` (287 MB) | **NSIS installer**, 32-bit stub | `file` → "Nullsoft Installer self-extracting archive" |
@@ -199,6 +236,11 @@ playback. It **remote-controls the real YouTube Music website**, using the
 site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 `getPlayerResponse()`, ...) and its custom elements (`ytmusic-player-bar`,
 `#like-button-renderer`). The port does exactly the same.
+
+The other tabs work alike. Spotify, Amazon Music and the radio sites are the
+real web pages, read and driven by [src/stations.js](src/stations.js). Jellyfin
+is a page TuneForge serves itself ([src/jellyfin.js](src/jellyfin.js)), which
+talks to your server's API.
 
 ### Module map
 
@@ -1082,6 +1124,9 @@ controls the running app.
 ---
 
 ## 4. Differences from the original
+
+How TuneForge's YouTube Music tab compares with pear-desktop. The other tabs
+have no counterpart there.
 
 **Ported:** window + size/position memory, resume-last-song, single instance,
 tray (icon, tooltip with song, menu, click behaviour), media keys, song info
