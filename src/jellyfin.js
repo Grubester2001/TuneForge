@@ -52,6 +52,8 @@
   const PRELOAD_SECONDS = 30;
   /** The size of the covers kept with downloads. */
   const OFFLINE_COVER_SIZE = 512;
+  /** The size of the cover on the now-playing screen (sharp on a high-DPI screen). */
+  const NOW_PLAYING_COVER_SIZE = 800;
   /** How long one of the server's addresses may take to answer. */
   const ADDRESS_TIMEOUT_MS = 3000;
   /** The most addresses a server may have. */
@@ -421,11 +423,15 @@
   document.addEventListener('click', (event) => {
     if (!menu.hidden && !menu.contains(event.target)) closeMenu();
   });
+  // Escape closes the menu or the dialog; with neither open, the now-playing screen.
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      closeMenu();
-      closeDialog();
+    if (event.key !== 'Escape') return;
+    if (menu.hidden && dialog.hidden) {
+      if (location.hash.startsWith('#/playing')) toggleView('#/playing');
+      return;
     }
+    closeMenu();
+    closeDialog();
   });
 
   /** The menu entries for a list of songs (one song, an album, a playlist...). */
@@ -1022,6 +1028,13 @@
       show(downloadsView());
     },
 
+    // The player bar, laid out to fill the window (the `full` styles).
+    playing: async () => {
+      if (!queue[current]) return void show(message('Play a song to see it here.'));
+      $('app').classList.add('full');
+      show();
+    },
+
     lyrics: async () => {
       const track = queue[current];
       lyricTimes = null;
@@ -1114,12 +1127,25 @@
   /** Which nav link a view belongs to. */
   const NAV_OF = { album: 'albums', artist: 'artists', playlist: 'playlists', genre: 'genres' };
 
+  /** The views about the song playing, opened and closed from the player bar. */
+  const PLAYER_VIEWS = new Set(['playing', 'lyrics', 'queue']);
+
+  /** The last library view shown: where closing a player view goes back to. */
+  let libraryView = '#/albums';
+
+  /** Open the player view `hash`, or go back to the library if it is open. */
+  const toggleView = (hash) => {
+    location.hash = location.hash.startsWith(hash) ? libraryView : hash;
+  };
+
   /** Show the view the address names (#/albums, #/album/<id>, #/search/<term>, ...). */
   const route = () => {
     if (!session) return;
     content.onscroll = null;
     const [, view = 'albums', arg = ''] = location.hash.split('/');
     const name = Object.hasOwn(views, view) ? view : 'albums';
+    if (!PLAYER_VIEWS.has(name)) libraryView = location.hash || '#/albums';
+    $('app').classList.remove('full');
     for (const link of document.querySelectorAll('nav a')) {
       link.classList.toggle('active', link.dataset.view === (NAV_OF[name] ?? name));
     }
@@ -1395,11 +1421,26 @@
   const showTrack = (track) => {
     $('player').hidden = false;
     $('now-title').textContent = track.Name;
-    $('now-artist').textContent = artistsOf(track);
+    const artist = artistIdOf(track);
+    link($('now-artist'), artistsOf(track), artist && `#/artist/${artist}`);
+    link($('now-album'), track.Album || '', track.AlbumId && `#/album/${track.AlbumId}`);
     const art = coverOf(track, 160);
     $('now-cover').hidden = !art;
     if (art) $('now-cover').src = art;
+    // The now-playing screen's cover, and its blurred copy behind the screen.
+    const large = coverOf(track, NOW_PLAYING_COVER_SIZE);
+    $('now-art').hidden = !large;
+    if (large) $('now-art').src = large;
+    $('player').style.setProperty('--art', large ? `url("${large}")` : 'none');
     $('now-heart').replaceChildren(heart(track));
+    $('now-more').replaceChildren(moreButton(() => songsMenu(async () => [track], { item: track, track })));
+  };
+
+  /** Show `text` in the link `node`, going to `href` (plain text without one). */
+  const link = (node, text, href) => {
+    node.textContent = text;
+    if (href) node.href = href;
+    else node.removeAttribute('href');
   };
 
   /** Empty `player`, freeing the download it played from, if any. */
@@ -1608,12 +1649,15 @@
   $('previous').addEventListener('click', previous);
   $('shuffle').addEventListener('click', toggleShuffle);
   $('repeat').addEventListener('click', cycleRepeat);
-  $('queue-button').addEventListener('click', () => {
-    location.hash = location.hash.startsWith('#/queue') ? '#/albums' : '#/queue';
-  });
-  $('lyrics-button').addEventListener('click', () => {
-    location.hash = location.hash.startsWith('#/lyrics') ? '#/albums' : '#/lyrics';
-  });
+  $('queue-button').addEventListener('click', () => toggleView('#/queue'));
+  $('lyrics-button').addEventListener('click', () => toggleView('#/lyrics'));
+  $('collapse').addEventListener('click', () => toggleView('#/playing'));
+  // The bar's cover and title open the now-playing screen.
+  for (const id of ['now-cover', 'now-title']) {
+    $(id).addEventListener('click', () => {
+      if (!location.hash.startsWith('#/playing')) location.hash = '#/playing';
+    });
+  }
   $('position').addEventListener('change', (event) => seekTo(Number(event.target.value)));
 
   // Volume, remembered on this page; both players follow it.
@@ -1699,6 +1743,8 @@
       unload(player);
     }
     $('player').hidden = true;
+    // Nothing left to show on the now-playing screen.
+    if (location.hash.startsWith('#/playing')) route();
   };
 
   /** Bring back the queue of the last start, paused where it was. */

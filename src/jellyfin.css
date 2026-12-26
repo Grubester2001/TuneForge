@@ -183,6 +183,61 @@ input[type="range"] { accent-color: var(--accent); }
   background: color-mix(in srgb, var(--fg) 12%, transparent);
 }
 #player button.round:hover { background: var(--fg); }
+#now-cover, #now-title { cursor: pointer; }
+#now-artist, #now-album { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#now-artist[href]:hover, #now-album[href]:hover { color: var(--fg); text-decoration: underline; }
+#now-more button { padding: 4px; }
+
+/* The now-playing screen (#/playing): the player bar, laid out to fill the window. */
+#app:not(.full) :is(#collapse, #now-art, #now-album, #now-more) { display: none; }
+#app.full #content, #app.full #now-cover { display: none; }
+#app.full footer {
+  /* The cover's side: as wide as fits, leaving room below it for the controls. */
+  --side: min(100%, max(220px, min(520px, 100vh - 380px)));
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  grid-template-columns: minmax(0, var(--side));
+  justify-content: center;
+  align-content: center;
+  gap: 18px;
+  padding: 24px;
+  background: var(--bg);
+}
+/* The cover again, blurred and faded, behind the whole screen. */
+#app.full footer::before {
+  content: "";
+  position: absolute;
+  inset: -60px;
+  z-index: -1;
+  background: var(--art, none) center / cover;
+  filter: blur(50px);
+  opacity: 0.35;
+}
+#collapse { position: absolute; top: 12px; left: 12px; }
+#app.full #now {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0 4px;
+}
+#now-art {
+  grid-column: 1 / -1;
+  width: 100%;
+  aspect-ratio: 1;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
+}
+#app.full #now-title { font-size: 22px; cursor: default; }
+#app.full #now-artist, #app.full #now-album { font-size: 15px; }
+#app.full #transport { gap: 10px; }
+#app.full .seek { order: -1; }
+#app.full #transport .buttons { gap: 18px; }
+#app.full #transport svg { width: 30px; height: 30px; }
+#app.full #play { padding: 12px; }
+#app.full #play svg { width: 36px; height: 36px; }
+#app.full #volume-box { justify-content: center; }
 
 /* The pop-up menu, the add-to-playlist dialog and the notice. */
 #menu {
