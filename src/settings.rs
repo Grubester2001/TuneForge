@@ -310,6 +310,8 @@ impl MenuAction {
             MenuAction::ShowTab(Tab::Pandora) => "Show the Pandora tab",
             MenuAction::ShowTab(Tab::Iheartradio) => "Show the iHeartRadio tab",
             MenuAction::ShowTab(Tab::Seeburg) => "Show the Seeburg 1000 tab",
+            MenuAction::ShowTab(Tab::AmazonMusic) => "Show the Amazon Music tab",
+            MenuAction::ShowTab(Tab::Spotify) => "Show the Spotify tab",
             MenuAction::PlayTogether => "Let YouTube Music and a station play at the same time",
         }
     }

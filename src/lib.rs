@@ -49,7 +49,7 @@
 //! | `menu.ts` (application menu)                    | [`settings`] + `menu.rs`        |
 //! | (new) settings window                           | [`settings_window`]             |
 //! | `options.themes` (custom CSS)                   | [`themes`]                      |
-//! | (new) Pandora, iHeartRadio, Seeburg 1000 tabs   | [`tabs`] + `stations.js`        |
+//! | (new) station and music service tabs            | [`tabs`] + `stations.js`        |
 //! | (new) secrets in the OS credential store        | [`vault`]                       |
 //!
 //! ## Crate layout

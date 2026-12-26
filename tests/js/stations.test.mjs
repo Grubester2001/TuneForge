@@ -1,4 +1,5 @@
-// Tests for src/stations.js (the Pandora, iHeartRadio and Seeburg 1000 tabs).
+// Tests for src/stations.js (the Pandora, iHeartRadio, Seeburg 1000, Spotify and
+// Amazon Music tabs).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { flush, load, plain } from './harness.mjs';
@@ -193,4 +194,88 @@ test('Seeburg 1000: the stream server names the song, else the fixed title shows
   clock.advance(1000);
   assert.deepEqual(songs(), ['Moon River', 'Background music, 24/7']);
   assert.equal(changes()[1].media.isTrack, false);
+});
+
+/** A media session as WebView2 has it: the site fills it in, the OS reads it. */
+const fakeSession = () => {
+  const registered = {};
+  return {
+    registered,
+    metadata: null,
+    playbackState: 'none',
+    setActionHandler(action, handler) {
+      if (action === 'unsupported') throw new TypeError('not a media session action');
+      registered[action] = handler;
+    },
+  };
+};
+
+/** A media session site (`siteId` at `url`) with a fake session. */
+const sessionSite = (siteId, url) => {
+  const session = fakeSession();
+  const page = load(['stations.js'], {
+    html: '<video></video>',
+    url,
+    siteId,
+    before: (win) => Object.defineProperty(win.navigator, 'mediaSession', { value: session }),
+  });
+  return { ...page, session };
+};
+
+test('Spotify: the media session names the track and gives the play state', () => {
+  const { messages, clock, session } = sessionSite('spotify', 'https://open.spotify.com/');
+  clock.advance(1000);
+  assert.deepEqual(messages.map((m) => [m.type, m.media ?? null]), [
+    ['ready', null],
+    ['media-changed', null],
+  ]);
+
+  session.metadata = {
+    title: 'Song S',
+    artist: 'Artist S',
+    album: 'Album S',
+    artwork: [{ src: 'https://i.scdn.co/image/cover' }],
+  };
+  session.playbackState = 'playing';
+  clock.advance(1000);
+  const media = messages.findLast((m) => m.type === 'media-changed').media;
+  assert.deepEqual(
+    [media.title, media.channel, media.isTrack, media.artwork],
+    ['Song S', 'Artist S', true, 'https://i.scdn.co/image/cover'],
+  );
+  assert.equal(messages.find((m) => m.type === 'play-state').paused, false);
+
+  session.playbackState = 'paused';
+  clock.advance(1000);
+  assert.equal(messages.at(-1).paused, true);
+});
+
+test("Spotify: commands run the site's media session handlers", () => {
+  const { win, session } = sessionSite('spotify', 'https://open.spotify.com/');
+  const ran = [];
+  for (const action of ['play', 'pause', 'nexttrack', 'previoustrack']) {
+    win.navigator.mediaSession.setActionHandler(action, (details) => ran.push(details.action));
+  }
+  assert.equal(Object.keys(session.registered).length, 4, 'the browser still gets them');
+  assert.throws(() => win.navigator.mediaSession.setActionHandler('unsupported', () => {}));
+
+  session.playbackState = 'paused';
+  win.__stationBridge.run('togglePlay');
+  win.__stationBridge.run('pause'); // already paused: nothing
+  session.playbackState = 'playing';
+  win.__stationBridge.run('play'); // already playing: nothing
+  win.__stationBridge.run('togglePlay');
+  win.__stationBridge.run('next');
+  win.__stationBridge.run('previous');
+  assert.deepEqual(ran, ['play', 'pause', 'nexttrack', 'previoustrack']);
+});
+
+test('Amazon Music: a podcast without an artist is named by its album, not as a song', () => {
+  const { messages, clock, session } = sessionSite('amazon-music', 'https://music.amazon.com/');
+  session.metadata = { title: 'Episode 1', artist: '', album: 'A Podcast', artwork: [] };
+  clock.advance(1000);
+  const media = messages.find((m) => m.type === 'media-changed').media;
+  assert.deepEqual([media.title, media.channel, media.isTrack], ['Episode 1', 'A Podcast', false]);
+  // No play state from the session: the media element decides (paused).
+  assert.equal(messages.find((m) => m.type === 'play-state').paused, true);
 });

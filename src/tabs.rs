@@ -1,5 +1,6 @@
 //! The window's tabs: YouTube Music, and the radio and music sites
-//! Pandora, iHeartRadio and Seeburg 1000 (the "stations").
+//! Pandora, iHeartRadio, Seeburg 1000, Amazon Music and Spotify (the
+//! "stations").
 //!
 //! NEW IN THIS PORT (from StreamForge, the sister app): YouTube Music keeps
 //! its own web view and every plugin. The stations share a second web view,
@@ -43,19 +44,31 @@ pub enum Tab {
     Iheartradio,
     /// seeburg1000.com, a background-music internet radio station.
     Seeburg,
+    /// music.amazon.com.
+    AmazonMusic,
+    /// open.spotify.com, Spotify's web player.
+    Spotify,
 }
 
 impl Tab {
     /// Every tab, in menu order.
-    pub const ALL: [Tab; 4] = [
+    pub const ALL: [Tab; 6] = [
         Tab::YoutubeMusic,
         Tab::Pandora,
         Tab::Iheartradio,
         Tab::Seeburg,
+        Tab::AmazonMusic,
+        Tab::Spotify,
     ];
 
     /// The station tabs: those in the stations web view.
-    pub const STATIONS: [Tab; 3] = [Tab::Pandora, Tab::Iheartradio, Tab::Seeburg];
+    pub const STATIONS: [Tab; 5] = [
+        Tab::Pandora,
+        Tab::Iheartradio,
+        Tab::Seeburg,
+        Tab::AmazonMusic,
+        Tab::Spotify,
+    ];
 
     /// The id in config.json and in `stations.js`.
     pub fn id(self) -> &'static str {
@@ -64,6 +77,8 @@ impl Tab {
             Tab::Pandora => "pandora",
             Tab::Iheartradio => "iheartradio",
             Tab::Seeburg => "seeburg",
+            Tab::AmazonMusic => "amazon-music",
+            Tab::Spotify => "spotify",
         }
     }
 
@@ -74,6 +89,8 @@ impl Tab {
             Tab::Pandora => "Pandora",
             Tab::Iheartradio => "iHeartRadio",
             Tab::Seeburg => "Seeburg 1000",
+            Tab::AmazonMusic => "Amazon Music",
+            Tab::Spotify => "Spotify",
         }
     }
 
@@ -84,6 +101,8 @@ impl Tab {
             Tab::Pandora => "https://www.pandora.com/",
             Tab::Iheartradio => "https://www.iheart.com/",
             Tab::Seeburg => "https://seeburg1000.com/player/",
+            Tab::AmazonMusic => "https://music.amazon.com/",
+            Tab::Spotify => "https://open.spotify.com/",
         }
     }
 
@@ -94,6 +113,10 @@ impl Tab {
             Tab::Pandora => "pandora.com",
             Tab::Iheartradio => "iheart.com",
             Tab::Seeburg => "seeburg1000.com",
+            // Its sign-in is on www.amazon.com, so the whole domain stays.
+            Tab::AmazonMusic => "amazon.com",
+            // The player is on open.spotify.com, the sign-in on accounts.spotify.com.
+            Tab::Spotify => "spotify.com",
         }
     }
 
@@ -434,6 +457,23 @@ mod tests {
             Some(Tab::Iheartradio)
         );
         assert_eq!(Tab::station_for_host("seeburg1000.com"), Some(Tab::Seeburg));
+        assert_eq!(
+            Tab::station_for_host("open.spotify.com"),
+            Some(Tab::Spotify)
+        );
+        assert_eq!(
+            Tab::station_for_host("accounts.spotify.com"),
+            Some(Tab::Spotify)
+        );
+        assert_eq!(
+            Tab::station_for_host("music.amazon.com"),
+            Some(Tab::AmazonMusic)
+        );
+        assert_eq!(
+            Tab::station_for_host("www.amazon.com"),
+            Some(Tab::AmazonMusic)
+        );
+        assert_eq!(Tab::station_for_host("notspotify.com"), None);
         assert_eq!(Tab::station_for_host("evilpandora.com"), None);
         assert_eq!(Tab::station_for_host("pandora.com.evil.net"), None);
         assert_eq!(Tab::station_for_host("music.youtube.com"), None);
@@ -523,9 +563,9 @@ mod tests {
     #[test]
     fn unknown_ids_are_skipped_not_fatal() {
         let tabs: TabsConfig = serde_json::from_value(serde_json::json!({
-            "open": "spotify",
-            "lastUrls": { "spotify": "https://open.spotify.com/", "seeburg": "https://seeburg1000.com/player/" },
-            "hidden": ["spotify", "pandora"],
+            "open": "tidal",
+            "lastUrls": { "tidal": "https://listen.tidal.com/", "seeburg": "https://seeburg1000.com/player/" },
+            "hidden": ["tidal", "pandora"],
         }))
         .expect("parse");
         assert_eq!(tabs.open, Tab::YoutubeMusic);
