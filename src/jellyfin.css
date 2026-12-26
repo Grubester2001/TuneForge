@@ -32,7 +32,7 @@ button {
 }
 button:hover, button:focus-visible { background: var(--surface); outline: none; }
 button:disabled { opacity: 0.4; cursor: default; }
-button.primary, button.pill {
+button.primary, .pill {
   border-radius: 999px;
   padding: 8px 20px;
   background: var(--accent);
@@ -42,11 +42,11 @@ button.primary, button.pill {
   gap: 6px;
   align-items: center;
 }
-button.pill.secondary { background: var(--surface); color: var(--fg); }
+.pill.secondary { background: var(--surface); color: var(--fg); }
 button.link { border-radius: 4px; padding: 4px 8px; }
 button.round { background: var(--fg); color: var(--bg); padding: 8px; }
 button.round:hover { background: var(--fg); opacity: 0.9; }
-button.pill svg, button.primary svg { width: 18px; height: 18px; }
+.pill svg, button.primary svg { width: 18px; height: 18px; }
 
 /* Sign-in and loading. */
 .centre { height: 100%; display: grid; place-items: center; }
@@ -152,6 +152,8 @@ div.cover { display: grid; place-items: center; font-size: 28px; color: var(--di
 .row.dragging { opacity: 0.4; }
 .row[draggable="true"] { cursor: grab; }
 .heart.on { color: var(--accent); }
+.row .offline { display: inline-flex; padding: 0 5px; color: var(--accent); }
+.row .offline svg { width: 18px; height: 18px; }
 .disc { margin: 16px 10px 4px; color: var(--dim); font-weight: 600; }
 
 /* The player bar. */

@@ -4,9 +4,11 @@
 // A music player of TuneForge's own for the user's Jellyfin server, in the
 // spirit of Finamp: albums, artists, playlists, genres, favourites and
 // search; album, artist, playlist and genre pages; a play queue with play
-// next, add to queue, reordering, shuffle and repeat; instant mixes; and a
-// player bar. The page calls the server's API itself
-// (https://api.jellyfin.org) and plays the audio in its own <audio> element.
+// next, add to queue, reordering, shuffle and repeat; instant mixes;
+// downloads for listening offline; and a player bar. The page calls the
+// server's API itself (https://api.jellyfin.org) and plays the audio in its
+// own two <audio> elements: one plays while the other loads the next song,
+// so songs follow each other without a pause.
 //
 // To the app it is one of the station tabs (src/tabs.rs):
 //
@@ -43,6 +45,12 @@
   /** Where the queue is kept between starts, and the volume. */
   const QUEUE_KEY = 'tuneforge-jellyfin-queue';
   const VOLUME_KEY = 'tuneforge-jellyfin-volume';
+  /** The page's database of downloaded songs (IndexedDB). */
+  const DATABASE = 'tuneforge-jellyfin';
+  /** The next song starts loading when this little of the current one is left. */
+  const PRELOAD_SECONDS = 30;
+  /** The size of the covers kept with downloads. */
+  const OFFLINE_COVER_SIZE = 512;
   /** The track fields kept in the saved queue. */
   const KEPT_FIELDS = [
     'Id', 'Name', 'Type', 'Artists', 'ArtistItems', 'AlbumArtist', 'AlbumArtists', 'Album',
@@ -52,7 +60,9 @@
   const REPEAT_MODES = ['off', 'all', 'one'];
 
   const $ = (id) => document.getElementById(id);
-  const audio = $('audio');
+  /** The playing <audio> (id "audio"), and the one loading the next song. */
+  let audio = $('audio');
+  let standby = $('audio-next');
 
   /** The signed-in session ({ server, userId, userName, accessToken, deviceId }). */
   let session = null;
@@ -145,11 +155,17 @@
         new URLSearchParams({ maxHeight: size, maxWidth: size, quality: 90, tag })
       : null;
 
-  /** The cover of a track (its album's) or of an album, artist, playlist or genre. */
+  /** Object URLs of the covers kept with downloads, by album id. */
+  const offlineCovers = new Map();
+
+  /**
+   * The cover of a track (its album's) or of an album, artist, playlist or
+   * genre: the downloaded copy when there is one, so it shows offline.
+   */
   const coverOf = (item, size) =>
     item.Type === 'Audio'
-      ? imageUrl(item.AlbumId, item.AlbumPrimaryImageTag, size)
-      : imageUrl(item.Id, item.ImageTags?.Primary, size);
+      ? offlineCovers.get(item.AlbumId) ?? imageUrl(item.AlbumId, item.AlbumPrimaryImageTag, size)
+      : offlineCovers.get(item.Id) ?? imageUrl(item.Id, item.ImageTags?.Primary, size);
 
   /** The audio address of a track: played as it is when the web view can, else converted. */
   const streamUrl = (track, playSessionId) =>
@@ -181,6 +197,11 @@
   };
 
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+  const formatSize = (bytes) => {
+    if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+    return bytes >= 1e6 ? `${Math.round(bytes / 1e6)} MB` : `${Math.max(1, Math.round(bytes / 1e3))} KB`;
+  };
 
   // ---------------------------------------------------------------------------
   // Building the page. Server text only ever goes into textContent.
@@ -256,7 +277,12 @@
   /** Show `error` in the content, with Try again. */
   const failed = (error, retry) => {
     const text = explain(error);
-    if (text) show(message(text, retry));
+    if (!text) return;
+    const box = message(text, retry);
+    if (downloads.size) {
+      box.append(' ', el('a', { cls: 'pill', text: 'Play downloads', attrs: { href: '#/downloads' } }));
+    }
+    show(box);
   };
   /** Run an action from a button; a failure is shown as a notice. */
   const attempt = (action) => async (...args) => {
@@ -373,6 +399,13 @@
     ];
     if (item) entries.push(['Instant mix', () => playInstantMix(item)]);
     entries.push(['Add to playlist...', async () => openPlaylistPicker(await getTracks())]);
+    if (database) {
+      if (track && downloads.has(track.Id)) {
+        entries.push(['Remove download', () => removeDownloads([track.Id])]);
+      } else {
+        entries.push(['Download', async () => download(await getTracks())]);
+      }
+    }
     if (track?.AlbumId) entries.push(['Go to album', () => { location.hash = `#/album/${track.AlbumId}`; }]);
     const artist = item && artistIdOf(item);
     if (artist && item.Type !== 'MusicArtist') entries.push(['Go to artist', () => { location.hash = `#/artist/${artist}`; }]);
@@ -447,6 +480,248 @@
   };
 
   // ---------------------------------------------------------------------------
+  // Downloads, for listening offline.
+  //
+  // Downloaded songs are kept in the page's IndexedDB database, so they play
+  // when the server cannot be reached: "tracks" holds each song's details
+  // (with the server and user it came from), "files" its audio and "covers"
+  // its album's cover. Songs are fetched one at a time through the playback
+  // address, so a format the web view cannot play arrives as MP3.
+  // ---------------------------------------------------------------------------
+
+  /** A copy of `track` with only the fields the page keeps. */
+  const trimmed = (track) => {
+    const copy = {};
+    for (const field of KEPT_FIELDS) if (track[field] !== undefined) copy[field] = track[field];
+    return copy;
+  };
+
+  /** Resolve with what an IndexedDB request produces. */
+  const result = (request) =>
+    new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+
+  const openDatabase = () => {
+    const request = indexedDB.open(DATABASE, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      db.createObjectStore('tracks', { keyPath: 'Id' });
+      db.createObjectStore('files', { keyPath: 'Id' });
+      db.createObjectStore('covers', { keyPath: 'AlbumId' });
+    };
+    return result(request);
+  };
+
+  /** The database (a promise), or null where the web view cannot keep one. */
+  let database = globalThis.indexedDB ? openDatabase() : null;
+  database?.catch((error) => {
+    console.warn('[jellyfin] downloads are unavailable', error?.message);
+    database = null;
+  });
+
+  /**
+   * Run `work` with the stores `names` in one transaction. Resolves with what
+   * `work` returns once everything is written.
+   */
+  const transaction = async (names, mode, work) => {
+    const tx = (await database).transaction(names, mode);
+    const value = work(...names.map((name) => tx.objectStore(name)));
+    await new Promise((resolve, reject) => {
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    });
+    return value;
+  };
+
+  /** The downloaded songs of the signed-in server and user, by id. */
+  const downloads = new Map();
+  /** Songs waiting to download, and how far the current run has got. */
+  let downloadQueue = [];
+  let downloadRun = null;
+
+  /** Read the downloads of this server and user, and make their covers ready. */
+  const loadDownloads = async () => {
+    downloads.clear();
+    for (const url of offlineCovers.values()) URL.revokeObjectURL(url);
+    offlineCovers.clear();
+    if (!database) return;
+    const [records, covers] = await transaction(['tracks', 'covers'], 'readonly', (tracks, coverStore) =>
+      Promise.all([result(tracks.getAll()), result(coverStore.getAll())]),
+    );
+    for (const record of records) {
+      if (record.server === session.server && record.userId === session.userId) downloads.set(record.Id, record);
+    }
+    const albums = new Set([...downloads.values()].map((record) => record.AlbumId));
+    for (const cover of covers) {
+      if (albums.has(cover.AlbumId)) offlineCovers.set(cover.AlbumId, URL.createObjectURL(cover.blob));
+    }
+  };
+
+  /** The mark a downloaded song shows in a list. */
+  const offlineMark = (id) => {
+    const mark = el('span', { cls: 'offline', attrs: { title: 'Downloaded', 'data-offline-id': id } }, [icon('downloaded')]);
+    mark.hidden = !downloads.has(id);
+    return mark;
+  };
+
+  /** The downloads changed: update the marks and the Downloads page. */
+  const showDownloaded = () => {
+    for (const mark of document.querySelectorAll('[data-offline-id]')) {
+      mark.hidden = !downloads.has(mark.dataset.offlineId);
+    }
+    if (location.hash.startsWith('#/downloads')) {
+      const scroll = content.scrollTop;
+      content.replaceChildren(downloadsView());
+      content.scrollTop = scroll;
+    }
+  };
+
+  /** Fetch one song (and its album's cover) and keep them. */
+  const downloadOne = async (track) => {
+    const reply = await fetch(streamUrl(track, newId()));
+    if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
+    const blob = await reply.blob();
+    let cover = null;
+    if (track.AlbumPrimaryImageTag && !offlineCovers.has(track.AlbumId)) {
+      cover = await fetch(imageUrl(track.AlbumId, track.AlbumPrimaryImageTag, OFFLINE_COVER_SIZE))
+        .then((answer) => (answer.ok ? answer.blob() : null))
+        .catch(() => null);
+    }
+    const record = { ...track, server: session.server, userId: session.userId, size: blob.size, added: Date.now() };
+    await transaction(['tracks', 'files', 'covers'], 'readwrite', (tracks, files, covers) => {
+      tracks.put(record);
+      files.put({ Id: track.Id, blob });
+      if (cover) covers.put({ AlbumId: track.AlbumId, blob: cover });
+    });
+    downloads.set(track.Id, record);
+    if (cover) offlineCovers.set(track.AlbumId, URL.createObjectURL(cover));
+  };
+
+  /** Download what is queued, one song at a time. */
+  const runDownloads = async () => {
+    downloadRun = { done: 0, total: downloadQueue.length, name: '' };
+    let failures = 0;
+    while (downloadQueue.length && session) {
+      const [track] = downloadQueue;
+      downloadRun.name = track.Name;
+      showDownloaded();
+      try {
+        await downloadOne(track);
+      } catch (error) {
+        if (error?.name === 'QuotaExceededError') {
+          downloadQueue = [];
+          downloadRun = null;
+          showDownloaded();
+          notice('There is no room left for downloads');
+          return;
+        }
+        failures += 1;
+        console.warn('[jellyfin] cannot download a song', error?.message);
+      }
+      downloadQueue.shift();
+      downloadRun.done += 1;
+    }
+    const done = downloadRun.done - failures;
+    downloadRun = null;
+    showDownloaded();
+    notice(failures ? `Downloaded ${plural(done, 'song')}; ${failures} could not be downloaded` : `Downloaded ${plural(done, 'song')}`);
+  };
+
+  /** Queue `tracks` for download (those not downloaded or queued yet). */
+  const download = (tracks) => {
+    const waiting = new Set(downloadQueue.map((track) => track.Id));
+    const fresh = tracks.filter((track) => !downloads.has(track.Id) && !waiting.has(track.Id));
+    if (!fresh.length) {
+      notice(tracks.length === 1 ? 'This song is downloaded already' : 'These songs are downloaded already');
+      return;
+    }
+    downloadQueue.push(...fresh.map(trimmed));
+    // Asks the web view not to clear the downloads when space runs low.
+    navigator.storage?.persist?.()?.catch?.(() => {});
+    notice(`Downloading ${plural(fresh.length, 'song')}`);
+    if (downloadRun) {
+      downloadRun.total += fresh.length;
+      showDownloaded();
+    } else {
+      runDownloads();
+    }
+  };
+
+  /** Delete the downloads `ids`, and the covers no download needs any more. */
+  const removeDownloads = async (ids) => {
+    const gone = new Set(ids);
+    const keptAlbums = new Set([...downloads.values()].filter((r) => !gone.has(r.Id)).map((r) => r.AlbumId));
+    const unusedCovers = [...new Set(ids.map((id) => downloads.get(id)?.AlbumId))].filter(
+      (album) => album && !keptAlbums.has(album),
+    );
+    await transaction(['tracks', 'files', 'covers'], 'readwrite', (tracks, files, covers) => {
+      for (const id of ids) {
+        tracks.delete(id);
+        files.delete(id);
+      }
+      for (const album of unusedCovers) covers.delete(album);
+    });
+    for (const id of ids) downloads.delete(id);
+    for (const album of unusedCovers) {
+      URL.revokeObjectURL(offlineCovers.get(album));
+      offlineCovers.delete(album);
+    }
+    showDownloaded();
+    notice(`Removed ${plural(ids.length, 'download')}`);
+  };
+
+  /** An address the <audio> can play a downloaded song from. */
+  const fileUrl = async (id) => {
+    const file = await transaction(['files'], 'readonly', (files) => result(files.get(id)));
+    if (!file) throw new Error('the download is missing');
+    return URL.createObjectURL(file.blob);
+  };
+
+  /** The Downloads page: what is kept, what is downloading, and Remove all. */
+  const downloadsView = () => {
+    const tracks = [...downloads.values()].sort(
+      (a, b) =>
+        (a.Album || '').localeCompare(b.Album || '') ||
+        (a.ParentIndexNumber ?? 1) - (b.ParentIndexNumber ?? 1) ||
+        (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0),
+    );
+    const head = [el('h2', { text: 'Downloads' })];
+    if (tracks.length) {
+      // Asks once more before deleting everything.
+      const removeAll = el('button', { cls: 'pill secondary', text: 'Remove all', attrs: { type: 'button' } });
+      removeAll.addEventListener('click', () => {
+        if (removeAll.dataset.sure) {
+          attempt(() => removeDownloads(tracks.map((t) => t.Id)))();
+        } else {
+          removeAll.dataset.sure = 'yes';
+          removeAll.textContent = `Remove ${plural(tracks.length, 'song')}?`;
+        }
+      });
+      head.push(removeAll);
+    }
+    const parts = [el('div', { cls: 'section-head' }, head)];
+    if (downloadRun) {
+      parts.push(
+        el('p', { cls: 'dim', text: `Downloading ${Math.min(downloadRun.done + 1, downloadRun.total)} of ${downloadRun.total}: ${downloadRun.name}` }),
+      );
+    }
+    if (!tracks.length) {
+      parts.push(message('No downloads yet. Choose Download in the menu of a song, an album or a playlist to play it without the server.'));
+      return el('div', {}, parts);
+    }
+    const size = tracks.reduce((sum, track) => sum + (track.size || 0), 0);
+    parts.push(
+      el('p', { cls: 'dim', text: `${plural(tracks.length, 'song')} - ${formatSize(size)}` }),
+      actions(async () => tracks),
+      trackList(tracks, { numbered: false }),
+    );
+    return el('div', {}, parts);
+  };
+
+  // ---------------------------------------------------------------------------
   // Tiles and lists.
   // ---------------------------------------------------------------------------
   const tile = (item, href, sub = '') =>
@@ -509,7 +784,7 @@
           el('div', { cls: 'sub', text: numbered ? artistsOf(track) : `${artistsOf(track)} - ${track.Album || ''}` }),
         ]),
         el('span', { cls: 'dim time', text: formatTime(track.RunTimeTicks / TICKS_PER_SECOND) }),
-        el('span', { cls: 'tools' }, [...extra, heart(track), moreButton(entries)]),
+        el('span', { cls: 'tools' }, [offlineMark(track.Id), ...extra, heart(track), moreButton(entries)]),
       ],
     );
   };
@@ -697,6 +972,10 @@
       show(queueView());
     },
 
+    downloads: async () => {
+      show(downloadsView());
+    },
+
     search: async (term) => {
       if (!term) return views.albums();
       const token = show(message('Searching...'));
@@ -761,12 +1040,7 @@
   let nextKey = 1;
 
   /** Queue entries for `tracks`: their kept fields and a new key each. */
-  const queueEntries = (tracks) =>
-    tracks.map((track) => {
-      const entry = { QueueKey: `q${nextKey++}` };
-      for (const field of KEPT_FIELDS) if (track[field] !== undefined) entry[field] = track[field];
-      return entry;
-    });
+  const queueEntries = (tracks) => tracks.map((track) => ({ ...trimmed(track), QueueKey: `q${nextKey++}` }));
 
   /** Fisher-Yates shuffle of a copy. */
   const shuffled = (list) => {
@@ -801,6 +1075,7 @@
 
   /** The queue changed: redraw what shows it. */
   const queueChanged = () => {
+    if (preloaded && (repeat === 'one' || queue[following()]?.QueueKey !== preloaded.key)) dropPreload();
     saveQueue();
     showModes();
     if (location.hash.startsWith('#/queue')) {
@@ -957,10 +1232,17 @@
 
   // ---------------------------------------------------------------------------
   // Playback.
+  //
+  // Two <audio> elements take turns: `audio` plays the current song while
+  // `standby` loads the next one, from PRELOAD_SECONDS before the end. When
+  // the song ends, the two swap, so the next song starts at once instead of
+  // after it has loaded. The playing one always has the id "audio".
   // ---------------------------------------------------------------------------
   /** The server's id for this playback of the current track. */
   let playSessionId = '';
   let lastProgress = 0;
+  /** What `standby` has loaded: { key, sessionId } of a queue entry, or null. */
+  let preloaded = null;
 
   const newId = () =>
     globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
@@ -1006,37 +1288,112 @@
     $('now-heart').replaceChildren(heart(track));
   };
 
+  /** Empty `player`, freeing the download it played from, if any. */
+  const unload = (player) => {
+    if (player.src.startsWith('blob:')) URL.revokeObjectURL(player.src);
+    player.removeAttribute('src');
+    player.load?.();
+  };
+
+  /**
+   * Give `player` the audio of `track`: the download when there is one,
+   * otherwise the server's stream. `then` runs once it is set (at once for
+   * a stream; a download is read from the database first), unless `player`
+   * has been given another song meanwhile.
+   */
+  const setSource = (player, track, sessionId, then = () => {}) => {
+    unload(player);
+    const ticket = newId();
+    player.dataset.ticket = ticket;
+    const use = (url) => {
+      if (player.dataset.ticket !== ticket) return;
+      player.src = url;
+      then();
+    };
+    if (!downloads.has(track.Id)) return use(streamUrl(track, sessionId));
+    fileUrl(track.Id).then(use, (error) => {
+      console.warn('[jellyfin] cannot read a download', error?.message);
+      use(streamUrl(track, sessionId));
+    });
+  };
+
+  /** Show the song's length (the server's, until the player knows it). */
+  function showDuration() {
+    const known = Number.isFinite(audio.duration) ? audio.duration : (queue[current]?.RunTimeTicks ?? 0) / TICKS_PER_SECOND;
+    $('position').max = Math.floor(known);
+    $('duration').textContent = formatTime(known);
+  }
+
+  /** Swap the players: `standby` (with the next song loaded) starts playing. */
+  const swapPlayers = () => {
+    [audio, standby] = [standby, audio];
+    audio.id = 'audio';
+    standby.id = 'audio-next';
+    standby.pause();
+    unload(standby);
+    playSessionId = preloaded.sessionId;
+    preloaded = null;
+  };
+
+  /** Stop loading the next song ahead (the queue changed). */
+  const dropPreload = () => {
+    preloaded = null;
+    delete standby.dataset.ticket;
+    unload(standby);
+  };
+
+  /** Load the next song in `standby` once the current one is close to its end. */
+  const preloadNext = () => {
+    const entry = queue[following()];
+    const left = audio.duration - audio.currentTime;
+    if (!entry || entry === queue[current] || repeat === 'one' || !(left <= PRELOAD_SECONDS)) return;
+    if (preloaded?.key === entry.QueueKey) return;
+    preloaded = { key: entry.QueueKey, sessionId: newId() };
+    setSource(standby, entry, preloaded.sessionId);
+  };
+
   /**
    * Make queue entry `index` the current one: from the start and playing,
    * or (`resume`) paused at `resume.position`, as left at the last start.
    */
   const load = (index, resume = null) => {
+    // Paused before the current entry changes, so the pause is the old song's.
+    audio.pause();
     if (current >= 0 && queue[current] && playSessionId) report('Stopped');
     current = index;
     const track = queue[index];
-    playSessionId = newId();
     lastProgress = Date.now();
-    audio.src = streamUrl(track, playSessionId);
-    if (resume) {
-      const { src } = audio;
-      audio.addEventListener('loadedmetadata', () => {
-        // Only if the user has not moved on to another song meanwhile.
-        if (audio.src === src) audio.currentTime = resume.position;
-      }, { once: true });
-    } else {
+    if (!resume && preloaded?.key === track.QueueKey && standby.src && !standby.error) {
+      swapPlayers();
       audio.play()?.catch?.((error) => console.warn('[jellyfin] cannot play', error.message));
       report('');
+    } else {
+      playSessionId = newId();
+      setSource(audio, track, playSessionId, () => {
+        if (resume) {
+          const { src } = audio;
+          audio.addEventListener('loadedmetadata', () => {
+            // Only if the user has not moved on to another song meanwhile.
+            if (audio.src === src) audio.currentTime = resume.position;
+          }, { once: true });
+        } else {
+          audio.play()?.catch?.((error) => console.warn('[jellyfin] cannot play', error.message));
+          report('');
+        }
+      });
     }
     showTrack(track);
+    // The preloaded player learnt its length while it was not the one shown.
+    showDuration();
     send('media-changed', { media: describe(track) });
     markPlaying();
   };
 
   /** The next entry to play after the current one, or -1 at the end. */
-  const following = () => {
+  function following() {
     if (current + 1 < queue.length) return current + 1;
     return repeat === 'all' && queue.length ? 0 : -1;
-  };
+  }
 
   const next = () => {
     const index = following();
@@ -1070,7 +1427,16 @@
     }
   };
 
-  audio.addEventListener('ended', () => {
+  /** Listen to `name` on both players, but act only on the playing one. */
+  const onPlayer = (name, handler) => {
+    for (const player of [audio, standby]) {
+      player.addEventListener(name, (event) => {
+        if (event.target === audio) handler(event);
+      });
+    }
+  };
+
+  onPlayer('ended', () => {
     report('Stopped');
     if (repeat === 'one') {
       playSessionId = newId();
@@ -1095,31 +1461,28 @@
     $('play').title = audio.paused ? 'Play' : 'Pause';
     $('play').querySelector('use').setAttribute('href', audio.paused ? '#i-play' : '#i-pause');
   };
-  audio.addEventListener('play', () => {
+  onPlayer('play', () => {
     playState();
     report('Progress');
   });
-  audio.addEventListener('pause', () => {
+  onPlayer('pause', () => {
     playState();
     if (!audio.ended) report('Progress');
     saveQueue();
   });
-  audio.addEventListener('timeupdate', () => {
+  onPlayer('timeupdate', () => {
     const position = $('position');
     if (!position.matches(':active')) position.value = Math.floor(audio.currentTime);
     $('elapsed').textContent = formatTime(audio.currentTime);
+    preloadNext();
     if (!audio.paused && Date.now() - lastProgress >= PROGRESS_EVERY_MS) {
       lastProgress = Date.now();
       report('Progress');
       saveQueue();
     }
   });
-  audio.addEventListener('durationchange', () => {
-    const known = Number.isFinite(audio.duration) ? audio.duration : (queue[current]?.RunTimeTicks ?? 0) / TICKS_PER_SECOND;
-    $('position').max = Math.floor(known);
-    $('duration').textContent = formatTime(known);
-  });
-  audio.addEventListener('error', () => {
+  onPlayer('durationchange', showDuration);
+  onPlayer('error', () => {
     console.warn('[jellyfin] the track cannot be played', audio.error?.message || '');
     if (current + 1 < queue.length) next();
   });
@@ -1134,20 +1497,25 @@
   });
   $('position').addEventListener('change', (event) => seekTo(Number(event.target.value)));
 
-  // Volume, remembered on this page.
+  // Volume, remembered on this page; both players follow it.
+  const showVolume = () => {
+    $('mute').querySelector('use').setAttribute('href', audio.muted || audio.volume === 0 ? '#i-muted' : '#i-volume');
+  };
   const setVolume = (percent) => {
     const value = Math.max(0, Math.min(100, Number(percent) || 0));
-    audio.volume = value / 100;
-    if (value > 0) audio.muted = false;
+    for (const player of [audio, standby]) {
+      player.volume = value / 100;
+      if (value > 0) player.muted = false;
+    }
     $('volume').value = value;
     storage.set(VOLUME_KEY, String(value));
+    showVolume();
   };
   const toggleMute = () => {
-    audio.muted = !audio.muted;
+    const muted = !audio.muted;
+    for (const player of [audio, standby]) player.muted = muted;
+    showVolume();
   };
-  audio.addEventListener('volumechange', () => {
-    $('mute').querySelector('use').setAttribute('href', audio.muted || audio.volume === 0 ? '#i-muted' : '#i-volume');
-  });
   $('volume').addEventListener('input', (event) => setVolume(event.target.value));
   $('mute').addEventListener('click', toggleMute);
   const savedVolume = storage.get(VOLUME_KEY);
@@ -1205,8 +1573,12 @@
     unshuffled = null;
     current = -1;
     playSessionId = '';
-    audio.removeAttribute('src');
-    audio.load?.();
+    preloaded = null;
+    for (const player of [audio, standby]) {
+      delete player.dataset.ticket;
+      player.pause();
+      unload(player);
+    }
     $('player').hidden = true;
   };
 
@@ -1245,11 +1617,15 @@
     ($('signin-server').value ? $('signin-user') : $('signin-server')).focus();
   };
 
-  const showLibrary = () => {
+  const showLibrary = async () => {
     $('loading').hidden = true;
     $('signin').hidden = true;
     $('app').hidden = false;
     $('user').textContent = session.userName;
+    // The downloads first: a restored queue plays from them when it can.
+    await loadDownloads().catch((error) => console.warn('[jellyfin] cannot read the downloads', error?.message));
+    // Known by now: a database that failed to open has been set to null.
+    $('downloads-link').hidden = !database;
     if (!queue.length) restoreQueue();
     route();
   };

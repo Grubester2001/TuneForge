@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
 import { flush, load } from './harness.mjs';
 
 const PAGE = 'http://tuneforge.localhost/jellyfin/';
@@ -87,12 +88,17 @@ const fakeServer = (routes = {}) => {
     requests.push({ url, method: options.method || 'GET', headers: options.headers || {}, body: options.body });
     let answer = all[url.pathname];
     if (typeof answer === 'function') answer = answer(url, options);
+    if (answer === undefined && /^\/Audio\/[^/]+\/universal$|\/Images\/Primary$/.test(url.pathname)) {
+      answer = `bytes of ${url.pathname}`;
+    }
     if (answer === undefined) answer = 404;
     const status = typeof answer === 'number' ? answer : 200;
     return {
       ok: status >= 200 && status < 300,
       status,
       json: async () => answer,
+      // Node's own Blob, which IndexedDB (fake-indexeddb) can store.
+      blob: async () => new Blob([typeof answer === 'string' ? answer : JSON.stringify(answer)]),
     };
   };
   return { fetch, requests };
@@ -119,14 +125,28 @@ const settle = async () => {
   for (let i = 0; i < 20; i += 1) await flush();
 };
 
-/** Open the page; `saved` fills its localStorage first (a later start). */
-const openPage = (server = fakeServer(), url = PAGE, saved = {}) => {
+/**
+ * Open the page; `saved` fills its localStorage first (a later start), and
+ * `idb` is its IndexedDB (pass the same one again for a later start).
+ * Object URLs are `blob:<n>`, and `objectUrls` holds what each was made from.
+ */
+const openPage = (server = fakeServer(), url = PAGE, saved = {}, idb = new IDBFactory()) => {
+  const objectUrls = new Map();
+  let made = 0;
   const before = (win) => {
     mediaStubs(win);
     for (const [key, value] of Object.entries(saved)) win.localStorage.setItem(key, value);
+    win.indexedDB = idb;
+    win.URL.createObjectURL = (blob) => {
+      made += 1;
+      const address = `blob:${made}`;
+      objectUrls.set(address, blob);
+      return address;
+    };
+    win.URL.revokeObjectURL = (address) => objectUrls.delete(address);
   };
   const page = load(['jellyfin.js'], { html: BODY, url, globals: { fetch: server.fetch }, before });
-  return { ...page, server };
+  return { ...page, server, idb, objectUrls };
 };
 
 const start = (win, session = SESSION) =>
@@ -567,4 +587,168 @@ test('the queue is kept for the next start, paused where it was', async () => {
   start(other.win, { ...SESSION, userId: 'u2' });
   await settle();
   assert.equal(other.doc.getElementById('player').hidden, true);
+});
+
+// --- Stage 3: downloads, offline listening and gapless playback. ---
+
+/** IndexedDB works on its own timers and threads: let it finish. */
+const settleLong = async () => {
+  for (let i = 0; i < 10; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await settle();
+  }
+};
+
+/** Open an album page and download it from its menu. */
+const downloadAlbum = async () => {
+  const page = openPage(fakeServer(), `${PAGE}#/album/al1`);
+  start(page.win);
+  await settleLong();
+  page.doc.querySelector('.hero [aria-label="More"]').click();
+  [...page.doc.querySelectorAll('#menu button')].find((b) => b.textContent === 'Download').click();
+  await settleLong();
+  return page;
+};
+
+test('downloading an album keeps its songs and cover, and marks them', async () => {
+  // Arrange and act
+  const { win, doc, server, objectUrls } = await downloadAlbum();
+
+  // Assert
+  const fetched = server.requests.filter((r) => r.url.pathname.endsWith('/universal')).map((r) => r.url.pathname);
+  assert.deepEqual(fetched, ['/Audio/t1/universal', '/Audio/t2/universal', '/Audio/t3/universal'], 'one at a time, in order');
+  assert.equal(doc.getElementById('notice').textContent, 'Downloaded 3 songs');
+  const marks = [...doc.querySelectorAll('#content .row .offline')];
+  assert.ok(marks.length === 3 && marks.every((m) => !m.hidden));
+  const covers = server.requests.filter((r) => r.url.pathname === '/Items/al1/Images/Primary' && r.url.searchParams.get('maxHeight') === '512');
+  assert.equal(covers.length, 1, 'the album cover is kept once');
+
+  await goTo(win, '#/downloads');
+  assert.deepEqual(queueIds(doc), ['t1', 't2', 't3']);
+  assert.match(doc.querySelector('#content p.dim').textContent, /^3 songs - \d+ KB$/);
+  const cover = doc.querySelector('#content .row img').src;
+  assert.ok(cover.startsWith('blob:') && objectUrls.has(cover), 'covers come from the download');
+});
+
+test('a downloaded song plays from the download, not the server', async () => {
+  const { win, doc, objectUrls } = await downloadAlbum();
+  doc.querySelectorAll('#content .row')[1].click();
+  await settleLong();
+  const audio = doc.getElementById('audio');
+  assert.ok(audio.src.startsWith('blob:'));
+  assert.equal(await objectUrls.get(audio.src).text(), 'bytes of /Audio/t2/universal');
+  const played = audio.src;
+  win.__stationBridge.run('next');
+  await settleLong();
+  assert.ok(!objectUrls.has(played), 'the download URL is freed when the song changes');
+  assert.ok(objectUrls.has(audio.src), 'and the next song has its own');
+});
+
+test('removing one download, then all of them after a second click', async () => {
+  const { win, doc } = await downloadAlbum();
+  songMenu(win, doc, doc.querySelectorAll('#content .row')[0])['Remove download'].click();
+  await settleLong();
+  assert.equal(doc.querySelectorAll('#content .row .offline')[0].hidden, true);
+  assert.equal(doc.getElementById('notice').textContent, 'Removed 1 download');
+
+  await goTo(win, '#/downloads');
+  assert.deepEqual(queueIds(doc), ['t2', 't3']);
+  const removeAll = [...doc.querySelectorAll('#content button')].find((b) => b.textContent === 'Remove all');
+  removeAll.click();
+  assert.equal(removeAll.textContent, 'Remove 2 songs?', 'asks first');
+  removeAll.click();
+  await settleLong();
+  assert.deepEqual(queueIds(doc), []);
+  assert.match(doc.querySelector('#content .message').textContent, /No downloads yet/);
+});
+
+test('without the server, the downloads still play', async () => {
+  // Arrange: download, then start again with the server out of reach.
+  const first = await downloadAlbum();
+  const offline = { fetch: async () => { throw new TypeError('Failed to fetch'); }, requests: [] };
+
+  // Act
+  const { win, doc } = openPage(offline, PAGE, {}, first.idb);
+  start(win);
+  await settleLong();
+
+  // Assert
+  assert.match(doc.querySelector('#content .message').textContent, /Cannot reach the server/);
+  const link = [...doc.querySelectorAll('#content a')].find((a) => a.textContent === 'Play downloads');
+  assert.equal(link.getAttribute('href'), '#/downloads');
+  await goTo(win, '#/downloads');
+  assert.deepEqual(queueIds(doc), ['t1', 't2', 't3']);
+  doc.querySelectorAll('#content .row')[0].click();
+  await settleLong();
+  assert.ok(doc.getElementById('audio').src.startsWith('blob:'));
+  assert.equal(doc.getElementById('now-title').textContent, 'Song 1');
+});
+
+test('another user on the same server does not see the downloads', async () => {
+  const first = await downloadAlbum();
+  const { win, doc } = openPage(fakeServer(), `${PAGE}#/downloads`, {}, first.idb);
+  start(win, { ...SESSION, userId: 'u2' });
+  await settleLong();
+  assert.match(doc.querySelector('#content .message').textContent, /No downloads yet/);
+});
+
+/** Make the playing <audio> report `duration` and `currentTime`, then a timeupdate. */
+const playedTo = (win, doc, duration, time) => {
+  const audio = doc.getElementById('audio');
+  Object.defineProperty(audio, 'duration', { configurable: true, value: duration });
+  audio.currentTime = time;
+  audio.dispatchEvent(new win.Event('timeupdate'));
+};
+
+test('gapless: the next song loads near the end and starts at once when this one ends', async () => {
+  // Arrange
+  const { win, doc, server } = await playAlbum();
+  const first = doc.getElementById('audio');
+  playedTo(win, doc, 100, 5);
+  assert.equal(doc.getElementById('audio-next').getAttribute('src'), null, 'not loaded early');
+
+  // Act: close to the end, then the end.
+  playedTo(win, doc, 100, 75);
+  const standby = doc.getElementById('audio-next');
+  const preloaded = new URL(standby.src);
+  Object.defineProperty(standby, 'duration', { configurable: true, value: 45 });
+  standby.dispatchEvent(new win.Event('durationchange'));
+  assert.equal(doc.getElementById('duration').textContent, '0:30', 'ignored while on standby');
+  first.dispatchEvent(new win.Event('ended'));
+  await settle();
+
+  // Assert
+  assert.equal(preloaded.pathname, '/Audio/t2/universal');
+  assert.equal(doc.getElementById('audio'), standby, 'the players swapped');
+  assert.equal(standby.src, preloaded.href, 'no new request for the song');
+  assert.equal(standby.paused, false);
+  assert.equal(first.getAttribute('src'), null, 'the old player is emptied');
+  const started = server.requests.filter((r) => r.url.pathname === '/Sessions/Playing').map((r) => JSON.parse(r.body));
+  assert.equal(started.at(-1).ItemId, 't2');
+  assert.equal(started.at(-1).PlaySessionId, preloaded.searchParams.get('PlaySessionId'));
+  assert.equal(doc.getElementById('now-title').textContent, 'Song 2');
+  assert.equal(doc.getElementById('duration').textContent, '0:45', "the new player's length shows");
+
+  // Events from the stopped player are ignored.
+  first.dispatchEvent(new win.Event('ended'));
+  assert.equal(doc.getElementById('now-title').textContent, 'Song 2');
+});
+
+test('gapless: a queue change drops the preloaded song for the new next one', async () => {
+  const { win, doc } = await playAlbum();
+  playedTo(win, doc, 100, 80);
+  assert.equal(new URL(doc.getElementById('audio-next').src).pathname, '/Audio/t2/universal');
+
+  songMenu(win, doc, doc.querySelectorAll('#content .row')[2])['Play next'].click();
+  await settle();
+  assert.equal(doc.getElementById('audio-next').getAttribute('src'), null);
+
+  playedTo(win, doc, 100, 81);
+  assert.equal(new URL(doc.getElementById('audio-next').src).pathname, '/Audio/t3/universal');
+
+  doc.getElementById('repeat').click();
+  doc.getElementById('repeat').click();
+  assert.equal(doc.getElementById('audio-next').getAttribute('src'), null, 'repeat one drops it');
+  playedTo(win, doc, 100, 82);
+  assert.equal(doc.getElementById('audio-next').getAttribute('src'), null, 'repeating one song needs nothing loaded');
 });
