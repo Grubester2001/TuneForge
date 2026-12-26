@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-26
+
+A Jellyfin player in the spirit of Finamp (queue, playlists, favourites, downloads for offline
+listening, gapless playback, lyrics, several server addresses and a now-playing screen); Amazon
+Music and Spotify tabs; tabs you can reorder; and a tidier menu bar.
+
 ### Added
 
 - **Jellyfin now-playing screen**: click the cover or the title in the player bar to see the
