@@ -62,10 +62,13 @@
       <a href="#/favourites" data-view="favourites">Favourites</a>
       <a href="#/downloads" data-view="downloads" id="downloads-link">Downloads</a>
     </nav>
-    <input id="search" type="search" placeholder="Search" aria-label="Search the library"
-      spellcheck="false">
-    <button id="user" type="button" class="link dim" title="Settings"></button>
-    <button id="signout" type="button" class="link">Sign out</button>
+    <!-- One group, so in a narrow window it wraps below the links as a whole. -->
+    <div id="header-tools">
+      <input id="search" type="search" placeholder="Search" aria-label="Search the library"
+        spellcheck="false">
+      <button id="user" type="button" class="link dim" title="Settings"></button>
+      <button id="signout" type="button" class="link">Sign out</button>
+    </div>
   </header>
   <main id="content" tabindex="-1"></main>
   <!-- The player bar; on the now-playing screen (#/playing) it fills the window. -->
