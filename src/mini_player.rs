@@ -1,6 +1,6 @@
 //! The mini player: a small window with the cover, the title and artist, a
 //! progress bar and previous / play-pause / next, for the tab that has the
-//! controls (YouTube Music or a station). *View > Mini player* opens and
+//! controls (YouTube Music or a station). *Options > View > Mini player* opens and
 //! closes it.
 //!
 //! ORIGIN: the "picture-in-picture" plugin, which shrank the main window
