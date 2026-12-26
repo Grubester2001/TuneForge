@@ -1,7 +1,8 @@
 // =============================================================================
 // stations.js — injected into every page of the stations web view.
 //
-// Connects a music or radio site (Pandora, iHeartRadio, Seeburg 1000) to the
+// Connects a music or radio site (Pandora, iHeartRadio, Seeburg 1000, Spotify,
+// Amazon Music) to the
 // Rust app over wry's IPC (see src/tabs.rs):
 //
 //   JS  -> Rust : window.ipc.postMessage(JSON string)       (`StationMessage`)
@@ -20,6 +21,11 @@
 // Selectors as of 2026-12. Each site marks its player elements with test
 // attributes (`data-qa`, `data-test`), which change less often than class
 // names; when one stops matching, the tray just shows less.
+//
+// Spotify and Amazon Music are read through the page's media session
+// instead (`session` below): what they tell the browser for the OS media
+// flyout, and the play / pause / skip handlers they register for it. That
+// does not depend on their markup or language, which change often.
 // =============================================================================
 (() => {
   'use strict';
@@ -42,6 +48,8 @@
    *               shown while no song name is known
    *   centova     (optional) a Centova Cast `streaminfo.get` address; when the
    *               stream server names the song, it is shown as the title
+   *   session     (instead of `title` and the buttons) true: the track, the
+   *               play state and the commands go through the media session
    */
   const SITES = {
     pandora: {
@@ -71,6 +79,16 @@
       live: true,
       centova: 'https://server10.reliastream.com/rpc/seeburg/streaminfo.get',
     },
+    spotify: {
+      domain: 'spotify.com',
+      session: true,
+      media: 'video, audio',
+    },
+    'amazon-music': {
+      domain: 'amazon.com',
+      session: true,
+      media: 'audio, video',
+    },
   };
 
   const SITE = SITES['__SITE_ID__'];
@@ -95,9 +113,30 @@
   const click = (selector) => find(selector)?.click();
   const media = () => find(SITE.media);
 
-  /** Separate buttons: paused while the play button shows. Else the element. */
+  // The media session handlers the site registers ({ play: fn, ... }). This
+  // script runs before the site's own (wry adds it at document creation), so
+  // wrapping `setActionHandler` sees every registration.
+  const sessionHandlers = {};
+  if (SITE.session && navigator.mediaSession) {
+    const session = navigator.mediaSession;
+    // `bind` keeps `this` pointing at the session when the copy is called.
+    const register = session.setActionHandler.bind(session);
+    session.setActionHandler = (action, handler) => {
+      register(action, handler); // throws for an action the browser lacks
+      sessionHandlers[action] = handler;
+    };
+  }
+  /** Run the site's handler for a media session `action`, if it has one. */
+  const runSession = (action) => sessionHandlers[action]?.({ action });
+
+  /**
+   * Separate buttons: paused while the play button shows. A media session
+   * site: what it last told the session. Else the media element.
+   */
   const isPaused = () => {
     if (SITE.play && SITE.pause) return !find(SITE.pause);
+    const state = SITE.session ? navigator.mediaSession?.playbackState : 'none';
+    if (state === 'playing' || state === 'paused') return state === 'paused';
     return media()?.paused ?? true;
   };
 
@@ -106,7 +145,8 @@
   // ---------------------------------------------------------------------------
   const play = () => {
     if (!isPaused()) return;
-    if (SITE.play) click(SITE.play);
+    if (SITE.session) runSession('play');
+    else if (SITE.play) click(SITE.play);
     else if (SITE.toggle) click(SITE.toggle);
     // play() returns a promise that rejects when autoplay is refused;
     // there is nothing to do about it here.
@@ -114,7 +154,8 @@
   };
   const pause = () => {
     if (isPaused()) return;
-    if (SITE.pause) click(SITE.pause);
+    if (SITE.session) runSession('pause');
+    else if (SITE.pause) click(SITE.pause);
     else if (SITE.toggle) click(SITE.toggle);
     else media()?.pause();
   };
@@ -123,8 +164,8 @@
     play,
     pause,
     togglePlay: () => (isPaused() ? play() : pause()),
-    next: () => click(SITE.next),
-    previous: () => click(SITE.previous),
+    next: () => (SITE.session ? runSession('nexttrack') : click(SITE.next)),
+    previous: () => (SITE.session ? runSession('previoustrack') : click(SITE.previous)),
     // Radio and these players' tracks are not seekable from outside.
     seekBy: () => {},
     setVolume: (volume) => {
@@ -191,6 +232,11 @@
    * album, is not a song either.
    */
   const describe = () => {
+    if (SITE.session) {
+      const meta = sessionMeta();
+      if (!meta?.title) return ['', '', false];
+      return [meta.title, meta.artist || meta.album || '', !!meta.artist];
+    }
     if (SITE.title) {
       const title = text(SITE.title);
       if (title) {

@@ -1,8 +1,9 @@
 //! The window's menu bar (port of `src/menu.ts`).
 //!
 //! The bar holds only the tabs (**YouTube Music**, **Pandora**, **iHeartRadio**,
-//! **Seeburg 1000**; see `tuneforge::tabs`) and **Options**, so the sites are
-//! not crowded out. The original's other menus are submenus of Options:
+//! **Seeburg 1000**, **Amazon Music**, **Spotify**; see `tuneforge::tabs`) and
+//! **Options**, so the sites are not crowded out. The original's other menus
+//! are submenus of Options:
 //! **Plugins** (a switch per plugin, plus the most-used sub-options), **View**,
 //! **Navigation**, **Download** (greyed out on station tabs) and **About**,
 //! next to Options' own items. Clicks arrive as `UserEvent::Menu` (shared

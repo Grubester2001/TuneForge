@@ -12,7 +12,7 @@ cargo test           # 312 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 116 tests for the injected scripts (src/*.js)
+npm test             # 119 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -219,7 +219,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/bridge.rs](src/bridge.rs) | `peard:*` channels | the JS → Rust message types |
 | [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
-| [src/tabs.rs](src/tabs.rs) + [src/stations.js](src/stations.js) | (new) | the Pandora, iHeartRadio and Seeburg 1000 tabs: their pages, messages and commands |
+| [src/tabs.rs](src/tabs.rs) + [src/stations.js](src/stations.js) | (new) | the Pandora, iHeartRadio, Seeburg 1000, Amazon Music and Spotify tabs: their pages, messages and commands |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
@@ -311,7 +311,8 @@ next save; without a credential store it stays in the file.
 
 The menu bar ([src/menu.rs](src/menu.rs), rules in
 [src/settings.rs](src/settings.rs)) holds only the tabs, **YouTube Music,
-Pandora, iHeartRadio, Seeburg 1000** (see *Station tabs* below), and
+Pandora, iHeartRadio, Seeburg 1000, Amazon Music, Spotify** (see *Station tabs*
+below), and
 **Options**, which holds the original's other menus:
 
 * *Settings...* (below).
@@ -376,15 +377,26 @@ The rest (Discord, the equalizer's filters, ...) is edited in config.json
 
 ### Station tabs (`tabs`)
 
-Next to YouTube Music, the menu bar opens three radio sites
-([src/tabs.rs](src/tabs.rs), page script [src/stations.js](src/stations.js), shared with
-StreamForge):
+Next to YouTube Music, the menu bar opens three radio sites and two music
+services ([src/tabs.rs](src/tabs.rs), page script [src/stations.js](src/stations.js);
+the radio sites are shared with StreamForge):
 
 | Tab | Page | What TuneForge reads |
 |---|---|---|
 | Pandora | `www.pandora.com` | track, artist, play state; play/pause, skip, replay, volume, mute |
 | iHeartRadio | `www.iheart.com` | station or track (from the player bar, else the page's media session), play state; play/stop, volume, mute |
 | Seeburg 1000 | `seeburg1000.com/player/` | the song from its stream info, else "Background music, 24/7"; play/pause, volume, mute |
+| Amazon Music | `music.amazon.com` | track, artist, cover and play state from the page's media session; play/pause, next, previous |
+| Spotify | `open.spotify.com` | the same, from the page's media session |
+
+Amazon Music and Spotify are read through the browser's media session (what
+they tell Windows' media flyout) rather than their page layout, which changes
+often and follows the site's language. Both need you signed in (in the tab)
+to play whole songs, and their sign-ins stay in the tab: Spotify's on
+`accounts.spotify.com`, Amazon's on `www.amazon.com`. Signing in with Google,
+Facebook or Apple opens those sites in the browser instead, so use the
+site's own email sign-in. Amazon Music's sites for other countries
+(`music.amazon.co.uk`, ...) open in the browser too.
 
 The stations share one web view laid over YouTube Music, which keeps playing
 in the background while you browse a station. On Windows, YouTube Music's view
@@ -399,7 +411,7 @@ YouTube Music and a station play at the same time* (`tabs.playTogether`) turns
 that off. The tray (with the cover), the media keys, the OS media controls,
 Discord and the scrobbler follow whichever played last. The station's cover is
 the picture the page gives the browser's media session (Pandora and
-iHeartRadio; Seeburg 1000 has none). Only songs with a named artist are
+iHeartRadio, Amazon Music and Spotify; Seeburg 1000 has none). Only songs with a named artist are
 scrobbled, never a station's own name or Seeburg's fixed title, and as their
 length is unknown they count after 30 seconds. On Discord the button reads
 *Listen on Pandora* (or the station's name) instead of *Play on YouTube Music*.
@@ -413,7 +425,7 @@ window, opens in the default browser, and a pop-up to a station page loads in
 the tab instead.
 
 *Settings > Tabs* (or the `tabs.hidden` list in config.json) hides a tab; with
-all three hidden the menu bar holds only *Options*. Hiding one needs a restart.
+every station hidden the menu bar holds only *Options*. Hiding one needs a restart.
 
 ### Log files
 
@@ -1024,6 +1036,11 @@ precise volume (wheel, arrow keys, global shortcuts, remembered level), synced l
 (English only).
 
 ### Known quirks
+
+- **Amazon Music and Spotify on Linux:** both protect their audio with
+  Widevine, which WebKitGTK does not have, so their pages open but may not
+  play. On Windows, WebView2 fetches Widevine itself (it is kept in
+  `%LOCALAPPDATA%\tuneforge\webview\EBWebView\WidevineCdm`).
 
 - **Seeburg 1000 shows "Your connection isn't private"**
   (`NET::ERR_CERTIFICATE_TRANSPARENCY_REQUIRED`) when the WebView2 runtime is

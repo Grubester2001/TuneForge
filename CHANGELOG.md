@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Amazon Music and Spotify tabs**, next to the radio tabs. TuneForge reads what plays, the
+  cover and the play state from the page's media session, and the tray, media keys, OS media
+  controls, Discord and the scrobbler follow them as they do the other tabs. Sign in inside the
+  tab with the site's own email sign-in. On Linux they may not play, since WebKitGTK lacks the
+  Widevine DRM both use. *Settings > Tabs* hides them.
+
 ### Changed
 
 - The menu bar holds only the site tabs and **Options**: *Plugins*, *View*, *Navigation*,

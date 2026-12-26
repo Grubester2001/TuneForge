@@ -291,12 +291,12 @@ fn build(
 }
 
 /// Create the web view of the station tabs (Pandora, iHeartRadio, Seeburg
-/// 1000; see `tuneforge::tabs`), showing `url`, in the same browser profile
-/// as YouTube Music.
+/// 1000, Amazon Music, Spotify; see `tuneforge::tabs`), showing `url`, in the
+/// same browser profile as YouTube Music.
 ///
 /// Every station's page script is registered: each returns early on the
 /// other sites, so switching station is only a navigation. Only pages of
-/// the three sites may send messages, and only they show in the view:
+/// these sites may send messages, and only they show in the view:
 /// other links open in the default browser ([`tabs::station_route`]), and
 /// pop-up windows load in the view or the browser instead.
 ///
