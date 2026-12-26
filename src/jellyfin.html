@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- The Jellyfin player (src/jellyfin.rs serves it; src/jellyfin.js runs it).
+     Icons are inline SVG, so only the server's covers and audio are loaded. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jellyfin</title>
+<link rel="stylesheet" href="jellyfin.css">
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></symbol>
+  <symbol id="i-previous" viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M10.6 9.2 5.4 4 4 5.4l5.2 5.2zM14.5 4l2 2L4 18.6 5.4 20 18 7.5l2 2V4zm.3 9.4-1.4 1.4 3.1 3.1-2 2.1H20v-5.5l-2 2z"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4M14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6"/></symbol>
+  <symbol id="i-muted" viewBox="0 0 24 24"><path d="M16.5 12A4.5 4.5 0 0 0 14 8v2.2l2.5 2.5zm2.5 0a7 7 0 0 1-.6 2.8l1.5 1.5A9 9 0 0 0 14 3.2v2.1a7 7 0 0 1 5 6.7M4.3 3 3 4.3 7.7 9H3v6h4l5 5v-6.7l4.3 4.2a7 7 0 0 1-2.3 1.2v2.1a9 9 0 0 0 3.7-1.8l2 2 1.3-1.3zM12 4 9.9 6.1 12 8.2z"/></symbol>
+</svg>
+
+<!-- Shown until the app sends the sign-in (src/jellyfin.rs, `start_script`). -->
+<main id="loading" class="centre"><p class="dim">Loading...</p></main>
+
+<main id="signin" class="centre" hidden>
+  <form id="signin-form" class="card" autocomplete="on">
+    <h1>Jellyfin</h1>
+    <p class="dim">Sign in to your Jellyfin server to play its music here.</p>
+    <label>Server address
+      <input id="signin-server" name="server" type="text" placeholder="http://192.168.1.20:8096"
+        required spellcheck="false">
+    </label>
+    <label>User name
+      <input id="signin-user" name="username" type="text" autocomplete="username" required
+        spellcheck="false">
+    </label>
+    <label>Password
+      <input id="signin-password" name="password" type="password" autocomplete="current-password">
+    </label>
+    <p id="signin-error" class="error" role="alert" hidden></p>
+    <button id="signin-button" class="primary" type="submit">Sign in</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <nav>
+      <a href="#/albums" data-view="albums">Albums</a>
+      <a href="#/artists" data-view="artists">Artists</a>
+    </nav>
+    <input id="search" type="search" placeholder="Search" aria-label="Search the library"
+      spellcheck="false">
+    <span id="user" class="dim"></span>
+    <button id="signout" type="button" class="link">Sign out</button>
+  </header>
+  <main id="content" tabindex="-1"></main>
+  <footer id="player" hidden>
+    <div id="now">
+      <img id="now-cover" class="cover" alt="">
+      <div id="now-text">
+        <div id="now-title"></div>
+        <div id="now-artist" class="dim"></div>
+      </div>
+    </div>
+    <div id="transport">
+      <div class="buttons">
+        <button id="previous" type="button" title="Previous" aria-label="Previous">
+          <svg><use href="#i-previous"/></svg></button>
+        <button id="play" type="button" class="round" title="Play" aria-label="Play">
+          <svg><use href="#i-play"/></svg></button>
+        <button id="next" type="button" title="Next" aria-label="Next">
+          <svg><use href="#i-next"/></svg></button>
+      </div>
+      <div class="seek">
+        <span id="elapsed" class="dim">0:00</span>
+        <input id="position" type="range" min="0" max="0" step="1" value="0"
+          aria-label="Position">
+        <span id="duration" class="dim">0:00</span>
+      </div>
+    </div>
+    <div id="volume-box">
+      <button id="mute" type="button" title="Mute" aria-label="Mute">
+        <svg><use href="#i-volume"/></svg></button>
+      <input id="volume" type="range" min="0" max="100" step="1" value="100"
+        aria-label="Volume">
+    </div>
+  </footer>
+</div>
+<audio id="audio" preload="auto"></audio>
+<script src="jellyfin.js"></script>
+</body>
+</html>

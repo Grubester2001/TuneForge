@@ -122,6 +122,38 @@ fn tinted([r, g, b]: [u8; 3], share: u8) -> String {
     css
 }
 
+/// The colours of the app's own pages (the mini player, the Jellyfin player)
+/// for `theme`, as CSS custom properties: `--bg` (background), `--surface`
+/// (raised surfaces), `--fg` (text) and `--dim` (dimmed text).
+///
+/// # Examples
+///
+/// ```
+/// use tuneforge::themes::{page_colors, ColorTheme};
+/// assert!(page_colors(ColorTheme::Light).starts_with("--bg:#fff;"));
+/// ```
+pub fn page_colors(theme: ColorTheme) -> String {
+    // The dark schemes tint the backgrounds like the page CSS does
+    // (`ColorTheme::tint`); the browser mixes them.
+    let mix = |base: &str| match theme.tint() {
+        Some(([r, g, b], share)) => format!(
+            "color-mix(in srgb,{base} {}%,#{r:02x}{g:02x}{b:02x} {share}%)",
+            100 - share
+        ),
+        None => base.to_owned(),
+    };
+    let (background, surface, text, dim) = if theme.is_dark() {
+        (mix("#030303"), mix("#212121"), "#fff", "#aaa")
+    } else {
+        (
+            "#fff".to_owned(),
+            "#f2f2f2".to_owned(),
+            "#030303",
+            "#606060",
+        )
+    };
+    format!("--bg:{background};--surface:{surface};--fg:{text};--dim:{dim};")
+}
 /// The CSS for a scheme (empty for Dark: nothing to change).
 pub fn scheme_css(theme: ColorTheme) -> String {
     match theme {

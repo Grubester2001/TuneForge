@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Jellyfin player** (the *Jellyfin* tab), in the spirit of Finamp: sign in to your Jellyfin
+  server, browse albums and artists, search, open an album or artist page, and play with *Play*,
+  *Shuffle* or a click on a song. The player bar has previous / play-pause / next, seeking and
+  the volume, and the server is told what plays. The tray, media keys, OS media controls,
+  Discord and the scrobbler follow it like the other tabs. The access token is kept in the OS
+  credential store; the password is only sent to the server.
+- The OS media controls can seek in the Jellyfin player (the other station tabs cannot seek).
 - **Reorder the tabs**: *Settings > Tabs* lists the menu bar's tabs in order, with *Up* and
   *Down* to move each one (saved as `tabs.order`; applies after a restart).
 - **Amazon Music and Spotify tabs**, next to the radio tabs. TuneForge reads what plays, the

@@ -312,6 +312,7 @@ impl MenuAction {
             MenuAction::ShowTab(Tab::Seeburg) => "Show the Seeburg 1000 tab",
             MenuAction::ShowTab(Tab::AmazonMusic) => "Show the Amazon Music tab",
             MenuAction::ShowTab(Tab::Spotify) => "Show the Spotify tab",
+            MenuAction::ShowTab(Tab::Jellyfin) => "Show the Jellyfin tab",
             MenuAction::PlayTogether => "Let YouTube Music and a station play at the same time",
         }
     }

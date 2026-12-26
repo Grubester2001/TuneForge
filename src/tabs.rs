@@ -1,6 +1,6 @@
 //! The window's tabs: YouTube Music, and the radio and music sites
-//! Pandora, iHeartRadio, Seeburg 1000, Amazon Music and Spotify (the
-//! "stations").
+//! Pandora, iHeartRadio, Seeburg 1000, Amazon Music and Spotify, and the
+//! Jellyfin player (`crate::jellyfin`); together, the "stations".
 //!
 //! NEW IN THIS PORT (from StreamForge, the sister app): YouTube Music keeps
 //! its own web view and every plugin. The stations share a second web view,
@@ -48,26 +48,31 @@ pub enum Tab {
     AmazonMusic,
     /// open.spotify.com, Spotify's web player.
     Spotify,
+    /// TuneForge's own player for the user's Jellyfin server
+    /// (`crate::jellyfin`).
+    Jellyfin,
 }
 
 impl Tab {
     /// Every tab, in menu order.
-    pub const ALL: [Tab; 6] = [
+    pub const ALL: [Tab; 7] = [
         Tab::YoutubeMusic,
         Tab::Pandora,
         Tab::Iheartradio,
         Tab::Seeburg,
         Tab::AmazonMusic,
         Tab::Spotify,
+        Tab::Jellyfin,
     ];
 
     /// The station tabs: those in the stations web view.
-    pub const STATIONS: [Tab; 5] = [
+    pub const STATIONS: [Tab; 6] = [
         Tab::Pandora,
         Tab::Iheartradio,
         Tab::Seeburg,
         Tab::AmazonMusic,
         Tab::Spotify,
+        Tab::Jellyfin,
     ];
 
     /// The id in config.json and in `stations.js`.
@@ -79,6 +84,7 @@ impl Tab {
             Tab::Seeburg => "seeburg",
             Tab::AmazonMusic => "amazon-music",
             Tab::Spotify => "spotify",
+            Tab::Jellyfin => "jellyfin",
         }
     }
 
@@ -91,6 +97,7 @@ impl Tab {
             Tab::Seeburg => "Seeburg 1000",
             Tab::AmazonMusic => "Amazon Music",
             Tab::Spotify => "Spotify",
+            Tab::Jellyfin => "Jellyfin",
         }
     }
 
@@ -103,6 +110,7 @@ impl Tab {
             Tab::Seeburg => "https://seeburg1000.com/player/",
             Tab::AmazonMusic => "https://music.amazon.com/",
             Tab::Spotify => "https://open.spotify.com/",
+            Tab::Jellyfin => crate::jellyfin::PAGE_URL,
         }
     }
 
@@ -117,6 +125,9 @@ impl Tab {
             Tab::AmazonMusic => "amazon.com",
             // The player is on open.spotify.com, the sign-in on accounts.spotify.com.
             Tab::Spotify => "spotify.com",
+            // The app's own page; on Linux its address has no host of its
+            // own (`tuneforge://localhost/`), see `jellyfin::is_page`.
+            Tab::Jellyfin => crate::jellyfin::WINDOWS_HOST,
         }
     }
 
@@ -343,6 +354,9 @@ pub enum StationRoute {
 /// assert_eq!(station_route("file:///C:/Windows/"), StationRoute::Ignore);
 /// ```
 pub fn station_route(url: &str) -> StationRoute {
+    if crate::jellyfin::is_page(url) {
+        return StationRoute::Stay;
+    }
     let Ok(parsed) = url::Url::parse(url) else {
         return StationRoute::Ignore;
     };
@@ -483,9 +497,17 @@ pub fn command_js(cmd: &PlayerCommand) -> Option<String> {
                 volume.clamp(0.0, 100.0)
             ));
         }
+        // Only the Jellyfin player can seek; the station pages ignore these.
+        PlayerCommand::SeekTo(seconds) => {
+            return Some(format!(
+                "window.__stationBridge?.run('seekTo', {});",
+                seconds.max(0.0)
+            ));
+        }
+        PlayerCommand::SeekBy(seconds) => {
+            return Some(format!("window.__stationBridge?.run('seekBy', {seconds});"));
+        }
         PlayerCommand::SetLike(_)
-        | PlayerCommand::SeekTo(_)
-        | PlayerCommand::SeekBy(_)
         | PlayerCommand::Shuffle
         | PlayerCommand::SwitchRepeat(_)
         | PlayerCommand::SetFullscreen(_)
@@ -508,7 +530,8 @@ mod tests {
         for tab in Tab::ALL {
             assert!(!tab.id().is_empty());
             assert!(!tab.name().is_empty());
-            assert!(tab.home().starts_with("https://"));
+            // The Jellyfin player is the app's own page, not a website.
+            assert!(tab.home().starts_with("https://") || tab == Tab::Jellyfin);
             assert_eq!(
                 serde_json::to_value(tab).expect("serialise"),
                 serde_json::json!(tab.id())
@@ -663,12 +686,13 @@ mod tests {
                 Tab::Iheartradio,
                 Tab::Seeburg,
                 Tab::AmazonMusic,
+                Tab::Jellyfin,
             ]
         );
 
         // Act and assert: the ends do not move past the edge.
         assert!(!tabs.move_tab(Tab::Spotify, Direction::Earlier));
-        assert!(!tabs.move_tab(Tab::AmazonMusic, Direction::Later));
+        assert!(!tabs.move_tab(Tab::Jellyfin, Direction::Later));
         assert!(tabs.move_tab(Tab::YoutubeMusic, Direction::Earlier));
         assert!(tabs.move_tab(Tab::YoutubeMusic, Direction::Earlier));
         assert!(tabs.move_tab(Tab::Seeburg, Direction::Later));
@@ -681,6 +705,7 @@ mod tests {
                 Tab::Iheartradio,
                 Tab::AmazonMusic,
                 Tab::Seeburg,
+                Tab::Jellyfin,
             ]
         );
         let saved = serde_json::to_value(&tabs).expect("serialize");
@@ -762,7 +787,14 @@ mod tests {
             command_js(&PlayerCommand::SetVolume(150.0)).as_deref(),
             Some("window.__stationBridge?.run('setVolume', 100);")
         );
-        assert_eq!(command_js(&PlayerCommand::SeekBy(10.0)), None);
+        assert_eq!(
+            command_js(&PlayerCommand::SeekBy(10.0)).as_deref(),
+            Some("window.__stationBridge?.run('seekBy', 10);")
+        );
+        assert_eq!(
+            command_js(&PlayerCommand::SeekTo(-3.0)).as_deref(),
+            Some("window.__stationBridge?.run('seekTo', 0);")
+        );
         assert_eq!(command_js(&PlayerCommand::ClearQueue), None);
     }
 }
