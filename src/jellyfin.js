@@ -5,7 +5,8 @@
 // spirit of Finamp: albums, artists, playlists, genres, favourites and
 // search; album, artist, playlist and genre pages; a play queue with play
 // next, add to queue, reordering, shuffle and repeat; instant mixes;
-// downloads for listening offline; and a player bar. The page calls the
+// downloads for listening offline; lyrics; the server's several addresses
+// (home and away); the streaming quality; and a player bar. The page calls the
 // server's API itself (https://api.jellyfin.org) and plays the audio in its
 // own two <audio> elements: one plays while the other loads the next song,
 // so songs follow each other without a pause.
@@ -51,10 +52,27 @@
   const PRELOAD_SECONDS = 30;
   /** The size of the covers kept with downloads. */
   const OFFLINE_COVER_SIZE = 512;
+  /** How long one of the server's addresses may take to answer. */
+  const ADDRESS_TIMEOUT_MS = 3000;
+  /** The most addresses a server may have. */
+  const MAX_ADDRESSES = 5;
+  /** Where the quality settings are kept (this device only). */
+  const QUALITY_KEY = 'tuneforge-jellyfin-quality';
+  /** Bit rates to choose from, in kbit/s; 0 is the original file. */
+  const BITRATES = [0, 320, 256, 192, 128, 96];
+  /** Formats songs may be converted to: the server's container and codec. */
+  const FORMATS = {
+    mp3: { label: 'MP3', container: 'mp3', codec: 'mp3' },
+    aac: { label: 'AAC', container: 'aac', codec: 'aac' },
+    opus: { label: 'Opus', container: 'ogg', codec: 'opus' },
+  };
+  /** "Original": no bit rate is too high to play the file as it is. */
+  const ANY_BITRATE = 999_999_999;
   /** The track fields kept in the saved queue. */
   const KEPT_FIELDS = [
     'Id', 'Name', 'Type', 'Artists', 'ArtistItems', 'AlbumArtist', 'AlbumArtists', 'Album',
     'AlbumId', 'AlbumPrimaryImageTag', 'RunTimeTicks', 'IndexNumber', 'ParentIndexNumber', 'UserData',
+    'HasLyrics',
   ];
   /** Repeat modes, in the order the repeat button cycles them. */
   const REPEAT_MODES = ['off', 'all', 'one'];
@@ -64,8 +82,13 @@
   let audio = $('audio');
   let standby = $('audio-next');
 
-  /** The signed-in session ({ server, userId, userName, accessToken, deviceId }). */
+  /**
+   * The signed-in session ({ server, serverId, addresses, userId, userName,
+   * accessToken, deviceId }; `jellyfin::JellyfinConfig` in Rust).
+   */
   let session = null;
+  /** The address in use: the first of the server's addresses that answered. */
+  let base = '';
   let version = '';
 
   // ---------------------------------------------------------------------------
@@ -129,7 +152,7 @@
   const api = async (path, { method = 'GET', body } = {}) => {
     const headers = { Authorization: authorization(session.deviceId, session.accessToken) };
     if (body) headers['Content-Type'] = 'application/json';
-    const reply = await fetch(`${session.server}${path}`, {
+    const reply = await fetch(`${base}${path}`, {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
@@ -139,7 +162,7 @@
       send('jellyfin-sign-out');
       throw new SignedOutError('signed out');
     }
-    if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
+    if (!reply.ok) throw Object.assign(new Error(`the server answered ${reply.status}`), { status: reply.status });
     return reply.status === 204 ? null : reply.json().catch(() => null);
   };
 
@@ -151,7 +174,7 @@
   /** A cover picture's address (covers need no sign-in), or null. */
   const imageUrl = (id, tag, size = 300) =>
     id && tag
-      ? `${session.server}/Items/${encodeURIComponent(id)}/Images/Primary?` +
+      ? `${base}/Items/${encodeURIComponent(id)}/Images/Primary?` +
         new URLSearchParams({ maxHeight: size, maxWidth: size, quality: 90, tag })
       : null;
 
@@ -167,20 +190,42 @@
       ? offlineCovers.get(item.AlbumId) ?? imageUrl(item.AlbumId, item.AlbumPrimaryImageTag, size)
       : offlineCovers.get(item.Id) ?? imageUrl(item.Id, item.ImageTags?.Primary, size);
 
-  /** The audio address of a track: played as it is when the web view can, else converted. */
-  const streamUrl = (track, playSessionId) =>
-    `${session.server}/Audio/${encodeURIComponent(track.Id)}/universal?` +
+  /** The quality settings: { stream, download } bit rates (kbit/s, 0: original) and `format`. */
+  const quality = (() => {
+    const defaults = { stream: 0, download: 0, format: 'mp3' };
+    try {
+      const saved = JSON.parse(storage.get(QUALITY_KEY) || '{}');
+      return {
+        stream: BITRATES.includes(saved.stream) ? saved.stream : defaults.stream,
+        download: BITRATES.includes(saved.download) ? saved.download : defaults.download,
+        format: Object.hasOwn(FORMATS, saved.format) ? saved.format : defaults.format,
+      };
+    } catch {
+      return defaults;
+    }
+  })();
+
+  /**
+   * The audio address of a track: played as it is when the web view can
+   * play its format and it is within `kbps` (0: any bit rate), otherwise
+   * converted to the chosen format.
+   */
+  const streamUrl = (track, playSessionId, kbps = quality.stream) =>
+    `${base}/Audio/${encodeURIComponent(track.Id)}/universal?` +
     new URLSearchParams({
       UserId: session.userId,
       DeviceId: session.deviceId,
       ApiKey: session.accessToken,
       PlaySessionId: playSessionId,
       Container: DIRECT_CONTAINERS,
-      TranscodingContainer: 'mp3',
+      TranscodingContainer: FORMATS[quality.format].container,
       TranscodingProtocol: 'http',
-      AudioCodec: 'mp3',
-      MaxStreamingBitrate: '320000',
+      AudioCodec: FORMATS[quality.format].codec,
+      MaxStreamingBitrate: String(kbps ? kbps * 1000 : ANY_BITRATE),
     });
+
+  /** What downloads and the saved queue are kept under: the server's id, once known. */
+  const serverKey = () => session.serverId || session.server;
 
   const artistsOf = (track) => (track.Artists?.length ? track.Artists.join(', ') : track.AlbumArtist || '');
 
@@ -552,7 +597,7 @@
       Promise.all([result(tracks.getAll()), result(coverStore.getAll())]),
     );
     for (const record of records) {
-      if (record.server === session.server && record.userId === session.userId) downloads.set(record.Id, record);
+      if (record.server === serverKey() && record.userId === session.userId) downloads.set(record.Id, record);
     }
     const albums = new Set([...downloads.values()].map((record) => record.AlbumId));
     for (const cover of covers) {
@@ -581,7 +626,7 @@
 
   /** Fetch one song (and its album's cover) and keep them. */
   const downloadOne = async (track) => {
-    const reply = await fetch(streamUrl(track, newId()));
+    const reply = await fetch(streamUrl(track, newId(), quality.download));
     if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
     const blob = await reply.blob();
     let cover = null;
@@ -590,7 +635,8 @@
         .then((answer) => (answer.ok ? answer.blob() : null))
         .catch(() => null);
     }
-    const record = { ...track, server: session.server, userId: session.userId, size: blob.size, added: Date.now() };
+    const lyrics = await fetchLyrics(track).catch(() => null);
+    const record = { ...track, lyrics, server: serverKey(), userId: session.userId, size: blob.size, added: Date.now() };
     await transaction(['tracks', 'files', 'covers'], 'readwrite', (tracks, files, covers) => {
       tracks.put(record);
       files.put({ Id: track.Id, blob });
@@ -976,6 +1022,34 @@
       show(downloadsView());
     },
 
+    lyrics: async () => {
+      const track = queue[current];
+      lyricTimes = null;
+      if (!track) return void show(message('Play a song to see its lyrics.'));
+      const token = show(message('Loading...'));
+      const lines = await lyricsOf(track);
+      if (token !== renderToken) return;
+      const title = el('h2', { text: `${track.Name} - ${artistsOf(track)}` });
+      if (!lines?.length) return void show(title, message('There are no lyrics for this song.'));
+      // Synced lyrics give each line its start; a click plays from there.
+      const synced = lines.every((line) => Number.isFinite(line.Start));
+      const box = el(
+        'div',
+        { cls: `lyrics${synced ? ' synced' : ''}` },
+        lines.map((line) =>
+          synced
+            ? el('button', { cls: 'line', text: line.Text || ' ', attrs: { type: 'button' }, on: { click: () => seekTo(line.Start / TICKS_PER_SECOND) } })
+            : el('p', { cls: 'line', text: line.Text || ' ' }),
+        ),
+      );
+      show(title, box);
+      if (synced) {
+        lyricTimes = lines.map((line) => line.Start / TICKS_PER_SECOND);
+        lyricIndex = -1;
+        showLyricLine();
+      }
+    },
+
     search: async (term) => {
       if (!term) return views.albums();
       const token = show(message('Searching...'));
@@ -998,6 +1072,45 @@
     },
   };
 
+  // ---------------------------------------------------------------------------
+  // Lyrics.
+  // ---------------------------------------------------------------------------
+  /** The start (seconds) of each line of the synced lyrics shown, or null. */
+  let lyricTimes = null;
+  let lyricIndex = -1;
+
+  /** A song's lyrics from the server ([{ Text, Start }]), or null when it has none. */
+  const fetchLyrics = async (track) => {
+    if (track.HasLyrics === false) return null;
+    try {
+      return (await api(`/Audio/${encodeURIComponent(track.Id)}/Lyrics`))?.Lyrics ?? null;
+    } catch (error) {
+      if (error.status === 404) return null;
+      throw error;
+    }
+  };
+
+  /** A song's lyrics: the ones kept with its download, or the server's. */
+  const lyricsOf = (track) => {
+    const kept = downloads.get(track.Id)?.lyrics;
+    return kept !== undefined ? Promise.resolve(kept) : fetchLyrics(track);
+  };
+
+  /** Highlight the line being sung, and keep it in view. */
+  const showLyricLine = () => {
+    if (!lyricTimes) return;
+    let index = -1;
+    for (const [i, start] of lyricTimes.entries()) {
+      if (start > audio.currentTime) break;
+      index = i;
+    }
+    if (index === lyricIndex) return;
+    lyricIndex = index;
+    const lines = content.querySelectorAll('.lyrics .line');
+    lines.forEach((line, i) => line.classList.toggle('current', i === index));
+    lines[index]?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  };
+
   /** Which nav link a view belongs to. */
   const NAV_OF = { album: 'albums', artist: 'artists', playlist: 'playlists', genre: 'genres' };
 
@@ -1011,6 +1124,7 @@
       link.classList.toggle('active', link.dataset.view === (NAV_OF[name] ?? name));
     }
     $('queue-button').classList.toggle('on', name === 'queue');
+    $('lyrics-button').classList.toggle('on', name === 'lyrics');
     if (name !== 'search' && document.activeElement !== $('search')) $('search').value = '';
     const run = () => views[name](decodeURIComponent(arg)).catch((error) => failed(error, run));
     run();
@@ -1062,7 +1176,7 @@
     storage.set(
       QUEUE_KEY,
       JSON.stringify({
-        server: session.server,
+        server: serverKey(),
         userId: session.userId,
         queue,
         unshuffled,
@@ -1385,6 +1499,7 @@
     showTrack(track);
     // The preloaded player learnt its length while it was not the one shown.
     showDuration();
+    if (location.hash.startsWith('#/lyrics')) route();
     send('media-changed', { media: describe(track) });
     markPlaying();
   };
@@ -1474,6 +1589,7 @@
     const position = $('position');
     if (!position.matches(':active')) position.value = Math.floor(audio.currentTime);
     $('elapsed').textContent = formatTime(audio.currentTime);
+    showLyricLine();
     preloadNext();
     if (!audio.paused && Date.now() - lastProgress >= PROGRESS_EVERY_MS) {
       lastProgress = Date.now();
@@ -1494,6 +1610,9 @@
   $('repeat').addEventListener('click', cycleRepeat);
   $('queue-button').addEventListener('click', () => {
     location.hash = location.hash.startsWith('#/queue') ? '#/albums' : '#/queue';
+  });
+  $('lyrics-button').addEventListener('click', () => {
+    location.hash = location.hash.startsWith('#/lyrics') ? '#/albums' : '#/lyrics';
   });
   $('position').addEventListener('change', (event) => seekTo(Number(event.target.value)));
 
@@ -1590,7 +1709,7 @@
     } catch {
       saved = null;
     }
-    if (!saved || saved.server !== session.server || saved.userId !== session.userId) return;
+    if (!saved || saved.server !== serverKey() || saved.userId !== session.userId) return;
     if (!Array.isArray(saved.queue) || !saved.queue[saved.current]) return;
     queue = saved.queue;
     unshuffled = Array.isArray(saved.unshuffled) ? saved.unshuffled : null;
@@ -1617,11 +1736,53 @@
     ($('signin-server').value ? $('signin-user') : $('signin-server')).focus();
   };
 
+  /** The server's addresses in the order they are tried. */
+  const addressesOf = (s) => [...new Set([...(s.addresses ?? []), s.server].filter(Boolean))];
+
+  /** The id of the server that answers at `address`, or null. */
+  const serverIdAt = async (address) => {
+    try {
+      const reply = await fetch(`${address}/System/Info/Public`, {
+        signal: AbortSignal.timeout?.(ADDRESS_TIMEOUT_MS),
+      });
+      return reply.ok ? ((await reply.json())?.Id ?? null) : null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Choose the address to use. Every address is asked at once, so one that
+   * cannot be reached (the home address away from home) costs at most one
+   * timeout; the first in the user's order whose server answers as this
+   * server wins. A server id not known yet is learnt from the signed-in
+   * address and saved. With no answer, the signed-in address stays, and the
+   * library says the server cannot be reached.
+   */
+  const connect = async () => {
+    const addresses = addressesOf(session);
+    const answers = addresses.map(serverIdAt);
+    for (const [index, answer] of answers.entries()) {
+      const id = await answer;
+      const ours = session.serverId ? id === session.serverId : !!id && addresses[index] === session.server;
+      if (!ours) continue;
+      base = addresses[index];
+      if (!session.serverId) {
+        session.serverId = id;
+        send('jellyfin-session', session);
+      }
+      return;
+    }
+    base = session.server;
+  };
+
   const showLibrary = async () => {
     $('loading').hidden = true;
     $('signin').hidden = true;
     $('app').hidden = false;
     $('user').textContent = session.userName;
+    base = session.server;
+    await connect();
     // The downloads first: a restored queue plays from them when it can.
     await loadDownloads().catch((error) => console.warn('[jellyfin] cannot read the downloads', error?.message));
     // Known by now: a database that failed to open has been set to null.
@@ -1650,14 +1811,17 @@
       });
       if (reply.status === 401) throw new Error('the user name or password is wrong');
       if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
-      const result = await reply.json();
+      const signedIn = await reply.json();
       $('signin-password').value = '';
-      // The app saves it and answers with `start` (src/jellyfin.rs).
+      // The app saves it and answers with `start` (src/jellyfin.rs). The
+      // app keeps the addresses entered before for the same server.
       send('jellyfin-signed-in', {
         server,
-        userId: result.User.Id,
-        userName: result.User.Name,
-        accessToken: result.AccessToken,
+        serverId: info.Id,
+        addresses: [],
+        userId: signedIn.User.Id,
+        userName: signedIn.User.Name,
+        accessToken: signedIn.AccessToken,
         deviceId,
       });
     } catch (error) {
@@ -1676,6 +1840,98 @@
     send('media-changed', { media: null });
     send('jellyfin-sign-out');
   });
+
+  // ---------------------------------------------------------------------------
+  // Settings (the user name in the header): the server's addresses and the
+  // quality. The addresses are saved by the app; the quality on this page.
+  // ---------------------------------------------------------------------------
+  /** Read the addresses typed one per line: cleaned up, without repeats. */
+  const parseAddresses = (text) => {
+    const addresses = [...new Set(text.split('\n').map((line) => line.trim()).filter(Boolean).map(normaliseServer))];
+    if (!addresses.length) throw new Error('Enter at least one address.');
+    if (addresses.length > MAX_ADDRESSES) throw new Error(`Enter at most ${MAX_ADDRESSES} addresses.`);
+    for (const address of addresses) {
+      let url = null;
+      try {
+        url = new URL(address);
+      } catch {
+        url = null;
+      }
+      if (!url?.hostname) throw new Error(`"${address}" is not an address like http://192.168.1.20:8096.`);
+    }
+    return addresses;
+  };
+
+  /** A <select> of `options` ([value, label] pairs) showing `value`. */
+  const select = (label, options, value) =>
+    el(
+      'select',
+      { attrs: { 'aria-label': label } },
+      options.map(([optionValue, text]) => {
+        const option = el('option', { text, attrs: { value: String(optionValue) } });
+        option.selected = optionValue === value;
+        return option;
+      }),
+    );
+
+  const openSettings = () => {
+    const bitrateOptions = BITRATES.map((kbps) => [kbps, kbps ? `${kbps} kbit/s` : 'Original']);
+    const addresses = el('textarea', {
+      attrs: { rows: '4', spellcheck: 'false', 'aria-label': 'Server addresses' },
+    });
+    addresses.value = addressesOf(session).join('\n');
+    const stream = select('Streaming quality', bitrateOptions, quality.stream);
+    const downloadQuality = select('Download quality', bitrateOptions, quality.download);
+    const format = select('Convert to', Object.entries(FORMATS).map(([key, f]) => [key, f.label]), quality.format);
+    const error = el('p', { cls: 'error', attrs: { role: 'alert' } });
+    error.hidden = true;
+    const save = attempt(async (event) => {
+      event.preventDefault();
+      let list = null;
+      try {
+        list = parseAddresses(addresses.value);
+      } catch (problem) {
+        error.textContent = problem.message;
+        error.hidden = false;
+        return;
+      }
+      Object.assign(quality, { stream: Number(stream.value), download: Number(downloadQuality.value), format: format.value });
+      storage.set(QUALITY_KEY, JSON.stringify(quality));
+      closeDialog();
+      if (list.join('\n') !== addressesOf(session).join('\n')) {
+        session.addresses = list;
+        send('jellyfin-session', session);
+        await connect();
+        route();
+      }
+      notice('Settings saved');
+    });
+    dialog.replaceChildren(
+      el('form', { cls: 'card settings', attrs: { role: 'dialog', 'aria-label': 'Settings' }, on: { submit: save } }, [
+        el('h1', { text: 'Settings' }),
+        el('label', {}, [
+          'Server addresses, one per line, in the order to try them',
+          addresses,
+          el('span', { cls: 'dim', text: `For example the home network address, then a Tailscale address. In use: ${base}` }),
+        ]),
+        el('label', {}, ['Streaming quality', stream]),
+        el('label', {}, ['Download quality', downloadQuality]),
+        el('label', {}, [
+          'Convert to',
+          format,
+          el('span', { cls: 'dim', text: 'Songs above the chosen quality, or in a format the player cannot play, are converted.' }),
+        ]),
+        error,
+        el('div', { cls: 'actions' }, [
+          el('button', { cls: 'pill', text: 'Save', attrs: { type: 'submit' } }),
+          el('button', { cls: 'link', text: 'Cancel', attrs: { type: 'button' }, on: { click: closeDialog } }),
+        ]),
+      ]),
+    );
+    dialog.hidden = false;
+    addresses.focus();
+  };
+  $('user').addEventListener('click', openSettings);
 
   window.__jellyfin = {
     /** Called by the app with the saved sign-in (src/jellyfin.rs, `start_script`). */
