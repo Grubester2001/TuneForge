@@ -2296,13 +2296,19 @@ impl App {
             jellyfin::PageMessage::SignedIn(session) => {
                 // Logged without the server or user: the log is for problems.
                 eprintln!("[jellyfin] signed in");
-                self.cfg.jellyfin = session;
+                self.cfg.jellyfin.sign_in(session);
                 self.saver.request_save();
             }
             jellyfin::PageMessage::SignOut => {
                 eprintln!("[jellyfin] signed out");
                 self.cfg.jellyfin.sign_out();
                 self.saver.request_save();
+            }
+            // The page already uses it; it only needs saving.
+            jellyfin::PageMessage::Session(session) => {
+                self.cfg.jellyfin = session;
+                self.saver.request_save();
+                return;
             }
         }
         self.start_jellyfin_page();

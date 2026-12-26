@@ -24,6 +24,7 @@
   <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-4v6.2a3 3 0 1 0 2 2.8V12h3v-2z"/></symbol>
   <symbol id="i-mix" viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3z"/></symbol>
   <symbol id="i-downloaded" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m-1 5h2v5.2l2.3-2.3 1.4 1.4L12 16l-4.7-4.7 1.4-1.4 2.3 2.3z"/></symbol>
+  <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M4 4h16v12H5.2L4 17.2zm-2 0v18l4-4h14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2m4 4h12v2H6zm0 3h8v2H6z"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></symbol>
 </svg>
 
@@ -62,7 +63,7 @@
     </nav>
     <input id="search" type="search" placeholder="Search" aria-label="Search the library"
       spellcheck="false">
-    <span id="user" class="dim"></span>
+    <button id="user" type="button" class="link dim" title="Settings"></button>
     <button id="signout" type="button" class="link">Sign out</button>
   </header>
   <main id="content" tabindex="-1"></main>
@@ -96,6 +97,8 @@
       </div>
     </div>
     <div id="volume-box">
+      <button id="lyrics-button" type="button" title="Lyrics" aria-label="Lyrics">
+        <svg><use href="#i-lyrics"/></svg></button>
       <button id="queue-button" type="button" title="Queue" aria-label="Queue">
         <svg><use href="#i-queue"/></svg></button>
       <button id="mute" type="button" title="Mute" aria-label="Mute">

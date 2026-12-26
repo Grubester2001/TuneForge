@@ -9,6 +9,8 @@ const PAGE = 'http://tuneforge.localhost/jellyfin/';
 const SERVER = 'http://music.local:8096';
 const SESSION = {
   server: SERVER,
+  serverId: 'server-1',
+  addresses: [],
   userId: 'u1',
   userName: 'me',
   accessToken: 'tok',
@@ -77,6 +79,8 @@ const fakeServer = (routes = {}) => {
     '/MusicGenres': { Items: [GENRE], TotalRecordCount: 1 },
     '/Items/t1/InstantMix': { Items: MIX, TotalRecordCount: MIX.length },
     '/UserFavoriteItems/t1': (url, options) => ({ IsFavorite: options.method === 'POST' }),
+    '/Audio/t1/Lyrics': { Lyrics: [{ Text: 'First line', Start: 0 }, { Text: 'Second line', Start: 50_000_000 }, { Text: 'Third line', Start: 100_000_000 }] },
+    '/Audio/t3/Lyrics': { Lyrics: [{ Text: 'Words without times' }, { Text: 'More words' }] },
     '/Sessions/Playing': 204,
     '/Sessions/Playing/Progress': 204,
     '/Sessions/Playing/Stopped': 204,
@@ -186,7 +190,7 @@ test('signing in sends the password only to the server, and the token to the app
   const signedIn = messages.find((m) => m.type === 'jellyfin-signed-in');
   assert.deepEqual(
     { ...signedIn, deviceId: undefined },
-    { type: 'jellyfin-signed-in', server: SERVER, userId: 'u1', userName: 'me', accessToken: 'tok', deviceId: undefined },
+    { type: 'jellyfin-signed-in', server: SERVER, serverId: 'server-1', addresses: [], userId: 'u1', userName: 'me', accessToken: 'tok', deviceId: undefined },
   );
   assert.ok(signedIn.deviceId);
   assert.ok(!JSON.stringify(messages).includes('secret'), 'the password never goes to the app');
@@ -751,4 +755,174 @@ test('gapless: a queue change drops the preloaded song for the new next one', as
   assert.equal(doc.getElementById('audio-next').getAttribute('src'), null, 'repeat one drops it');
   playedTo(win, doc, 100, 82);
   assert.equal(doc.getElementById('audio-next').getAttribute('src'), null, 'repeating one song needs nothing loaded');
+});
+
+// --- Stage 4: the server's addresses, quality settings and lyrics. ---
+
+/**
+ * A fake network of several addresses: `servers` maps an origin to the
+ * server id it answers with (or null: it cannot be reached). Every address
+ * of the right server answers the library like the default fake server.
+ */
+const network = (servers) => {
+  const library = fakeServer();
+  const requests = [];
+  const fetch = async (address, options = {}) => {
+    const url = new URL(address);
+    requests.push({ url, method: options.method || 'GET' });
+    const id = servers[url.origin];
+    if (!id) throw new TypeError('Failed to fetch');
+    if (url.pathname === '/System/Info/Public') return { ok: true, status: 200, json: async () => ({ Id: id }) };
+    return library.fetch(address, options);
+  };
+  return { fetch, requests };
+};
+
+const HOME = 'http://192.168.1.20:8096';
+const AWAY = 'http://100.64.0.7:8096';
+const OTHER = 'http://10.0.0.9:8096';
+
+test('the first address that answers as this server is used; another server never gets the token', async () => {
+  // Arrange: away from home, a different Jellyfin sits at a listed address.
+  const net = network({ [HOME]: null, [OTHER]: 'someone-else', [AWAY]: 'server-1' });
+  const { win, doc } = openPage(net);
+
+  // Act
+  start(win, { ...SESSION, server: HOME, addresses: [HOME, OTHER, AWAY] });
+  await settle();
+
+  // Assert
+  const library = net.requests.filter((r) => r.url.pathname === '/Items');
+  assert.ok(library.length && library.every((r) => r.url.origin === AWAY));
+  assert.ok(!net.requests.some((r) => r.url.origin === OTHER && r.url.pathname !== '/System/Info/Public'));
+  assert.equal(doc.querySelector('#content .tile img').src.startsWith(AWAY), true, 'covers too');
+});
+
+test('at home, the home address is used', async () => {
+  const net = network({ [HOME]: 'server-1', [AWAY]: 'server-1' });
+  const { win } = openPage(net);
+  start(win, { ...SESSION, server: HOME, addresses: [HOME, AWAY] });
+  await settle();
+  assert.ok(net.requests.filter((r) => r.url.pathname === '/Items').every((r) => r.url.origin === HOME));
+});
+
+test('a server id not known yet is learnt from the signed-in address and saved', async () => {
+  const { win, messages } = openPage();
+  start(win, { ...SESSION, serverId: '' });
+  await settle();
+  const saved = messages.find((m) => m.type === 'jellyfin-session');
+  assert.equal(saved.serverId, 'server-1');
+  assert.equal(saved.accessToken, 'tok');
+});
+
+test('settings: the addresses are checked, saved by the app and used at once', async () => {
+  // Arrange
+  const net = network({ [SERVER]: 'server-1', [AWAY]: 'server-1' });
+  const { win, doc, messages } = openPage(net);
+  start(win);
+  await settle();
+  doc.getElementById('user').click();
+  const form = doc.querySelector('#dialog form');
+  const textarea = form.querySelector('textarea');
+  assert.equal(textarea.value, SERVER);
+
+  // Act: a bad address first, then a good list.
+  textarea.value = 'my server';
+  form.dispatchEvent(new win.Event('submit', { cancelable: true }));
+  await settle();
+  const error = form.querySelector('.error').textContent;
+  textarea.value = `100.64.0.7:8096/\n${SERVER}\n${SERVER}`;
+  form.dispatchEvent(new win.Event('submit', { cancelable: true }));
+  await settle();
+
+  // Assert
+  assert.match(error, /is not an address like/);
+  const saved = messages.findLast((m) => m.type === 'jellyfin-session');
+  assert.deepEqual(saved.addresses, [AWAY, SERVER], 'cleaned up, in order, without repeats');
+  assert.equal(doc.getElementById('dialog').hidden, true);
+  assert.equal(net.requests.findLast((r) => r.url.pathname === '/Items').url.origin, AWAY, 'reconnected');
+});
+
+test('settings: the quality chooses when songs are converted, and to what', async () => {
+  // Arrange
+  const { win, doc } = openPage(fakeServer(), `${PAGE}#/album/al1`);
+  start(win);
+  await settle();
+  doc.querySelectorAll('#content .row')[0].click();
+  const original = new URL(doc.getElementById('audio').src).searchParams;
+
+  // Act
+  doc.getElementById('user').click();
+  const [stream, , format] = doc.querySelectorAll('#dialog select');
+  stream.value = '128';
+  format.value = 'opus';
+  doc.querySelector('#dialog form').dispatchEvent(new win.Event('submit', { cancelable: true }));
+  await settle();
+  win.__stationBridge.run('next');
+  const converted = new URL(doc.getElementById('audio').src).searchParams;
+
+  // Assert
+  assert.equal(original.get('MaxStreamingBitrate'), '999999999', 'the original file by default');
+  assert.equal(original.get('TranscodingContainer'), 'mp3');
+  assert.equal(converted.get('MaxStreamingBitrate'), '128000');
+  assert.deepEqual([converted.get('TranscodingContainer'), converted.get('AudioCodec')], ['ogg', 'opus']);
+  assert.deepEqual(JSON.parse(win.localStorage.getItem('tuneforge-jellyfin-quality')), { stream: 128, download: 0, format: 'opus' });
+});
+
+test('synced lyrics follow the song, and a click plays from a line', async () => {
+  // Arrange
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/lyrics');
+  const lines = () => [...doc.querySelectorAll('.lyrics .line')];
+  assert.deepEqual(lines().map((l) => l.textContent), ['First line', 'Second line', 'Third line']);
+  assert.ok(doc.getElementById('lyrics-button').classList.contains('on'));
+
+  // Act
+  const audio = doc.getElementById('audio');
+  audio.currentTime = 6;
+  audio.dispatchEvent(new win.Event('timeupdate'));
+  const current = lines().findIndex((l) => l.classList.contains('current'));
+  lines()[2].click();
+
+  // Assert
+  assert.equal(current, 1);
+  assert.equal(audio.currentTime, 10);
+});
+
+test('plain lyrics, no lyrics, and the lyrics change with the song', async () => {
+  const { win, doc, server } = await playAlbum();
+  await goTo(win, '#/lyrics');
+  win.__stationBridge.run('next');
+  await settle();
+  assert.match(doc.querySelector('#content .message').textContent, /no lyrics/);
+  win.__stationBridge.run('next');
+  await settle();
+  const plain = doc.querySelector('.lyrics');
+  assert.ok(plain && !plain.classList.contains('synced'));
+  assert.deepEqual([...plain.querySelectorAll('p')].map((p) => p.textContent), ['Words without times', 'More words']);
+  assert.ok(server.requests.some((r) => r.url.pathname === '/Audio/t2/Lyrics'));
+});
+
+test('a song the server says has no lyrics is not asked for them', async () => {
+  const quiet = { ...track('q1', 'Quiet', 1), HasLyrics: false };
+  const server = fakeServer({ '/Items': { Items: [quiet], TotalRecordCount: 1 } });
+  const { win, doc } = openPage(server, `${PAGE}#/album/al1`);
+  start(win);
+  await settle();
+  doc.querySelectorAll('#content .row')[0].click();
+  await goTo(win, '#/lyrics');
+  assert.ok(!server.requests.some((r) => r.url.pathname.endsWith('/Lyrics')));
+  assert.match(doc.querySelector('#content .message').textContent, /no lyrics/);
+});
+
+test('lyrics are kept with a download and shown offline', async () => {
+  const first = await downloadAlbum();
+  const offline = { fetch: async () => { throw new TypeError('Failed to fetch'); }, requests: [] };
+  const { win, doc } = openPage(offline, `${PAGE}#/downloads`, {}, first.idb);
+  start(win);
+  await settleLong();
+  doc.querySelectorAll('#content .row')[0].click();
+  await settleLong();
+  await goTo(win, '#/lyrics');
+  assert.deepEqual([...doc.querySelectorAll('.lyrics .line')].map((l) => l.textContent), ['First line', 'Second line', 'Third line']);
 });

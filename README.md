@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 324 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 325 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 147 tests for the injected scripts (src/*.js)
+npm test             # 156 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -475,6 +475,22 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   turning it off puts them back in order. Space plays and pauses.
 * **Gapless playback**: the next song is loaded in a second player during the
   last 30 seconds of the current one, and starts the moment it ends.
+* **Lyrics** (the speech-bubble button in the player bar), from the server's
+  lyrics (an `.lrc` file next to the song, or a lyrics plugin). Synced lyrics
+  light up line by line as the song plays; click a line to play from there.
+  Lyrics are kept with downloads, so they show offline too.
+* **Settings** (click your user name):
+  * **Server addresses**, one per line, in the order to try them: for example
+    `http://192.168.1.20:8096` at home, then `http://100.64.0.7:8096` for
+    Tailscale. Each start asks every address at once (`/System/Info/Public`,
+    up to 3 seconds) and uses the first in your order that answers as *your*
+    server: an address where another Jellyfin answers is never sent the token.
+    They are kept in config.json (`jellyfin.addresses`) and stay through
+    signing out and in again.
+  * **Streaming quality** and **Download quality**: *Original* (the default:
+    songs play as they are when the web view can play their format) or 320,
+    256, 192, 128 or 96 kbit/s (songs above it are converted), and **Convert
+    to** MP3, AAC or Opus. These are kept on this computer.
 
 Songs play as they are when the web view can play their format (MP3, AAC,
 FLAC, Opus, Vorbis, WAV) and are converted to MP3 by the server otherwise. The

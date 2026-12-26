@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Jellyfin lyrics, server addresses and quality**: a lyrics view (synced lyrics light up as the
+  song plays, and a click plays from a line; kept with downloads). *Settings* (the user name)
+  takes several addresses for the server, tried in order at each start, so the same sign-in
+  works at home and over Tailscale; only an address that answers as the signed-in server is
+  used. It also sets the streaming and download quality (original, or 320 to 96 kbit/s) and the
+  format songs are converted to (MP3, AAC or Opus).
 - **Jellyfin downloads and gapless playback**: *Download* in the menu of a song, album,
   playlist or artist keeps the songs and their covers in the page's storage, to play without the
   server. A *Downloads* page lists them with their size, *Play*, *Shuffle* and *Remove all*, and

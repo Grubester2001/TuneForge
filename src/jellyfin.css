@@ -61,7 +61,7 @@ button.round:hover { background: var(--fg); opacity: 0.9; }
 .card h1 { margin: 0; font-size: 22px; }
 .card p { margin: 0; }
 .card label { display: grid; gap: 6px; }
-.card input {
+.card input, .card textarea, .card select {
   padding: 9px 10px;
   border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent);
@@ -178,7 +178,7 @@ footer {
 #volume-box { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
 #volume { width: 110px; }
 input[type="range"] { accent-color: var(--accent); }
-#transport .buttons button.on, #queue-button.on { color: var(--accent); }
+#transport .buttons button.on, #queue-button.on, #lyrics-button.on { color: var(--accent); }
 #player button:hover, #player button:focus-visible {
   background: color-mix(in srgb, var(--fg) 12%, transparent);
 }
@@ -228,3 +228,23 @@ input[type="range"] { accent-color: var(--accent); }
   color: var(--bg);
   font-weight: 600;
 }
+
+/* Settings. */
+.card.settings { width: min(460px, 92vw); }
+.card textarea { resize: vertical; font: inherit; }
+.card label .dim { font-size: 12px; }
+#user { color: var(--dim); }
+
+/* Lyrics: synced lines light up as they are sung, and play from a click. */
+.lyrics { display: grid; justify-items: start; gap: 4px; padding-bottom: 40vh; }
+.lyrics .line {
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 22px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--dim);
+}
+.lyrics:not(.synced) .line { color: var(--fg); }
+.lyrics .line.current { color: var(--fg); }

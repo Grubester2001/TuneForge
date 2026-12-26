@@ -40,12 +40,22 @@ pub const WINDOWS_HOST: &str = "tuneforge.localhost";
 
 /// The `jellyfin` section of config.json: the server and the signed-in user.
 ///
-/// The page sends it whole when it signs in ([`PageMessage::SignedIn`]).
+/// The page sends it whole when it signs in ([`PageMessage::SignedIn`]) and
+/// when its server addresses change ([`PageMessage::Session`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct JellyfinConfig {
-    /// The server's address, e.g. `http://192.168.1.20:8096`.
+    /// The server's address, e.g. `http://192.168.1.20:8096`: the one signed
+    /// in with.
     pub server: String,
+    /// The server's own id (`/System/Info/Public`). The page only uses one of
+    /// [`Self::addresses`] that answers with this id, so the token never goes
+    /// to another server.
+    pub server_id: String,
+    /// All of the server's addresses, in the order the page tries them (for
+    /// example the home network address, then a Tailscale address). Empty:
+    /// only [`Self::server`].
+    pub addresses: Vec<String>,
     /// The signed-in user's id on the server; empty when signed out.
     pub user_id: String,
     /// The user name, shown on the page and offered at the next sign-in.
@@ -63,8 +73,23 @@ impl JellyfinConfig {
         !self.access_token.is_empty() && !self.user_id.is_empty()
     }
 
-    /// Sign out: forget the user's id and token, but keep the server and
-    /// the user name to offer at the next sign-in.
+    /// Take a sign-in from the page. The page sends no addresses with it, so
+    /// signing in to the same server again keeps the ones entered before.
+    ///
+    /// # Arguments
+    ///
+    /// * `session` - The new sign-in ([`PageMessage::SignedIn`])
+    pub fn sign_in(&mut self, mut session: JellyfinConfig) {
+        if session.addresses.is_empty() && session.server_id == self.server_id {
+            // `mem::take` moves the list out and leaves an empty one behind,
+            // so nothing is copied.
+            session.addresses = std::mem::take(&mut self.addresses);
+        }
+        *self = session;
+    }
+
+    /// Sign out: forget the user's id and token, but keep the server, its
+    /// addresses and the user name for the next sign-in.
     pub fn sign_out(&mut self) {
         self.user_id.clear();
         self.access_token.clear();
@@ -85,6 +110,10 @@ pub enum PageMessage {
     /// The user signed out on the page (the page has told the server).
     #[serde(rename = "jellyfin-sign-out")]
     SignOut,
+    /// The page changed the signed-in session (the server's addresses, or
+    /// the server's id it learnt): save it, without signing in anew.
+    #[serde(rename = "jellyfin-session")]
+    Session(JellyfinConfig),
 }
 
 impl PageMessage {
@@ -206,6 +235,11 @@ mod tests {
     fn signed_in() -> JellyfinConfig {
         JellyfinConfig {
             server: "http://192.168.1.20:8096".into(),
+            server_id: "server-1".into(),
+            addresses: vec![
+                "http://192.168.1.20:8096".into(),
+                "http://100.64.0.7:8096".into(),
+            ],
             user_id: "user-1".into(),
             user_name: "me".into(),
             access_token: "token-1".into(),
@@ -230,6 +264,13 @@ mod tests {
             PageMessage::parse(r#"{"type":"jellyfin-sign-out"}"#).ok(),
             Some(PageMessage::SignOut)
         );
+        let raw = r#"{"type":"jellyfin-session","server":"http://s","serverId":"id-1",
+            "addresses":["http://s","http://t"],"userId":"u","accessToken":"t"}"#;
+        let Ok(PageMessage::Session(cfg)) = PageMessage::parse(raw) else {
+            panic!("a session change");
+        };
+        assert_eq!(cfg.server_id, "id-1");
+        assert_eq!(cfg.addresses, ["http://s", "http://t"]);
         assert!(PageMessage::parse(r#"{"type":"play-state","paused":true}"#).is_err());
     }
 
@@ -246,6 +287,10 @@ mod tests {
         // Assert
         assert!(script.starts_with(&format!("if (location.href.startsWith(\"{PAGE_URL}\"))")));
         assert!(script.contains(r#""accessToken":"token-1""#));
+        assert!(script.contains(r#""serverId":"server-1""#));
+        assert!(
+            script.contains(r#""addresses":["http://192.168.1.20:8096","http://100.64.0.7:8096"]"#)
+        );
         assert!(script.contains("--bg:"));
         assert!(signed_out.contains(r#""session":null"#));
         assert!(!signed_out.contains("token-1"));
@@ -277,10 +322,44 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_keeps_the_server_and_name() {
+    fn signing_in_again_to_the_same_server_keeps_its_addresses() {
+        // Arrange
+        let mut cfg = signed_in();
+        cfg.sign_out();
+        let again = JellyfinConfig {
+            addresses: Vec::new(),
+            access_token: "token-2".into(),
+            ..signed_in()
+        };
+        let elsewhere = JellyfinConfig {
+            server_id: "server-2".into(),
+            addresses: Vec::new(),
+            ..signed_in()
+        };
+
+        // Act
+        cfg.sign_in(again);
+        let after_again = (cfg.addresses.len(), cfg.access_token.clone());
+        cfg.sign_in(elsewhere);
+
+        // Assert
+        assert_eq!(
+            after_again,
+            (2, "token-2".to_owned()),
+            "the new token, the old addresses"
+        );
+        assert!(
+            cfg.addresses.is_empty(),
+            "another server's addresses are not kept"
+        );
+    }
+
+    #[test]
+    fn signing_out_keeps_the_server_its_addresses_and_name() {
         let mut cfg = signed_in();
         cfg.sign_out();
         assert!(!cfg.is_signed_in());
+        assert_eq!(cfg.addresses.len(), 2);
         assert_eq!(
             (cfg.server.as_str(), cfg.user_name.as_str()),
             ("http://192.168.1.20:8096", "me")
