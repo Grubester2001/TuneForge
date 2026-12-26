@@ -13,6 +13,7 @@ use tuneforge::config::{
     PlaybackSpeedConfig, PreciseVolumeConfig, SkipSilencesConfig, SponsorBlockConfig,
     SyncedLyricsConfig, VideoToggleConfig, VisualizerConfig,
 };
+use tuneforge::jellyfin;
 use tuneforge::mini_player::{self, MiniCommand};
 use tuneforge::tabs::{self, StationRoute, Tab};
 use wry::{NewWindowResponse, WebContext, WebView, WebViewBuilder};
@@ -290,9 +291,25 @@ fn build(
     }
 }
 
+/// The answer to a request for one of the Jellyfin player's files: the file,
+/// or 404 Not Found.
+fn jellyfin_file(path: &str) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let builder = wry::http::Response::builder();
+    let response = match jellyfin::serve(path) {
+        Some(file) => builder
+            .header(wry::http::header::CONTENT_TYPE, file.content_type)
+            .body(file.body),
+        None => builder
+            .status(wry::http::StatusCode::NOT_FOUND)
+            .body(std::borrow::Cow::Borrowed(&b"Not found"[..])),
+    };
+    // Only a header that is not valid HTTP fails, and these are constants.
+    response.unwrap_or_default()
+}
+
 /// Create the web view of the station tabs (Pandora, iHeartRadio, Seeburg
-/// 1000, Amazon Music, Spotify; see `tuneforge::tabs`), showing `url`, in the
-/// same browser profile as YouTube Music.
+/// 1000, Amazon Music, Spotify and the Jellyfin player; see `tuneforge::tabs`),
+/// showing `url`, in the same browser profile as YouTube Music.
 ///
 /// Every station's page script is registered: each returns early on the
 /// other sites, so switching station is only a navigation. Only pages of
@@ -329,10 +346,20 @@ pub fn create_stations(
         .with_devtools(cfg!(debug_assertions))
         // Ctrl+scroll and Ctrl+= / Ctrl+- / Ctrl+0, as on YouTube Music.
         .with_hotkeys_zoom(true)
+        // The Jellyfin player's own files (`tuneforge::jellyfin`).
+        .with_custom_protocol(jellyfin::SCHEME.into(), |_id, request| {
+            jellyfin_file(request.uri().path())
+        })
         .with_ipc_handler(move |req| {
-            if req.uri().host().and_then(Tab::station_for_host).is_some() {
-                let _ = ipc_proxy.send_event(UserEvent::StationBridge(req.into_body()));
-            }
+            // The Jellyfin page first: on Windows its host is also a station's.
+            let event = if jellyfin::is_page(&req.uri().to_string()) {
+                UserEvent::JellyfinPage(req.into_body())
+            } else if req.uri().host().and_then(Tab::station_for_host).is_some() {
+                UserEvent::StationBridge(req.into_body())
+            } else {
+                return;
+            };
+            let _ = ipc_proxy.send_event(event);
         })
         // Top-level page loads; `false` cancels one.
         .with_navigation_handler(|url| match tabs::station_route(&url) {

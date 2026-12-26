@@ -464,6 +464,7 @@ mod tests {
                 "YouTube Music",
                 "iHeartRadio",
                 "Amazon Music",
+                "Jellyfin",
                 OPTIONS_LABEL
             ]
         );

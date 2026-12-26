@@ -50,6 +50,7 @@
 //! | (new) settings window                           | [`settings_window`]             |
 //! | `options.themes` (custom CSS)                   | [`themes`]                      |
 //! | (new) station and music service tabs            | [`tabs`] + `stations.js`        |
+//! | (new) Jellyfin music player (after Finamp)      | [`jellyfin`] + `jellyfin.js`    |
 //! | (new) secrets in the OS credential store        | [`vault`]                       |
 //!
 //! ## Crate layout
@@ -70,6 +71,7 @@ pub mod download_queue;
 pub mod downloader;
 pub mod http;
 pub mod instance;
+pub mod jellyfin;
 pub mod logfile;
 pub mod lyrics;
 pub mod media_keys;

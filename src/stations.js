@@ -168,6 +168,7 @@
     previous: () => (SITE.session ? runSession('previoustrack') : click(SITE.previous)),
     // Radio and these players' tracks are not seekable from outside.
     seekBy: () => {},
+    seekTo: () => {},
     setVolume: (volume) => {
       const el = media();
       if (!el) return;

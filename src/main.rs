@@ -42,6 +42,7 @@ use tuneforge::discord::Presence;
 use tuneforge::download_queue::{self, Added, DownloadQueue, Request, Target};
 use tuneforge::downloader::{self, Canceller, DownloadError, Quality};
 use tuneforge::http::HttpFetch;
+use tuneforge::jellyfin;
 use tuneforge::lyrics::{self, HttpLrcLib, LyricsError};
 use tuneforge::media_keys::{self, GlobalKeys};
 use tuneforge::media_session::{self, MediaAction, MediaSession};
@@ -78,6 +79,9 @@ pub enum UserEvent {
     StationBridge(String),
     /// Load this page in the stations view (a station's pop-up window).
     StationLoadUrl(String),
+    /// A message from the Jellyfin player page (`tuneforge::jellyfin`):
+    /// about the sign-in, or what plays, as from a station.
+    JellyfinPage(String),
     /// Tray icon clicked.
     TrayIcon(TrayIconEvent),
     /// Tray menu item chosen.
@@ -925,6 +929,11 @@ impl App {
             UserEvent::Player(cmd) => self.run_youtube_command(&cmd),
             UserEvent::Bridge(raw) => self.on_bridge(&raw),
             UserEvent::StationBridge(raw) => self.on_station_message(&raw),
+            UserEvent::JellyfinPage(raw) => match jellyfin::PageMessage::parse(&raw) {
+                Ok(message) => self.on_jellyfin_message(message),
+                // What plays, in the station pages' messages.
+                Err(_) => self.on_station_message(&raw),
+            },
             UserEvent::StationLoadUrl(url) => {
                 if let Some(stations) = &self.stations
                     && let Err(e) = stations.webview.load_url(&url)
@@ -1523,6 +1532,7 @@ impl App {
                 {
                     eprintln!("[mini-player] cannot apply the theme: {e}");
                 }
+                self.start_jellyfin_page();
             }
             Effect::System => apply_system_settings(&self.cfg),
             Effect::WindowTitle => {
@@ -2247,8 +2257,11 @@ impl App {
                         media.channel,
                         media.title
                     );
-                    // Open this page again with the tab next time.
-                    if self.cfg.tabs.last_urls.get(&stations.tab) != Some(&media.url) {
+                    // Open this page again with the tab next time (the
+                    // Jellyfin player has none to give).
+                    if !media.url.is_empty()
+                        && self.cfg.tabs.last_urls.get(&stations.tab) != Some(&media.url)
+                    {
                         self.cfg.tabs.last_urls.insert(stations.tab, media.url);
                         self.saver.request_save();
                     }
@@ -2273,6 +2286,36 @@ impl App {
             self.update_presence(true);
             self.update_scrobbler(true);
             self.announce(true, cover_changed || took_controls);
+        }
+    }
+
+    /// A sign-in message from the Jellyfin player page.
+    fn on_jellyfin_message(&mut self, message: jellyfin::PageMessage) {
+        match message {
+            jellyfin::PageMessage::Hello => {}
+            jellyfin::PageMessage::SignedIn(session) => {
+                // Logged without the server or user: the log is for problems.
+                eprintln!("[jellyfin] signed in");
+                self.cfg.jellyfin = session;
+                self.saver.request_save();
+            }
+            jellyfin::PageMessage::SignOut => {
+                eprintln!("[jellyfin] signed out");
+                self.cfg.jellyfin.sign_out();
+                self.saver.request_save();
+            }
+        }
+        self.start_jellyfin_page();
+    }
+
+    /// Give the Jellyfin player page the saved sign-in and the colours.
+    fn start_jellyfin_page(&self) {
+        let Some(stations) = self.stations.as_ref().filter(|s| s.tab == Tab::Jellyfin) else {
+            return;
+        };
+        let script = jellyfin::start_script(&self.cfg.jellyfin, self.cfg.options.color_theme);
+        if let Err(e) = stations.webview.evaluate_script(&script) {
+            eprintln!("[jellyfin] cannot start the page: {e}");
         }
     }
 

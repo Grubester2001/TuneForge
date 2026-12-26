@@ -1244,7 +1244,7 @@ mod tests {
         // Assert
         let order = h.state().host.saved().tabs.ordered();
         assert_eq!(order[..2], [Tab::Pandora, Tab::YoutubeMusic]);
-        assert_eq!(order[4..], [Tab::Spotify, Tab::AmazonMusic]);
+        assert_eq!(order[5..], [Tab::Jellyfin, Tab::Spotify]);
         assert!(h.query_by_label("Restart TuneForge now").is_some());
     }
 

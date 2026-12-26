@@ -8,11 +8,11 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 316 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 324 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 119 tests for the injected scripts (src/*.js)
+npm test             # 130 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -220,6 +220,7 @@ site's own `#movie_player` object (`playVideo()`, `seekTo()`,
 | [src/player.rs](src/player.rs) | `song-controls.ts` | every command + its JS |
 | [src/song_info.rs](src/song_info.rs) | `song-info.ts` | parsing YouTube's player response, title clean-up |
 | [src/tabs.rs](src/tabs.rs) + [src/stations.js](src/stations.js) | (new) | the Pandora, iHeartRadio, Seeburg 1000, Amazon Music and Spotify tabs: their pages, messages and commands |
+| [src/jellyfin.rs](src/jellyfin.rs) + [src/jellyfin.js](src/jellyfin.js) | (new) | the Jellyfin player: its page, served by the app, and the sign-in |
 | [src/config.rs](src/config.rs) | `config/*` | settings, defaults, file location |
 | [src/window.rs](src/window.rs) | `createMainWindow()` | off-screen check, debounced size/position saving |
 | [src/tray.rs](src/tray.rs) | `tray.ts` | tray icon, menu (with the song and its cover), tooltip |
@@ -428,6 +429,41 @@ the tab instead.
 place; saved as `tabs.order`, a list of tab ids) and hides the sites you don't
 use (`tabs.hidden`); with every station hidden the menu bar holds only
 *Options*. Both need a restart.
+
+### Jellyfin player (`jellyfin`)
+
+The **Jellyfin** tab is a music player of TuneForge's own for your
+[Jellyfin](https://jellyfin.org) server, in the spirit of
+[Finamp](https://github.com/finamp-app/finamp) (no code is shared; Finamp is a
+Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
+[src/jellyfin.js](src/jellyfin.js)) is served by TuneForge itself
+([src/jellyfin.rs](src/jellyfin.rs)) and talks to the server's API directly:
+
+* **Sign in** with the server's address (`http://192.168.1.20:8096`; `http://`
+  is added when left out) and your Jellyfin user name and password. The
+  password goes only to the server; the access token is kept in the OS
+  credential store, and config.json's `jellyfin` section holds the server, the
+  user and a `vault:` reference. *Sign out* ends the session on the server too.
+* **Albums** and **Artists**, loaded page by page as you scroll, and **search**
+  (artists, albums and songs).
+* An **album** page (its songs, by disc) and an **artist** page (their albums),
+  each with *Play* and *Shuffle*. Clicking a song plays the list from it.
+* A **player bar**: cover, title, artist, previous / play-pause / next, a seek
+  bar and the volume (remembered). Space plays and pauses.
+
+Songs play as they are when the web view can play their format (MP3, AAC,
+FLAC, Opus, Vorbis, WAV) and are converted to MP3 by the server otherwise. The
+server is told what plays, so its play counts, *Continue listening* and
+dashboard work. To TuneForge the page is a station tab: the tray, the media
+keys, the OS media controls (including seeking), Discord and the scrobbler
+follow it, and starting it pauses YouTube Music.
+
+The page is at `http://tuneforge.localhost/jellyfin/` on Windows and
+`tuneforge://localhost/jellyfin/` on Linux. Only that page may change the
+sign-in, and the sign-in is only handed to it.
+
+Next: a queue view, playlists, favourites and instant mix; then albums kept
+for offline listening.
 
 ### Log files
 

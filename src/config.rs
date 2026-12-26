@@ -17,6 +17,7 @@
 //! `%APPDATA%\tuneforge\config.json` instead. Unknown keys are still
 //! preserved (see the `extra` fields) so hand-edited values survive a save.
 
+use crate::jellyfin::JellyfinConfig;
 use crate::tabs::TabsConfig;
 use crate::vault::Vault;
 use serde::de::DeserializeOwned;
@@ -81,6 +82,10 @@ pub struct Config {
     /// The window's tabs: the one open, each station's last page, hidden ones.
     pub tabs: TabsConfig,
 
+    /// The Jellyfin player's server and sign-in (its token is kept in the OS
+    /// credential store, see `crate::vault`).
+    pub jellyfin: JellyfinConfig,
+
     /// Per-plugin settings, keyed by plugin id (e.g. `"api-server"`).
     /// Kept as raw JSON because each plugin has its own schema; use
     /// [`Config::plugin`] to read one as a typed struct.
@@ -100,6 +105,7 @@ impl Default for Config {
             url: DEFAULT_URL.to_owned(),
             options: Options::default(),
             tabs: TabsConfig::default(),
+            jellyfin: JellyfinConfig::default(),
             plugins: Map::new(),
             extra: Map::new(),
         }

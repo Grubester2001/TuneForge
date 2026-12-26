@@ -19,7 +19,7 @@
 use crate::config::Config;
 use crate::player::PlayerCommand;
 use crate::song_info::SongInfo;
-use crate::themes::ColorTheme;
+use crate::themes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -166,46 +166,21 @@ pub fn update_script(song: Option<&SongInfo>) -> String {
     format!("window.__mini&&window.__mini.update({payload})")
 }
 
-/// The colours of the page for `theme`: background, raised surface, text,
-/// dimmed text.
-fn colors(theme: ColorTheme) -> [String; 4] {
-    // The dark schemes tint the backgrounds like the page CSS does
-    // (`ColorTheme::tint`); the browser mixes them.
-    let mix = |base: &str| match theme.tint() {
-        Some(([r, g, b], share)) => format!(
-            "color-mix(in srgb,{base} {}%,#{r:02x}{g:02x}{b:02x} {share}%)",
-            100 - share
-        ),
-        None => base.to_owned(),
-    };
-    if theme.is_dark() {
-        [mix("#030303"), mix("#212121"), "#fff".into(), "#aaa".into()]
-    } else {
-        [
-            "#fff".into(),
-            "#f2f2f2".into(),
-            "#030303".into(),
-            "#606060".into(),
-        ]
-    }
-}
-
 /// The mini player's page for the app's colour theme.
 ///
 /// # Arguments
 ///
 /// * `cfg` - The settings (for `options.colorTheme`)
 pub fn page(cfg: &Config) -> String {
-    let [background, surface, text, dim] = colors(cfg.options.color_theme);
-    let colors = format!("--bg:{background};--surface:{surface};--fg:{text};--dim:{dim};");
     include_str!("mini_player.html")
-        .replace("/*COLORS*/", &colors)
+        .replace("/*COLORS*/", &themes::page_colors(cfg.options.color_theme))
         .replace("/*SCRIPT*/", include_str!("mini_player.js"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::themes::ColorTheme;
 
     #[test]
     fn reads_the_original_keys_and_remembers_the_window() {

@@ -1,5 +1,6 @@
 //! Secrets out of config.json: the API server's signing key, the Last.fm
-//! session key and the ListenBrainz token live in the OS credential store
+//! session key, the ListenBrainz token and the Jellyfin access token live in
+//! the OS credential store
 //! (Windows Credential Manager, encrypted to the signed-in Windows user; the
 //! Secret Service on Linux, i.e. GNOME Keyring or KWallet; the macOS
 //! Keychain).
@@ -30,7 +31,7 @@ const REFERENCE_PREFIX: &str = "vault:";
 
 /// Each secret: its name in the credential store, and where it sits in
 /// config.json (a JSON pointer, like a path: `/plugins/<plugin>/<key>`).
-const SECRETS: [(&str, &str); 3] = [
+const SECRETS: [(&str, &str); 4] = [
     ("api-server-secret", "/plugins/api-server/secret"),
     (
         "lastfm-session-key",
@@ -40,6 +41,7 @@ const SECRETS: [(&str, &str); 3] = [
         "listenbrainz-token",
         "/plugins/scrobbler/scrobblers/listenbrainz/token",
     ),
+    ("jellyfin-token", "/jellyfin/accessToken"),
 ];
 
 /// Why the credential store could not be used.
