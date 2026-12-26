@@ -4,6 +4,9 @@
 
 ### Changed
 
+- The menu bar holds only the site tabs and **Options**: *Plugins*, *View*, *Navigation*,
+  *Download* and *About* are now submenus of Options, so the tabs are no longer crowded out.
+
 - When YouTube asks to confirm your age for a download (explicit or age-restricted songs), the
   notice now says what to do instead of showing yt-dlp's error: turn on *Settings > Downloads >
   Download with my YouTube Music sign-in*, or, with it on, sign in with an account verified as

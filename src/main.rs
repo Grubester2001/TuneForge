@@ -743,7 +743,7 @@ struct Stations {
     /// Whether `song` is a song with an artist (not the station's own
     /// name), so it may be scrobbled.
     is_track: bool,
-    /// Its zoom (1.0 = 100 %), for View > Zoom; not saved.
+    /// Its zoom (1.0 = 100 %), for Options > View > Zoom; not saved.
     zoom: f64,
 }
 
@@ -787,7 +787,7 @@ struct App {
     stations: Option<Stations>,
     /// The mini player, while it is open.
     mini: Option<MiniPlayer>,
-    /// *View > Mini player* was chosen: open or close it once the event loop
+    /// *Options > View > Mini player* was chosen: open or close it once the event loop
     /// can create windows (see [`App::on_event`]).
     mini_toggle_requested: bool,
     /// WebView2's profile; must outlive the web views (fields are dropped

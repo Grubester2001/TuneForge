@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 310 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 312 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -309,20 +309,24 @@ next save; without a credential store it stays in the file.
 
 ### Menu bar and themes
 
-The window has a menu bar like the original's ([src/menu.rs](src/menu.rs),
-rules in [src/settings.rs](src/settings.rs)):
+The menu bar ([src/menu.rs](src/menu.rs), rules in
+[src/settings.rs](src/settings.rs)) holds only the tabs, **YouTube Music,
+Pandora, iHeartRadio, Seeburg 1000** (see *Station tabs* below), and
+**Options**, which holds the original's other menus:
 
-* **YouTube Music, Pandora, iHeartRadio, Seeburg 1000:** the tabs (see *Station tabs* below).
+* *Settings...* (below).
 * **Plugins:** a switch per plugin, plus *Ad blocker: use filter lists*,
   *Equalizer: bass booster*, *Visualizer: waveform instead of bars*,
   *Notifications: also when playback resumes* and
   *Skip silences: only at the start of a song*.
-* **Options:** *Settings...* (below), auto-update, resume last song, **Visual tweaks > Theme**, always on
-  top, start at login, open `youtubemusic://` links, tray mode and play/pause on
+* **View:** reload, zoom, full screen, *Mini player*.
+* **Navigation:** back, forward, copy the current URL, restart, quit.
+* **Download**, with the downloader plugin on (see *Downloads* below).
+* Auto-update, resume last song, **Visual tweaks > Theme**, always on top,
+  start at login, open `youtubemusic://` links, tray mode and play/pause on
   click, and **Advanced options** (user agent, hardware acceleration, restart on
   config changes, edit config.json).
-* **View:** reload, zoom, full screen, *Mini player*. **Navigation:** back, forward, copy the
-  current URL, restart, quit. **About.**
+* **About**, with *Open log folder*.
 
 Most plugin and advanced changes need a restart: TuneForge asks *Restart now /
 Later*, or restarts by itself with *Restart on config changes*. Themes, always
@@ -401,7 +405,7 @@ length is unknown they count after 30 seconds. On Discord the button reads
 *Listen on Pandora* (or the station's name) instead of *Play on YouTube Music*.
 
 The API, `youtubemusic://` links, lyrics, SponsorBlock and downloads stay
-YouTube Music only, and the Download menu is greyed out while a station is
+YouTube Music only, and *Options > Download* is greyed out while a station is
 shown.
 
 Each station stays on its own sites: a link to anywhere else, or a pop-up
@@ -409,7 +413,7 @@ window, opens in the default browser, and a pop-up to a station page loads in
 the tab instead.
 
 *Settings > Tabs* (or the `tabs.hidden` list in config.json) hides a tab; with
-all three hidden the menu bar is as before. Hiding one needs a restart.
+all three hidden the menu bar holds only *Options*. Hiding one needs a restart.
 
 ### Log files
 
@@ -418,7 +422,7 @@ progress, errors, panics, ...) to a log instead: `tuneforge.log` in
 `%LOCALAPPDATA%\tuneforge\logs` (Linux: `~/.local/share/tuneforge/logs`), one line each
 with a UTC timestamp. The settings window writes `settings.log` there. A log
 that passes 2 MB is renamed `tuneforge.log.1` (replacing the older one) and a new
-one starts. *About > Open log folder* opens the folder. Debug builds
+one starts. *Options > About > Open log folder* opens the folder. Debug builds
 (`cargo run`) still write to the console.
 
 A panic (an internal error) ends a release build at once (`panic = "abort"` in
@@ -650,8 +654,8 @@ sent at once. Progress is sent at most every 15 s, as in the original.
 Shows a notification when a song starts: its title, the artist and album, and
 the cover. It works for the station tabs too, for songs with a named artist
 (not a station's own name). Off by default, as in the original. Turn it on in
-*Plugins > Notifications* (a restart follows);
-*Plugins > Notifications: also when playback resumes* also announces a paused
+*Options > Plugins > Notifications* (a restart follows);
+*Options > Plugins > Notifications: also when playback resumes* also announces a paused
 song that plays again (no restart needed).
 
 ```json
@@ -673,7 +677,7 @@ notification (`interactive` and the related keys) are not ported.
 
 ### Mini player (`plugins.picture-in-picture`)
 
-*View > Mini player* opens a small window with the cover, the title and
+*Options > View > Mini player* opens a small window with the cover, the title and
 artist, a progress bar, and previous / play-pause / next. It shows whichever
 tab played last (YouTube Music or a station; radio has no progress bar), and
 its buttons work like the media keys. A click on the cover brings TuneForge's
@@ -700,7 +704,7 @@ mini player can follow the station tabs too. The original's other keys
 
 Fades each song out over its last seconds and the next one in over its
 first, so songs run smoothly into each other. Turn it on in
-*Plugins > Crossfade (fade between songs)* (a restart follows); off by default.
+*Options > Plugins > Crossfade (fade between songs)* (a restart follows); off by default.
 
 ```json
 "crossfade": { "enabled": true, "fadeInDuration": 1500, "fadeOutDuration": 5000,
@@ -725,9 +729,9 @@ from the original's settings is kept but not used. See
 ### Skip silences (`plugins.skip-silences`)
 
 Jumps over silent parts of songs: a quiet lead-in, a gap before a hidden
-track, a long silent ending. Turn it on in *Plugins > Skip silences* (a restart
+track, a long silent ending. Turn it on in *Options > Plugins > Skip silences* (a restart
 follows); off by default.
-*Plugins > Skip silences: only at the start of a song* (`onlySkipBeginning`)
+*Options > Plugins > Skip silences: only at the start of a song* (`onlySkipBeginning`)
 skips only the silence before a song's first sound.
 
 TuneForge listens to the sound. After 0.2 s below about -60 dB, it moves the
@@ -739,7 +743,7 @@ paused, or while YouTube Music is muted or at volume 0. See
 ### Playback speed (`plugins.playback-speed`)
 
 Adds a speed button to the player bar, left of the volume, showing the speed
-(for example *1.25x*). Turn it on in *Plugins > Playback speed* (a restart
+(for example *1.25x*). Turn it on in *Options > Plugins > Playback speed* (a restart
 follows); off by default, as in the original.
 
 * **Click:** the next speed of 0.5x, 0.75x, 1x, 1.25x, 1.5x, 1.75x and 2x.
@@ -757,7 +761,7 @@ Adds *Previous*, *Play/Pause* and *Next* buttons to the window preview that
 shows when you point at TuneForge's taskbar button. The middle button shows
 what a click does (play while paused, pause while playing). Like the media
 keys, the buttons control whichever tab played last. Off by default, as in the
-original; turn it on in *Plugins > Taskbar media controls (Windows)*, which
+original; turn it on in *Options > Plugins > Taskbar media controls (Windows)*, which
 restarts TuneForge. Other systems have no such buttons, so there it does
 nothing.
 
@@ -824,8 +828,8 @@ filters, then to the speakers, and the visualizer reads a copy.
 
 ### Downloads (`plugins.downloader`)
 
-With *Downloader (yt-dlp)* switched on (Plugins menu or settings window, then a
-restart), a **Download** menu downloads the song that is playing:
+With *Downloader (yt-dlp)* switched on (*Options > Plugins* or the settings window, then a
+restart), *Options > Download* downloads the song that is playing:
 
 * **Best audio only**: the best audio stream, preferring Opus, YouTube's best
   audio codec (`-f ba/b -S acodec:opus`). It is saved as **`.opus`** (only the
@@ -880,7 +884,7 @@ in the tray tooltip.
 
 | Setting (`plugins.downloader.`) | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | show the Download menu |
+| `enabled` | `false` | show *Options > Download* |
 | `downloadFolder` | `""` | where files go; empty: your Downloads folder |
 | `ytDlpPath` | `""` | your own yt-dlp program; empty: TuneForge's own copy (above) |
 | `audioFormat` | `"opus"` | `"opus"` or `"mp3"`: the file type of *Best audio only* |

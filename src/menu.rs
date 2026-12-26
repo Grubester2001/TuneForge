@@ -1,10 +1,11 @@
 //! The window's menu bar (port of `src/menu.ts`).
 //!
-//! First the tabs (**YouTube Music**, **Pandora**, **iHeartRadio**,
-//! **Seeburg 1000**; see `tuneforge::tabs`), then the same top-level menus as
-//! the original: **Plugins** (a switch per plugin, plus the most-used
-//! sub-options), **Options**, **View**, **Navigation**, **Download** (greyed
-//! out on station tabs) and **About**. Clicks arrive as `UserEvent::Menu` (shared
+//! The bar holds only the tabs (**YouTube Music**, **Pandora**, **iHeartRadio**,
+//! **Seeburg 1000**; see `tuneforge::tabs`) and **Options**, so the sites are
+//! not crowded out. The original's other menus are submenus of Options:
+//! **Plugins** (a switch per plugin, plus the most-used sub-options), **View**,
+//! **Navigation**, **Download** (greyed out on station tabs) and **About**,
+//! next to Options' own items. Clicks arrive as `UserEvent::Menu` (shared
 //! with the tray menu) and are turned into [`MenuAction`]s here; what they
 //! change is decided by `tuneforge::settings`, and main.rs does the rest.
 //!
@@ -22,6 +23,9 @@ use tuneforge::downloader::Quality;
 use tuneforge::settings::{self, MenuAction, PLUGINS, TrayMode};
 use tuneforge::tabs::Tab;
 use tuneforge::themes::ColorTheme;
+
+/// The label of the bar's one menu, which holds all the others.
+const OPTIONS_LABEL: &str = "Options";
 
 /// The menu bar and which item means what.
 pub struct AppMenu {
@@ -141,25 +145,6 @@ impl AppMenu {
             "Advanced options",
             &[&user_agent, &no_gpu, &auto_restart, &sep4, &edit],
         );
-        let (sep5, sep_settings) = (separator(), separator());
-        let options = submenu(
-            "Options",
-            &[
-                &open_settings,
-                &sep_settings,
-                &auto_update,
-                &resume,
-                &visual,
-                &on_top,
-                &login,
-                &links,
-                &system_controls,
-                &tray,
-                &sep5,
-                &advanced,
-            ],
-        );
-
         // ---- View --------------------------------------------------------------
         let reload = b.item(MenuAction::Reload);
         let zoom_in = b.item(MenuAction::ZoomIn);
@@ -234,6 +219,31 @@ impl AppMenu {
                 )
             });
 
+        // ---- Options: its own items, with the other menus as submenus ----------
+        let (sep_settings, sep_menus, sep_advanced, sep_about) =
+            (separator(), separator(), separator(), separator());
+        let mut option_items: Vec<&dyn IsMenuItem> =
+            vec![&open_settings, &sep_settings, &plugins, &view, &navigation];
+        // `Option::iter` yields the Download menu once when it exists, nothing
+        // otherwise; `map` turns each `&Submenu` into a `&dyn IsMenuItem`.
+        option_items.extend(download.iter().map(|menu| menu as &dyn IsMenuItem));
+        option_items.extend([
+            &sep_menus as &dyn IsMenuItem,
+            &auto_update,
+            &resume,
+            &visual,
+            &on_top,
+            &login,
+            &links,
+            &system_controls,
+            &tray,
+            &sep_advanced,
+            &advanced,
+            &sep_about,
+            &about,
+        ]);
+        let options = submenu(OPTIONS_LABEL, &option_items);
+
         // ---- Tabs (first, as in StreamForge; none if every station is hidden) --
         let tabs: Vec<MenuItem> = if Tab::STATIONS.iter().any(|t| cfg.tabs.is_visible(*t)) {
             Tab::ALL
@@ -246,14 +256,10 @@ impl AppMenu {
         };
 
         let bar = Menu::new();
-        let menus = [&plugins, &options, &view, &navigation]
-            .into_iter()
-            .chain(download.as_ref())
-            .chain([&about]);
         let tops = tabs
             .iter()
             .map(|tab| tab as &dyn IsMenuItem)
-            .chain(menus.map(|menu| menu as &dyn IsMenuItem));
+            .chain([&options as &dyn IsMenuItem]);
         for top in tops {
             if let Err(e) = bar.append(top) {
                 eprintln!("[menu] cannot add a menu: {e}");
@@ -374,5 +380,81 @@ impl AppMenu {
                 .push((item.id().clone(), MenuAction::RemoveCss(i)));
             let _ = self.css_menu.append(&item);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The labels of the bar's entries, in order.
+    fn top_labels(menu: &AppMenu) -> Vec<String> {
+        menu.bar
+            .items()
+            .iter()
+            .map(|item| match (item.as_menuitem(), item.as_submenu()) {
+                (Some(tab), _) => tab.text(),
+                (_, Some(submenu)) => submenu.text(),
+                (None, None) => String::new(),
+            })
+            .collect()
+    }
+
+    /// The labels of the submenus inside Options, in order.
+    fn options_submenus(menu: &AppMenu) -> Vec<String> {
+        let items = menu.bar.items();
+        let options = items
+            .iter()
+            .find_map(|item| item.as_submenu().filter(|m| m.text() == OPTIONS_LABEL))
+            .expect("an Options menu");
+        options
+            .items()
+            .iter()
+            .filter_map(|item| item.as_submenu().map(Submenu::text))
+            .collect()
+    }
+
+    #[test]
+    fn the_bar_holds_only_the_tabs_and_options() {
+        // Arrange
+        let mut cfg = Config::default();
+        cfg.plugins
+            .insert("downloader".into(), serde_json::json!({ "enabled": true }));
+
+        // Act
+        let menu = AppMenu::build(&cfg);
+
+        // Assert
+        let tabs = Tab::ALL.map(|tab| MenuAction::OpenTab(tab).label().to_owned());
+        let mut expected = tabs.to_vec();
+        expected.push(OPTIONS_LABEL.to_owned());
+        assert_eq!(top_labels(&menu), expected);
+        assert_eq!(
+            options_submenus(&menu),
+            [
+                "Plugins",
+                "View",
+                "Navigation",
+                "Download",
+                "Visual tweaks",
+                "Tray",
+                "Advanced options",
+                "About"
+            ]
+        );
+    }
+
+    #[test]
+    fn without_the_downloader_or_stations_options_is_the_whole_bar() {
+        // Arrange: every station tab hidden, the downloader off (the default).
+        let mut cfg = Config::default();
+        cfg.tabs.hidden = Tab::STATIONS.to_vec();
+
+        // Act
+        let menu = AppMenu::build(&cfg);
+
+        // Assert
+        assert_eq!(top_labels(&menu), [OPTIONS_LABEL]);
+        assert!(!options_submenus(&menu).contains(&"Download".to_owned()));
     }
 }
