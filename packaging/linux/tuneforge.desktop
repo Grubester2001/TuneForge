@@ -2,7 +2,7 @@
 Type=Application
 Name=TuneForge
 GenericName=Music player
-Comment=YouTube Music desktop app
+Comment=Music player for YouTube Music, Spotify, Amazon Music, radio and Jellyfin
 Exec="tuneforge" %u
 Icon=tuneforge
 Terminal=false
