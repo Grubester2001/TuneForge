@@ -69,22 +69,37 @@ button.round:hover { background: var(--fg); opacity: 0.9; }
 }
 
 /* The library. */
-#app { height: 100%; display: grid; grid-template-rows: auto 1fr auto; }
+/* minmax(0, 1fr): the page never grows wider than the window to fit its content. */
+#app {
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
+}
+/* In a narrow window the header wraps: the search and the buttons go below the links. */
 header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 10px 20px;
   border-bottom: 1px solid var(--surface);
 }
-nav { display: flex; gap: 4px; }
+nav { display: flex; flex-wrap: wrap; gap: 4px; }
 nav a { padding: 6px 12px; border-radius: 999px; font-weight: 600; color: var(--dim); }
 nav a:hover { color: var(--fg); }
 nav a.active { background: var(--surface); color: var(--fg); }
+#header-tools {
+  flex: 1 1 320px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 16px;
+}
 #search {
   flex: 1;
+  min-width: 0;
   max-width: 420px;
-  margin-left: auto;
   padding: 7px 12px;
   border-radius: 999px;
   border: 0;
@@ -183,6 +198,13 @@ input[type="range"] { accent-color: var(--accent); }
   background: color-mix(in srgb, var(--fg) 12%, transparent);
 }
 #player button.round:hover { background: var(--fg); }
+/* A narrow window: the song and the volume above, the controls below. */
+@media (max-width: 720px) {
+  #app:not(.full) footer { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; }
+  #app:not(.full) #transport { grid-column: 1 / -1; }
+  #app:not(.full) #volume-box { grid-area: 1 / 2; }
+  #volume { width: 80px; }
+}
 #now-cover, #now-title { cursor: pointer; }
 #now-artist, #now-album { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #now-artist[href]:hover, #now-album[href]:hover { color: var(--fg); text-decoration: underline; }
@@ -192,12 +214,12 @@ input[type="range"] { accent-color: var(--accent); }
 #app:not(.full) :is(#collapse, #now-art, #now-album, #now-more) { display: none; }
 #app.full #content, #app.full #now-cover { display: none; }
 #app.full footer {
-  /* The cover's side: as wide as fits, leaving room below it for the controls. */
-  --side: min(100%, max(220px, min(520px, 100vh - 380px)));
+  /* A container, so the column below can be sized from the space it has (cqw, cqh). */
+  container-type: size;
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  grid-template-columns: minmax(0, var(--side));
+  grid-template-columns: auto;
   justify-content: center;
   align-content: center;
   gap: 18px;
@@ -214,6 +236,8 @@ input[type="range"] { accent-color: var(--accent); }
   filter: blur(50px);
   opacity: 0.35;
 }
+/* The column's width: the cover as large as fits, leaving room below it for the controls. */
+#app.full footer > :not(#collapse) { width: min(100cqw, max(160px, min(520px, 100cqh - 280px))); }
 #collapse { position: absolute; top: 12px; left: 12px; }
 #app.full #now {
   display: grid;

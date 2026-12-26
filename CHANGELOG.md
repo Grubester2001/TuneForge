@@ -51,6 +51,13 @@
   Download with my YouTube Music sign-in*, or, with it on, sign in with an account verified as
   18 or older.
 
+### Fixed
+
+- The Jellyfin tab fits a narrow window without a sideways scrollbar: below about 850 px the
+  search, the user name and *Sign out* move below the links, below 720 px the player bar puts
+  the controls on a second row, and the now-playing screen's cover is sized to the space left
+  under the header.
+
 ## [2.0.0] - 2026-12-17
 
 Notifications, taskbar buttons, playback speed, crossfade, silence skipping and a mini player;
