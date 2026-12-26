@@ -186,7 +186,11 @@ impl AppMenu {
             Some(AboutMetadata {
                 name: Some("TuneForge".into()),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
-                comments: Some("A Rust port of pear-desktop (YouTube Music desktop app).".into()),
+                comments: Some(
+                    "Your music services in one window. It began as a Rust port of \
+                     pear-desktop, the YouTube Music desktop app."
+                        .into(),
+                ),
                 ..AboutMetadata::default()
             }),
         );

@@ -77,7 +77,7 @@ pub fn desktop_entry(exe: &Path, handle_links: bool) -> String {
          Type=Application\n\
          Name=TuneForge\n\
          GenericName=Music player\n\
-         Comment=YouTube Music desktop app\n\
+         Comment=Music player for YouTube Music, Spotify, Amazon Music, radio and Jellyfin\n\
          Exec={} %u\n\
          Icon=tuneforge\n\
          Terminal=false\n\
