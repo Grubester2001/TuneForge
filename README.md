@@ -12,7 +12,7 @@ cargo test           # 325 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 156 tests for the injected scripts (src/*.js)
+npm test             # 159 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -473,6 +473,11 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   play-pause / next / repeat (off, all, this song), a seek bar, the queue and
   the volume (remembered). Shuffle mixes the songs after the playing one, and
   turning it off puts them back in order. Space plays and pauses.
+* The **now-playing screen** (click the cover or the title in the player bar):
+  the player bar laid out large, as in Finamp, with the album's cover over a
+  blurred copy of it, the title, artist and album (click them to open their
+  pages), the heart, the song menu and the controls. The arrow at the top
+  left, or Escape, goes back to the page it was opened from.
 * **Gapless playback**: the next song is loaded in a second player during the
   last 30 seconds of the current one, and starts the moment it ends.
 * **Lyrics** (the speech-bubble button in the player bar), from the server's

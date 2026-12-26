@@ -926,3 +926,70 @@ test('lyrics are kept with a download and shown offline', async () => {
   await goTo(win, '#/lyrics');
   assert.deepEqual([...doc.querySelectorAll('.lyrics .line')].map((l) => l.textContent), ['First line', 'Second line', 'Third line']);
 });
+
+// --- The now-playing screen. ---
+
+/** Follow a change of address the page made itself (jsdom may not report it). */
+const followHash = async (win) => {
+  win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+  await settle();
+};
+
+test('the bar\'s cover opens the now-playing screen, and closing it goes back', async () => {
+  // Arrange
+  const { win, doc } = await playAlbum();
+  const app = doc.getElementById('app');
+
+  // Act
+  doc.getElementById('now-cover').click();
+  await followHash(win);
+  const art = new URL(doc.getElementById('now-art').src);
+  const opened = { hash: win.location.hash, full: app.classList.contains('full') };
+  doc.getElementById('collapse').click();
+  await followHash(win);
+
+  // Assert
+  assert.deepEqual(opened, { hash: '#/playing', full: true });
+  assert.equal(art.pathname, '/Items/al1/Images/Primary');
+  assert.equal(art.searchParams.get('maxWidth'), '800');
+  assert.match(doc.getElementById('player').style.getPropertyValue('--art'), /^url\(".*\/Items\/al1\/Images\/Primary/);
+  assert.equal(doc.getElementById('now-album').textContent, 'Album One');
+  assert.equal(doc.getElementById('now-album').getAttribute('href'), '#/album/al1');
+  assert.equal(doc.getElementById('now-artist').hasAttribute('href'), false, 'no artist id, no link');
+  assert.ok(doc.getElementById('now-more').querySelector('button'), 'the song menu');
+  assert.equal(win.location.hash, '#/album/al1', 'back to the page it was opened from');
+  assert.equal(app.classList.contains('full'), false);
+  assert.ok(doc.querySelector('#content .row'), 'the album page again');
+});
+
+test('Escape closes a menu first, then the now-playing screen', async () => {
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/playing');
+  const escape = () => doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+  doc.querySelector('#now-more button').click();
+  assert.equal(doc.getElementById('menu').hidden, false);
+  escape();
+  await followHash(win);
+  assert.equal(doc.getElementById('menu').hidden, true);
+  assert.equal(win.location.hash, '#/playing', 'only the menu closed');
+
+  escape();
+  await followHash(win);
+  assert.equal(win.location.hash, '#/album/al1');
+});
+
+test('the now-playing screen follows the song, and is empty with nothing playing', async () => {
+  const empty = openPage(fakeServer(), `${PAGE}#/playing`);
+  start(empty.win);
+  await settle();
+  assert.match(empty.doc.querySelector('#content .message').textContent, /Play a song/);
+  assert.equal(empty.doc.getElementById('app').classList.contains('full'), false);
+
+  const { win, doc } = await playAlbum();
+  await goTo(win, '#/playing');
+  win.__stationBridge.run('next');
+  await settle();
+  assert.equal(doc.getElementById('now-title').textContent, 'Song 2');
+  assert.equal(doc.getElementById('app').classList.contains('full'), true);
+});

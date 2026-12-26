@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Jellyfin now-playing screen**: click the cover or the title in the player bar to see the
+  song large, as in Finamp: the album's cover over a blurred copy of it, the title, artist and
+  album (links to their pages), the heart, the song menu and the controls. The arrow at the top
+  left, or Escape, goes back to the page it was opened from. The queue and lyrics buttons now
+  also go back to that page when clicked again, instead of to *Albums*.
 - **Jellyfin lyrics, server addresses and quality**: a lyrics view (synced lyrics light up as the
   song plays, and a click plays from a line; kept with downloads). *Settings* (the user name)
   takes several addresses for the server, tried in order at each start, so the same sign-in
