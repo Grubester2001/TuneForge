@@ -701,8 +701,9 @@ pub fn compare(old: &Config, new: &Config) -> Reload {
     }
 
     // Tabs: the menu bar is built at start. The open tab and the stations'
-    // last pages are the app's own state, like `url`.
-    if old.tabs.hidden != new.tabs.hidden {
+    // last pages are the app's own state, like `url`. The order is compared
+    // as shown, so an unsaved default and the same order written out match.
+    if old.tabs.hidden != new.tabs.hidden || old.tabs.ordered() != new.tabs.ordered() {
         reload.restart = true;
     }
 
@@ -919,6 +920,11 @@ mod tests {
     #[test]
     fn hiding_a_tab_needs_a_restart_but_the_open_tab_does_not() {
         assert!(edited(|c| c.tabs.hidden.push(Tab::Seeburg)).restart);
+        assert!(edited(|c| c.tabs.order = vec![Tab::Spotify]).restart);
+        assert!(
+            !edited(|c| c.tabs.order = Tab::ALL.to_vec()).restart,
+            "the default order"
+        );
         assert_eq!(edited(|c| c.tabs.open = Tab::Pandora), Reload::default());
     }
 

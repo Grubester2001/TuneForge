@@ -247,7 +247,8 @@ impl AppMenu {
 
         // ---- Tabs (first, as in StreamForge; none if every station is hidden) --
         let tabs: Vec<MenuItem> = if Tab::STATIONS.iter().any(|t| cfg.tabs.is_visible(*t)) {
-            Tab::ALL
+            cfg.tabs
+                .ordered()
                 .into_iter()
                 .filter(|tab| cfg.tabs.is_visible(*tab))
                 .map(|tab| b.item(MenuAction::OpenTab(tab)))
@@ -441,6 +442,29 @@ mod tests {
                 "Tray",
                 "Advanced options",
                 "About"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tabs_follow_the_chosen_order_without_the_hidden_ones() {
+        // Arrange
+        let mut cfg = Config::default();
+        cfg.tabs.order = vec![Tab::Spotify, Tab::Seeburg];
+        cfg.tabs.hidden = vec![Tab::Seeburg, Tab::Pandora];
+
+        // Act
+        let menu = AppMenu::build(&cfg);
+
+        // Assert
+        assert_eq!(
+            top_labels(&menu),
+            [
+                "Spotify",
+                "YouTube Music",
+                "iHeartRadio",
+                "Amazon Music",
+                OPTIONS_LABEL
             ]
         );
     }

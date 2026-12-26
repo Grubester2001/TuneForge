@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Reorder the tabs**: *Settings > Tabs* lists the menu bar's tabs in order, with *Up* and
+  *Down* to move each one (saved as `tabs.order`; applies after a restart).
 - **Amazon Music and Spotify tabs**, next to the radio tabs. TuneForge reads what plays, the
   cover and the play state from the page's media session, and the tray, media keys, OS media
   controls, Discord and the scrobbler follow them as they do the other tabs. Sign in inside the

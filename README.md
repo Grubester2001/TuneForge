@@ -8,7 +8,7 @@ reverse-engineered from `YouTube-Music.exe`.
 ```
 cargo run            # debug build, logs to the console, devtools enabled
 cargo run --release  # release build, no console window
-cargo test           # 312 tests: unit tests per module, API end-to-end, doc examples
+cargo test           # 316 tests: unit tests per module, API end-to-end, doc examples
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
@@ -424,8 +424,10 @@ Each station stays on its own sites: a link to anywhere else, or a pop-up
 window, opens in the default browser, and a pop-up to a station page loads in
 the tab instead.
 
-*Settings > Tabs* (or the `tabs.hidden` list in config.json) hides a tab; with
-every station hidden the menu bar holds only *Options*. Hiding one needs a restart.
+*Settings > Tabs* puts the tabs in the order you like (*Up* and *Down* move one
+place; saved as `tabs.order`, a list of tab ids) and hides the sites you don't
+use (`tabs.hidden`); with every station hidden the menu bar holds only
+*Options*. Both need a restart.
 
 ### Log files
 
