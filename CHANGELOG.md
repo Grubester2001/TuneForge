@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Jellyfin downloads and gapless playback**: *Download* in the menu of a song, album,
+  playlist or artist keeps the songs and their covers in the page's storage, to play without the
+  server. A *Downloads* page lists them with their size, *Play*, *Shuffle* and *Remove all*, and
+  is offered when the server cannot be reached. Downloaded songs play from the download. The next
+  song now loads before the current one ends and starts the moment it does.
 - **Jellyfin queue, playlists, genres and favourites**: the Jellyfin tab gains *Playlists*,
   *Genres* and *Favourites*; playlist and genre pages; a heart on every song, album and artist;
   a song menu (also on right-click) with *Play next*, *Add to queue*, *Instant mix*, *Add to

@@ -23,6 +23,7 @@
   <symbol id="i-repeat-one" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2zm-4-2V9h-1l-2 1v1h1.5v4z"/></symbol>
   <symbol id="i-queue" viewBox="0 0 24 24"><path d="M3 6h12v2H3zm0 4h12v2H3zm0 4h8v2H3zm14-4v6.2a3 3 0 1 0 2 2.8V12h3v-2z"/></symbol>
   <symbol id="i-mix" viewBox="0 0 24 24"><path d="M12 3v10.6A4 4 0 1 0 14 17V7h4V3z"/></symbol>
+  <symbol id="i-downloaded" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m-1 5h2v5.2l2.3-2.3 1.4 1.4L12 16l-4.7-4.7 1.4-1.4 2.3 2.3z"/></symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4l5.6 5.6L5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></symbol>
 </svg>
 
@@ -57,6 +58,7 @@
       <a href="#/playlists" data-view="playlists">Playlists</a>
       <a href="#/genres" data-view="genres">Genres</a>
       <a href="#/favourites" data-view="favourites">Favourites</a>
+      <a href="#/downloads" data-view="downloads" id="downloads-link">Downloads</a>
     </nav>
     <input id="search" type="search" placeholder="Search" aria-label="Search the library"
       spellcheck="false">
@@ -106,7 +108,9 @@
   <div id="dialog" hidden></div>
   <div id="notice" role="status" hidden></div>
 </div>
+<!-- Two players: one plays, the other loads the next song (src/jellyfin.js). -->
 <audio id="audio" preload="auto"></audio>
+<audio id="audio-next" preload="auto"></audio>
 <script src="jellyfin.js"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ cargo test           # 324 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 140 tests for the injected scripts (src/*.js)
+npm test             # 147 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -444,7 +444,8 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   password goes only to the server; the access token is kept in the OS
   credential store, and config.json's `jellyfin` section holds the server, the
   user and a `vault:` reference. *Sign out* ends the session on the server too.
-* **Albums**, **Artists**, **Playlists**, **Genres** and **Favourites**, the
+* **Albums**, **Artists**, **Playlists**, **Genres**, **Favourites** and
+  **Downloads**, the
   long lists loaded page by page as you scroll, and **search** (artists,
   albums, playlists and songs).
 * An **album** page (its songs, by disc), an **artist** page (their albums), a
@@ -453,8 +454,17 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   for playlists), a heart and a menu. Clicking a song plays the list from it.
 * Every song has a **heart** (a Jellyfin favourite) and a **menu**, also on
   right-click: *Play next*, *Add to queue*, *Instant mix* (up to 200 songs like
-  it), *Add to playlist...* (one of yours, or a new one), *Go to album*, *Go to
-  artist* and the favourite.
+  it), *Add to playlist...* (one of yours, or a new one), *Download* (or
+  *Remove download*), *Go to album*, *Go to artist* and the favourite. The
+  page menus have *Download* too, for a whole album, playlist or artist.
+* **Downloads**, for listening without the server: songs are fetched one at a
+  time (as MP3 when the web view cannot play their format) and kept with their
+  album covers in the page's own storage (IndexedDB, in the web view's
+  profile). Downloaded songs show a mark and always play from the download.
+  When the server cannot be reached, *Play downloads* opens the *Downloads*
+  page, which lists them with their total size, *Play*, *Shuffle* and *Remove
+  all*. Downloads belong to the server and user they came from; signing out
+  keeps them for the next sign-in.
 * The **queue** (the button at the right of the player bar): the song playing
   and what comes next. Click a song to jump to it, drag songs to reorder them,
   remove them, or *Clear* what is left. The queue is kept between starts and
@@ -463,6 +473,8 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   play-pause / next / repeat (off, all, this song), a seek bar, the queue and
   the volume (remembered). Shuffle mixes the songs after the playing one, and
   turning it off puts them back in order. Space plays and pauses.
+* **Gapless playback**: the next song is loaded in a second player during the
+  last 30 seconds of the current one, and starts the moment it ends.
 
 Songs play as they are when the web view can play their format (MP3, AAC,
 FLAC, Opus, Vorbis, WAV) and are converted to MP3 by the server otherwise. The
