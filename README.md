@@ -12,7 +12,7 @@ cargo test           # 324 tests: unit tests per module, API end-to-end, doc exa
 cargo bench          # criterion benchmarks for the parsing hot paths
 cargo doc --open     # API docs for the library
 npm install          # once: jsdom, for the page-script tests (dev only, not shipped)
-npm test             # 130 tests for the injected scripts (src/*.js)
+npm test             # 140 tests for the injected scripts (src/*.js)
 ```
 
 The page-script tests ([tests/js/](tests/js/)) load each `src/*.js` file into a
@@ -444,12 +444,25 @@ Flutter app). The page ([src/jellyfin.html](src/jellyfin.html),
   password goes only to the server; the access token is kept in the OS
   credential store, and config.json's `jellyfin` section holds the server, the
   user and a `vault:` reference. *Sign out* ends the session on the server too.
-* **Albums** and **Artists**, loaded page by page as you scroll, and **search**
-  (artists, albums and songs).
-* An **album** page (its songs, by disc) and an **artist** page (their albums),
-  each with *Play* and *Shuffle*. Clicking a song plays the list from it.
-* A **player bar**: cover, title, artist, previous / play-pause / next, a seek
-  bar and the volume (remembered). Space plays and pauses.
+* **Albums**, **Artists**, **Playlists**, **Genres** and **Favourites**, the
+  long lists loaded page by page as you scroll, and **search** (artists,
+  albums, playlists and songs).
+* An **album** page (its songs, by disc), an **artist** page (their albums), a
+  **playlist** page and a **genre** page (its albums; *Play* plays up to 200 of
+  its songs in random order), each with *Play*, *Shuffle*, *Instant mix* (not
+  for playlists), a heart and a menu. Clicking a song plays the list from it.
+* Every song has a **heart** (a Jellyfin favourite) and a **menu**, also on
+  right-click: *Play next*, *Add to queue*, *Instant mix* (up to 200 songs like
+  it), *Add to playlist...* (one of yours, or a new one), *Go to album*, *Go to
+  artist* and the favourite.
+* The **queue** (the button at the right of the player bar): the song playing
+  and what comes next. Click a song to jump to it, drag songs to reorder them,
+  remove them, or *Clear* what is left. The queue is kept between starts and
+  comes back paused where it was, for the same server and user.
+* A **player bar**: cover, title, artist, the heart, shuffle / previous /
+  play-pause / next / repeat (off, all, this song), a seek bar, the queue and
+  the volume (remembered). Shuffle mixes the songs after the playing one, and
+  turning it off puts them back in order. Space plays and pauses.
 
 Songs play as they are when the web view can play their format (MP3, AAC,
 FLAC, Opus, Vorbis, WAV) and are converted to MP3 by the server otherwise. The

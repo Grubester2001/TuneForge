@@ -122,25 +122,36 @@ div.cover { display: grid; place-items: center; font-size: 28px; color: var(--di
 .hero .cover { width: 200px; height: 200px; flex: none; }
 .hero.artist .cover { border-radius: 50%; }
 .hero h1 { margin: 4px 0 8px; font-size: 30px; }
-.hero .actions { display: flex; gap: 10px; margin-top: 14px; }
+.actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.hero .actions { margin-top: 14px; }
+.section-head { display: flex; gap: 16px; align-items: center; justify-content: space-between; }
 
 /* Track lists. */
 .tracks { display: grid; }
 .row {
   display: grid;
-  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-columns: 36px minmax(0, 1fr) auto auto;
   gap: 12px;
   align-items: center;
   padding: 8px 10px;
   border-radius: 6px;
   cursor: pointer;
 }
-.row.with-cover { grid-template-columns: 40px minmax(0, 1fr) auto; }
+.row.with-cover { grid-template-columns: 40px minmax(0, 1fr) auto auto; }
 .row:hover, .row:focus-visible { background: var(--surface); outline: none; }
 .row .number { text-align: right; color: var(--dim); }
 .row .cover { width: 40px; height: 40px; border-radius: 4px; }
 .row .sub { font-size: 13px; color: var(--dim); }
 .row.playing .name { color: var(--accent); }
+.row .tools { display: flex; align-items: center; justify-content: flex-end; min-width: 84px; }
+.row .tools button { padding: 4px; }
+.row .tools svg { width: 20px; height: 20px; }
+/* The tools show on hover or focus; a favourite's heart always shows. */
+.row .tools button:not(.heart.on) { opacity: 0; }
+.row:hover .tools button, .row:focus-within .tools button { opacity: 1; }
+.row.dragging { opacity: 0.4; }
+.row[draggable="true"] { cursor: grab; }
+.heart.on { color: var(--accent); }
 .disc { margin: 16px 10px 4px; color: var(--dim); font-weight: 600; }
 
 /* The player bar. */
@@ -157,6 +168,7 @@ footer {
 #now-text { min-width: 0; }
 #now-title, #now-artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #now-title { font-weight: 600; }
+#now-heart button { padding: 4px; }
 #transport { display: grid; gap: 2px; justify-items: center; }
 #transport .buttons { display: flex; gap: 8px; align-items: center; }
 .seek { display: flex; gap: 10px; align-items: center; width: 100%; font-size: 12px; }
@@ -164,3 +176,53 @@ footer {
 #volume-box { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
 #volume { width: 110px; }
 input[type="range"] { accent-color: var(--accent); }
+#transport .buttons button.on, #queue-button.on { color: var(--accent); }
+#player button:hover, #player button:focus-visible {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+#player button.round:hover { background: var(--fg); }
+
+/* The pop-up menu, the add-to-playlist dialog and the notice. */
+#menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 190px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
+  display: grid;
+}
+#menu button, .pick {
+  border-radius: 4px;
+  padding: 8px 12px;
+  justify-content: start;
+  display: flex;
+  text-align: left;
+}
+#menu button:hover, #menu button:focus-visible, .pick:hover, .pick:focus-visible {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+#dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 50%);
+}
+.picker { display: grid; max-height: 40vh; overflow-y: auto; }
+.new-playlist { display: flex; gap: 8px; }
+.new-playlist input { flex: 1; }
+#notice {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border-radius: 8px;
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 600;
+}

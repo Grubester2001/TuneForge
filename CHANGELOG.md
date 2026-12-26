@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Jellyfin queue, playlists, genres and favourites**: the Jellyfin tab gains *Playlists*,
+  *Genres* and *Favourites*; playlist and genre pages; a heart on every song, album and artist;
+  a song menu (also on right-click) with *Play next*, *Add to queue*, *Instant mix*, *Add to
+  playlist...* (including a new playlist), *Go to album* and *Go to artist*; a queue page to
+  jump to, reorder (by dragging), remove and clear songs; shuffle and repeat (all or one song)
+  in the player bar. The queue is kept between starts and comes back paused.
 - **Jellyfin player** (the *Jellyfin* tab), in the spirit of Finamp: sign in to your Jellyfin
   server, browse albums and artists, search, open an album or artist page, and play with *Play*,
   *Shuffle* or a click on a song. The player bar has previous / play-pause / next, seeking and
